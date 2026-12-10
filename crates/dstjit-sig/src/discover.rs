@@ -58,6 +58,17 @@ pub struct SignatureV2 {
     /// `backup_anchor.rva - anchor.rva`（字节，带符号）。
     pub anchor_distance: i64,
     pub symbols: BTreeMap<String, SymbolSig>,
+    /// 引擎冻结元数据（由四级引擎产出时存在；旧 JSON 可缺省）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<EngineMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EngineMeta {
+    pub reference_json_sha256: String,
+    pub reference_so_sha256: String,
+    /// "default" | "size-equal"
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1998,7 +2009,7 @@ fn hex16(data: &[u8]) -> String {
     out
 }
 
-fn build_id(bytes: &[u8], elf: &Elf) -> String {
+pub(crate) fn build_id(bytes: &[u8], elf: &Elf) -> String {
     let file = Sha256::digest(bytes);
     let mut layout = Sha256::new();
     for sh in &elf.section_headers {
@@ -2214,7 +2225,7 @@ pub fn sign_with_clues(path: &Path, clues: &crate::clues::CluesFile) -> Result<A
     finish_sign(&ctx, bid, syms, &mut patterns, extra)
 }
 
-fn finish_sign(
+pub(crate) fn finish_sign(
     ctx: &Ctx<'_>,
     bid: String,
     syms: BTreeMap<String, (u64, String)>,
@@ -2317,6 +2328,7 @@ fn finish_sign(
         },
         anchor_distance: (backup_rva as i64 - anchor_rva as i64).abs(),
         symbols,
+        engine: None,
     };
     Ok(Analysis { signature, report })
 }

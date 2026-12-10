@@ -1,31 +1,32 @@
-# 失败归因（baseline b5a0b70 的 19 条 → 当前 13 条）
+# 失败归因与 rescue（当前 13 条）
 
-同参考/同 target 下，baseline 19 条失败中 6 条已由 L1 候选口径修复（`signature` 按字节预算截断 + module 立即数只用 SHF_ALLOC 且排除 addr=0），其余 13 条如下。
+baseline b5a0b70 的 19 条失败中 6 条已由 L1 口径修复（lua_concat/pushcclosure/pushlightuserdata/pushnil/pushnumber/pushthread）；以下是当前仍失败的 13 条。
 
-| name | tier | 状态 | 主因 | baseline 原因 | 下一次靠什么 |
-|---|---|---|---|---|---|
-| luaL_checkboolean | B | 仍失败 | 参考缺失 | 参考实现中没有该函数（宏/内联/缺失） | 改用 Klei 扩展/官方源码参考，或人工 RE |
-| luaL_gsub | B | 仍失败 | L1 无命中 | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | 动态 trace / 更细字符串线索 / 人工 RE |
-| luaL_optboolean | C2 | 仍失败 | 参考缺失 | 参考实现中没有该函数（宏/内联/缺失） | 改用 Klei 扩展/官方源码参考，或人工 RE |
-| lua_concat | B | 已修复 → L1 0x421520 | 已修复 | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | — |
-| lua_error | B | 仍失败 | L1 训练侧非唯一/越界 | L1: 训练侧模式命中越出原函数; L2: 切段后无 5..16 条指令且非通配≥5 的窗口; L3: 无 A/回归锚 | 更细立即数线索 / size-equal / 人工 RE |
-| lua_getfuncchunkname | M | 仍失败 | 参考缺失 | 参考实现中没有该函数（宏/内联/缺失） | 改用 Klei 扩展/官方源码参考，或人工 RE |
-| lua_getinfo | B | 仍失败 | L1 无命中 | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | 动态 trace / 更细字符串线索 / 人工 RE |
-| lua_insert | C1 | 仍失败 | L1 训练侧非唯一/越界 | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | 更细立即数线索 / size-equal / 人工 RE |
-| lua_isstring | C2 | 仍失败 | L1 训练侧非唯一/越界 | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | 更细立即数线索 / size-equal / 人工 RE |
-| lua_pushcclosure | C2 | 已修复 → L1 0x420ab0 | 已修复 | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | — |
-| lua_pushlightuserdata | C2 | 已修复 → L1 0x420ba0 | 已修复 | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | — |
-| lua_pushlstring | B | 仍失败 | L1 训练侧非唯一/越界 | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | 更细立即数线索 / size-equal / 人工 RE |
-| lua_pushnil | C2 | 已修复 → L1 0x420840 | 已修复 | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | — |
-| lua_pushnumber | C2 | 已修复 → L1 0x420860 | 已修复 | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | — |
-| lua_pushthread | C2 | 已修复 → L1 0x420bc0 | 已修复 | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | — |
-| lua_pushvfstring | B | 仍失败 | L1 无命中 | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | 动态 trace / 更细字符串线索 / 人工 RE |
-| lua_remove | C1 | 仍失败 | L1 训练侧非唯一/越界 | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | 更细立即数线索 / size-equal / 人工 RE |
-| lua_setfuncchunkname | M | 仍失败 | 参考缺失 | 参考实现中没有该函数（宏/内联/缺失） | 改用 Klei 扩展/官方源码参考，或人工 RE |
-| lua_topointer | C1 | 仍失败 | L1 无命中 | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 | 动态 trace / 更细字符串线索 / 人工 RE |
+| name | tier | 主因 | rescue | 当前原因 |
+|---|---|---|---|---|
+| luaL_checkboolean | B | 参考缺失 | kilk_patch_only | 参考实现中没有该函数（宏/内联/缺失） |
+| luaL_gsub | B | L1 无命中 | dynamic_trace | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 |
+| luaL_optboolean | C2 | 参考缺失 | kilk_patch_only | 参考实现中没有该函数（宏/内联/缺失） |
+| lua_error | B | L1 训练侧非唯一/越界 | dynamic_trace | L1: 训练侧模式命中越出原函数; L2: 切段后无 5..16 条指令且非通配≥5 的窗口; L3: 无 A/回归锚 |
+| lua_getfuncchunkname | M | 参考缺失 | manual_re | 参考实现中没有该函数（宏/内联/缺失） |
+| lua_getinfo | B | L1 无命中 | manual_re | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 |
+| lua_insert | C1 | L1 训练侧非唯一/越界 | size_equal | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 |
+| lua_isstring | C2 | L1 训练侧非唯一/越界 | manual_re | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 |
+| lua_pushlstring | B | L1 训练侧非唯一/越界 | size_equal | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 |
+| lua_pushvfstring | B | L1 无命中 | dynamic_trace | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 |
+| lua_remove | C1 | L1 训练侧非唯一/越界 | size_equal | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 |
+| lua_setfuncchunkname | M | 参考缺失 | manual_re | 参考实现中没有该函数（宏/内联/缺失） |
+| lua_topointer | C1 | L1 训练侧非唯一/越界 | manual_re | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚 |
 
-## 当前 13 条按主因计数
+## rescue 计数
+
+- manual_re: 5 (lua_getfuncchunkname, lua_getinfo, lua_isstring, lua_setfuncchunkname, lua_topointer)
+- kilk_patch_only: 2 (luaL_checkboolean, luaL_optboolean)
+- size_equal: 3 (lua_insert, lua_pushlstring, lua_remove)
+- dynamic_trace: 3 (luaL_gsub, lua_error, lua_pushvfstring)
+
+## 主因计数
 
 - 参考缺失: 4
-- L1 无命中: 4
-- L1 训练侧非唯一/越界: 5
+- L1 无命中: 3
+- L1 训练侧非唯一/越界: 6

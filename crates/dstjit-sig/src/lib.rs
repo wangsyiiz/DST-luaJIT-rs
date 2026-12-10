@@ -13,8 +13,8 @@ pub mod reloc;
 
 pub use clues::{ClueEntry, CluesFile, Resolved, SizeRange, TextIndex, resolve};
 pub use db::{SignatureDb, SymbolEntry};
-pub use discover::{Analysis, AnchorSig, SignatureV2, SymbolSig, verify};
-pub use engine::{EngineReport, EngineSymbol};
+pub use discover::{Analysis, AnchorSig, EngineMeta, SignatureV2, SymbolSig, verify};
+pub use engine::{EngineOptions, EngineReport, EngineSymbol};
 pub use fde::FuncRanges;
 pub use features::{Features, Image};
 pub use func_table::{FuncSpan, FunctionTable};

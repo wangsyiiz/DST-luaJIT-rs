@@ -35,6 +35,15 @@ enum Cmd {
         /// 线索文件（名字 → 地标/调用关系/尺寸/立即数）
         #[arg(long, default_value = "clues_server.json")]
         clues: PathBuf,
+        /// 参考函数表（默认官方 lua.org 5.1.5 GCC9 artifacts，可用 DSTJIT_REF_JSON）
+        #[arg(long)]
+        ref_json: Option<PathBuf>,
+        /// 参考 .so（默认官方 lua.org 5.1.5 GCC9 artifacts，可用 DSTJIT_REF_SO）
+        #[arg(long)]
+        ref_so: Option<PathBuf>,
+        /// C2 专用 size-equal（target FDE size == source size 时接受比例越界）
+        #[arg(long)]
+        size_equal: bool,
         /// 把逐条发现报告写到文件（stdout 也会打印）
         #[arg(long)]
         report: Option<PathBuf>,
@@ -87,15 +96,22 @@ fn main() -> anyhow::Result<()> {
             bin,
             output,
             clues,
+            ref_json,
+            ref_so,
+            size_equal,
             report,
         } => {
-            let analysis = if clues.exists() {
-                let clues = dstjit_sig::clues::CluesFile::load(&clues)?;
-                dstjit_sig::discover::sign_with_clues(&bin, &clues)?
-            } else {
-                eprintln!("clues 文件 {} 不存在，回退到结构性发现", clues.display());
-                dstjit_sig::discover::sign(&bin)?
-            };
+            let ref_json = resolve_ref(ref_json, "DSTJIT_REF_JSON", DEFAULT_REF_JSON);
+            let ref_so = resolve_ref(ref_so, "DSTJIT_REF_SO", DEFAULT_REF_SO);
+            let analysis = dstjit_sig::engine::sign(
+                &bin,
+                &ref_json,
+                &ref_so,
+                &clues,
+                dstjit_sig::engine::EngineOptions {
+                    accept_size_equal_c2: size_equal,
+                },
+            )?;
             let json = serde_json::to_string_pretty(&analysis.signature)?;
             std::fs::write(&output, format!("{json}\n"))?;
             if let Some(report_path) = report {
@@ -165,6 +181,16 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+const DEFAULT_REF_JSON: &str =
+    "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/ref-functions-gcc9.json";
+const DEFAULT_REF_SO: &str =
+    "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/liblua51ref-gcc9.so";
+
+fn resolve_ref(cli: Option<PathBuf>, env_key: &str, default: &str) -> PathBuf {
+    cli.or_else(|| std::env::var_os(env_key).map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(default))
 }
 
 fn dstjit_vm_api_filter(name: &str) -> bool {

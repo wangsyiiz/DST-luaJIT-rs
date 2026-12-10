@@ -8,6 +8,7 @@ use std::path::Path;
 use goblin::elf::Elf;
 use iced_x86::{ConstantOffsets, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use dstjit_common::Error;
 
@@ -35,6 +36,12 @@ pub const L2_MAX_WINDOWS: usize = 32;
 pub const L2_MAX_HITS: usize = 64;
 
 pub type Pattern = Vec<(u8, bool)>;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EngineOptions {
+    /// C2 专用：target FDE size == source size 时接受 leaf 比例越界的候选。
+    pub accept_size_equal_c2: bool,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct RefJson {
@@ -83,6 +90,9 @@ pub struct EngineReport {
     pub l1: usize,
     pub l2: usize,
     pub l3: usize,
+    pub c2_resolved: usize,
+    pub c2_total: usize,
+    pub mode: String,
     pub report: String,
 }
 
@@ -97,6 +107,22 @@ pub fn run(
     ref_json_path: &Path,
     ref_so_path: &Path,
     clues_path: &Path,
+) -> Result<EngineReport, Error> {
+    run_with_options(
+        target_path,
+        ref_json_path,
+        ref_so_path,
+        clues_path,
+        EngineOptions::default(),
+    )
+}
+
+pub fn run_with_options(
+    target_path: &Path,
+    ref_json_path: &Path,
+    ref_so_path: &Path,
+    clues_path: &Path,
+    opts: EngineOptions,
 ) -> Result<EngineReport, Error> {
     let target = Image::load(target_path)?;
     let reference = Image::load(ref_so_path)?;
@@ -120,6 +146,12 @@ pub fn run(
         .filter(|e| matches!(e.tier.as_deref(), Some("A" | "B" | "C1" | "C2" | "M")))
         .map(|e| e.name.clone())
         .collect();
+    let c2_names: BTreeSet<String> = clues
+        .entries
+        .iter()
+        .filter(|e| e.tier.as_deref() == Some("C2"))
+        .map(|e| e.name.clone())
+        .collect();
 
     let mut out: BTreeMap<String, EngineSymbol> = BTreeMap::new();
     let mut level_reasons: BTreeMap<String, BTreeMap<&'static str, String>> = BTreeMap::new();
@@ -138,7 +170,8 @@ pub fn run(
             continue;
         }
         if let Some(rf) = ref_key(name).and_then(|k| refs.get(k)) {
-            let (sym, why) = l1_scan(name, rf, &reference, &target)?;
+            let allow_size_equal = opts.accept_size_equal_c2 && c2_names.contains(name);
+            let (sym, why) = l1_scan(name, rf, &reference, &target, allow_size_equal)?;
             if let Some(s) = sym {
                 if !conflicts_with_clue(name, s.rva, &clue_anchor) {
                     out.insert(name.clone(), s);
@@ -257,16 +290,23 @@ pub fn run(
         .iter()
         .filter(|s| s.rva.is_some() && analyst_names.contains(&s.name) && s.how == "L3")
         .count();
+    let c2_resolved = symbols
+        .iter()
+        .filter(|s| s.rva.is_some() && c2_names.contains(&s.name))
+        .count();
 
     let mut report = String::new();
     let _ = writeln!(
         report,
-        "# engine-report\n# target={}\n# reference={}\n# resolved={resolved} failed={} L1={l1} L2={l2} L3={l3}\n# analyst104 resolved={analyst_resolved}/{} failed={} L1={a_l1} L2={a_l2} L3={a_l3}\n# function_table spans={} fde={} cfg_spans={} coverage={:.4}\n# name | how | rva | votes | score | second | pattern_len | reason",
+        "# engine-report\n# target={}\n# reference={}\n# mode={}\n# resolved={resolved} failed={} L1={l1} L2={l2} L3={l3}\n# analyst104 resolved={analyst_resolved}/{} failed={} L1={a_l1} L2={a_l2} L3={a_l3}\n# C2 resolved={c2_resolved}/{} (size_equal={})\n# function_table spans={} fde={} cfg_spans={} coverage={:.4}\n# name | how | rva | votes | score | second | pattern_len | reason",
         target_path.display(),
         ref_json_path.display(),
+        if opts.accept_size_equal_c2 { "size-equal" } else { "default" },
         symbols.len() - resolved,
         analyst_names.len(),
         analyst_names.len() - analyst_resolved,
+        c2_names.len(),
+        opts.accept_size_equal_c2,
         target.table.len(),
         target.table.fde_count(),
         target.table.cfg_span_count(),
@@ -295,6 +335,14 @@ pub fn run(
         l1,
         l2,
         l3,
+        c2_resolved,
+        c2_total: c2_names.len(),
+        mode: if opts.accept_size_equal_c2 {
+            "size-equal"
+        } else {
+            "default"
+        }
+        .to_string(),
         report,
     })
 }
@@ -572,6 +620,7 @@ fn l1_scan(
     rf: &RefFunc,
     reference: &Image,
     target: &Image,
+    allow_size_equal: bool,
 ) -> Result<(Option<EngineSymbol>, String), Error> {
     let candidates = l1_candidates(reference, rf);
     if candidates.is_empty() {
@@ -622,8 +671,8 @@ fn l1_scan(
         };
         let tsize = entries.get(&entry).copied().unwrap_or(0);
         let ratio = tsize as f64 / rf.size.max(1) as f64;
-        if !(0.4..=2.5).contains(&ratio) {
-            last = format!("尺寸比例 {ratio:.2} 越界[0.4,2.5]");
+        if !(0.4..=2.5).contains(&ratio) && !(allow_size_equal && tsize == rf.size) {
+            last = format!("尺寸比例 {ratio:.2} 越界[0.4,2.5]（未开 size-equal）");
             continue;
         }
         let match_addr = hits[0];
@@ -941,6 +990,61 @@ fn conflicts_with_clue(name: &str, rva: Option<u64>, anchors: &BTreeMap<String, 
         (Some(a), Some(b)) => a != *b,
         _ => false,
     }
+}
+
+pub fn sign(
+    target_path: &Path,
+    ref_json_path: &Path,
+    ref_so_path: &Path,
+    clues_path: &Path,
+    opts: EngineOptions,
+) -> Result<discover::Analysis, Error> {
+    let report = run_with_options(target_path, ref_json_path, ref_so_path, clues_path, opts)?;
+    let bytes = std::fs::read(target_path)?;
+    let elf = Elf::parse(&bytes)
+        .map_err(|e| Error::Other(format!("不是有效的 ELF 文件 {}: {e}", target_path.display())))?;
+    let ctx = discover::build_ctx(target_path, &bytes, &elf)?;
+    let bid = discover::build_id(&bytes, &elf);
+    let mut syms: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    let mut patterns: BTreeMap<u64, Vec<(u8, bool)>> = BTreeMap::new();
+    for s in &report.symbols {
+        let Some(rva) = s.rva else { continue };
+        syms.insert(s.name.clone(), (rva, s.how.clone()));
+        if let std::collections::btree_map::Entry::Vacant(e) = patterns.entry(rva) {
+            let pat = discover::generate_pattern(&ctx, rva)
+                .map_err(|err| Error::Signature(format!("{}: 冻结 pattern 失败: {err}", s.name)))?;
+            let (count, first) = discover::count_pattern_matches(&ctx, &pat);
+            if count != 1 || first.and_then(|a| ctx.ranges.entry_of(a)) != Some(rva) {
+                return Err(Error::Signature(format!(
+                    "{}: 冻结 pattern 复核失败（matches={count}, first={:?}）",
+                    s.name,
+                    first.map(|a| format!("{a:#x}"))
+                )));
+            }
+            e.insert(pat);
+        }
+    }
+    let extra = format!(
+        "# engine: mode={} reference_json={} reference_so={}\n{}",
+        report.mode,
+        ref_json_path.display(),
+        ref_so_path.display(),
+        report.report
+    );
+    let mut analysis = discover::finish_sign(&ctx, bid, syms, &mut patterns, extra)?;
+    analysis.signature.engine = Some(discover::EngineMeta {
+        reference_json_sha256: sha256_file(ref_json_path)?,
+        reference_so_sha256: sha256_file(ref_so_path)?,
+        mode: report.mode,
+    });
+    Ok(analysis)
+}
+
+fn sha256_file(path: &Path) -> Result<String, Error> {
+    let bytes = std::fs::read(path)?;
+    let mut h = Sha256::new();
+    h.update(&bytes);
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]
