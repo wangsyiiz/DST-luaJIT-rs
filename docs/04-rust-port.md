@@ -3,14 +3,16 @@
 ## 原则
 
 1. **照抄分层，不照抄实现**：上游的价值在"哪一层负责什么、层间只有哪几个符号"，不在它的 C++ 写法。
-2. **第一阶段只做 Windows x64 客户端 + VM 替换**：L0 + `core.vm` 等价物，其余 13 个插件不接。
-3. **签名数据必须自己生成**：偏移是"游戏版本 + 平台 + 客户端/专服"的函数，不能抄上游的 JSON（它对应 763928 一类的特定 build）。
+2. **第一阶段只做 Linux x64 专服**（`dontstarve_dedicated_server_nullrenderer_x64`，master/caves 两进程）：
+   VM 替换 + 兼容层，其余业务插件不接。**不做客户端**（见 `docs/00-positioning.md`）。
+3. **签名数据必须自己生成**：偏移是"游戏版本 + 平台 + 角色"的函数，不能抄上游的 JSON（它对应 763928 一类的特定 build）；
+   我们只做 Linux 专服，签名库也只产 `signatures_server.json`。
 
 ## 分层映射
 
 | 上游层 | 上游实现 | Rust 侧 |
 |---|---|---|
-| L2 壳（winmm 代理） | AheadLib 生成 C + 逐个 inline-hook 回真 winmm | **保留一个极小 C/asm 壳**（导出转发 + `LoadLibrary` 真身 + 调 `HookStartupEntry`）；纯 Rust 也能做但要手写 80+ 个 `#[no_mangle] extern "C"` 与 `.def`，收益低 |
+| L2 壳 | **Windows**：AheadLib 代理 `winmm.dll`（不适用，我们不做客户端）<br>**Linux**：`LD_PRELOAD=./lib64/libInjector.so` 的 stub | **Rust cdylib stub**（`dstjit-shim`）：`.init_array` 里 `dlopen` 真身 + 调 `HookStartupEntry`；Linux 不需要导出转发，因此不需要 C 壳 |
 | L3 宿主 L0 | `DontStarveInjector.dll` | `dstjit-host`（cdylib，Rust）：`HookStartupEntry` 导出、`Inject()` 编排 |
 | 签名/重定位 | `FunctionRelocation` + `SignatureProvider`（capstone） | `dstjit-sig`：自写 pattern 扫描（wildcard + 模块基址偏移）；辅助校验用 `iced-x86`，不引入 capstone |
 | Hook | frida-gum + 自研 `FastHook`（5B `E9` + 中继页池） | `dstjit-hook`：优先 `retour::DynamicDetour`（自带 padding 检查/中继），不足处自己实现 5B `E9` + 近地址 relay（x64 相对跳转只能 ±2GB，必须分配 relay 页——上游也是这么做的） |
@@ -55,7 +57,7 @@
 DST-luaJIT-rs/
 ├ Cargo.toml            workspace
 ├ crates/
-│  ├ dstjit-shell/      # Windows 代理壳（尽量薄：导出转发 + LoadLibrary + 调 host）
+│  ├ dstjit-shim/       # Linux LD_PRELOAD 壳（dlopen 真身 + 调 HookStartupEntry）
 │  ├ dstjit-host/       # cdylib：Inject() 编排、HookStartupEntry、配置级联、日志
 │  ├ dstjit-sig/        # 签名库：pattern 扫描、模块枚举、偏移解析、JSON 读写
 │  ├ dstjit-hook/       # detour：DynamicDetour 封装 + relay 池 + Revert/重复安装语义
