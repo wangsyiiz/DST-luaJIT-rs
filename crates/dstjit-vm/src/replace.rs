@@ -114,15 +114,15 @@ pub fn replace_apis_with_table(
         }
 
         // 非 anchor：已装过就先 revert，绝不叠补丁。
-        if installer.installed_trampoline(site).is_some() {
-            if let Err(e) = installer.revert_target(site) {
-                return Err(rollback(
-                    installer,
-                    installed,
-                    vec![(name.clone(), site)],
-                    format!("revert existing {name} at 0x{site:x}: {e}"),
-                ));
-            }
+        if installer.installed_trampoline(site).is_some()
+            && let Err(e) = installer.revert_target(site)
+        {
+            return Err(rollback(
+                installer,
+                installed,
+                vec![(name.clone(), site)],
+                format!("revert existing {name} at 0x{site:x}: {e}"),
+            ));
         }
         match installer.install(site, replacement) {
             Ok(hook) => {

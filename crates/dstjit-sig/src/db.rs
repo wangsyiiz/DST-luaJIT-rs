@@ -114,6 +114,131 @@ impl SignatureDb {
         Self::from_json_str(&text)
     }
 
+    /// 从文件装载**冻结引擎格式**（`build_id` 为字符串、pattern 为
+    /// `[[byte,wildcard]]`、`how` 为 `L1/L2/L3`）。
+    ///
+    /// 这是 `artifacts/signatures_server.json` 的格式；与严格 schema v2
+    /// 并行存在，避免把离线引擎的产物改写成另一种 schema。
+    pub fn load_frozen(path: &Path) -> Result<Self, Error> {
+        let text = std::fs::read_to_string(path)?;
+        Self::from_frozen_json_str(&text)
+    }
+
+    /// 解析冻结引擎格式为 [`SignatureDb`]；pattern 数组会归一化成
+    /// `hex with ??` 文本，`L1/L2/L3` 统一映射为非 internal 的 pattern。
+    pub fn from_frozen_json_str(text: &str) -> Result<Self, Error> {
+        use serde_json::Value;
+
+        let value: Value = serde_json::from_str(text)
+            .map_err(|e| Error::Config(format!("签名库 JSON 非法: {e}")))?;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| Error::Config("签名库顶层不是对象".into()))?;
+
+        let build_id = match obj.get("build_id") {
+            Some(Value::String(s)) => {
+                let mut parts = s.splitn(2, '+');
+                BuildId {
+                    sha16: parts.next().unwrap_or_default().to_string(),
+                    layout_digest: parts.next().unwrap_or_default().to_string(),
+                }
+            }
+            Some(Value::Object(b)) => BuildId {
+                sha16: b
+                    .get("sha16")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                layout_digest: b
+                    .get("layout_digest")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            },
+            _ => return Err(Error::Config("签名库缺 build_id".into())),
+        };
+
+        let anchor = parse_anchor(obj.get("anchor"), "anchor")?;
+        let backup_anchor = parse_anchor(obj.get("backup_anchor"), "backup_anchor")?;
+        let given_distance = obj
+            .get("anchor_distance")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Error::Config("签名库缺 anchor_distance".into()))?;
+        // 冻结引擎格式把距离存成绝对值；schema v2 存有符号值。
+        let anchor_rva = parse_rva(&anchor.rva, "anchor.rva")?;
+        let backup_rva = parse_rva(&backup_anchor.rva, "backup_anchor.rva")?;
+        let signed_distance = i128::from(backup_rva) - i128::from(anchor_rva);
+        if i128::from(given_distance.abs()) != signed_distance.abs() {
+            return Err(Error::Signature(SignatureError::PatternMismatch(format!(
+                "anchor_distance={given_distance} 与 backup_anchor.rva-anchor.rva={signed_distance} 不一致"
+            ))));
+        }
+        let anchor_distance = i64::try_from(signed_distance)
+            .map_err(|_| Error::Config("anchor_distance 超出 i64".into()))?;
+
+        let symbols_value = obj
+            .get("symbols")
+            .and_then(Value::as_object)
+            .ok_or_else(|| Error::Config("签名库缺 symbols".into()))?;
+        let mut symbols = BTreeMap::new();
+        for (name, sym) in symbols_value {
+            let sym_obj = sym
+                .as_object()
+                .ok_or_else(|| Error::Config(format!("symbols.{name} 不是对象")))?;
+            let rva = sym_obj
+                .get("rva")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::Config(format!("symbols.{name}.rva 缺失")))?
+                .to_string();
+            let offset = sym_obj.get("offset").and_then(Value::as_i64).unwrap_or(0);
+            let pattern = pattern_text(sym_obj.get("pattern"))
+                .ok_or_else(|| Error::Config(format!("symbols.{name}.pattern 非法")))?;
+            let pattern_offset = sym_obj
+                .get("pattern_offset")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let how = parse_how(sym_obj.get("how").and_then(Value::as_str));
+            symbols.insert(
+                name.clone(),
+                Symbol {
+                    offset,
+                    rva,
+                    pattern,
+                    pattern_offset,
+                    how,
+                },
+            );
+        }
+
+        let db = Self {
+            format_version: obj
+                .get("format_version")
+                .and_then(Value::as_u64)
+                .unwrap_or(FORMAT_VERSION as u64) as u32,
+            definition_revision: obj
+                .get("definition_revision")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFINITION_REVISION as u64) as u32,
+            platform: obj
+                .get("platform")
+                .and_then(Value::as_str)
+                .unwrap_or("linux-x64")
+                .to_string(),
+            role: obj
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("server")
+                .to_string(),
+            build_id,
+            anchor,
+            backup_anchor,
+            anchor_distance,
+            symbols,
+        };
+        db.validate()?;
+        Ok(db)
+    }
+
     /// 从 JSON 文本装载并校验。
     pub fn from_json_str(text: &str) -> Result<Self, Error> {
         let db: Self = serde_json::from_str(text)
@@ -201,6 +326,64 @@ fn require_str(value: &str, what: &str) -> Result<(), Error> {
         Err(Error::Config(format!("{what} 不能为空")))
     } else {
         Ok(())
+    }
+}
+
+fn parse_anchor(value: Option<&serde_json::Value>, field: &str) -> Result<Anchor, Error> {
+    let obj = value
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| Error::Config(format!("签名库缺 {field}")))?;
+    Ok(Anchor {
+        name: obj
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| Error::Config(format!("{field}.name 缺失")))?
+            .to_string(),
+        rva: obj
+            .get("rva")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| Error::Config(format!("{field}.rva 缺失")))?
+            .to_string(),
+        pattern: pattern_text(obj.get("pattern"))
+            .ok_or_else(|| Error::Config(format!("{field}.pattern 非法")))?,
+    })
+}
+
+fn pattern_text(value: Option<&serde_json::Value>) -> Option<String> {
+    let value = value?;
+    if let Some(text) = value.as_str() {
+        return Some(text.to_string());
+    }
+    let array = value.as_array()?;
+    let mut tokens = Vec::with_capacity(array.len());
+    for item in array {
+        if let Some(byte) = item.as_u64() {
+            tokens.push(format!("{byte:02x}"));
+            continue;
+        }
+        let pair = item.as_array()?;
+        let byte = pair.first()?.as_u64()? as u8;
+        let wildcard = pair
+            .get(1)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        tokens.push(if wildcard {
+            "??".to_string()
+        } else {
+            format!("{byte:02x}")
+        });
+    }
+    Some(tokens.join(" "))
+}
+
+fn parse_how(value: Option<&str>) -> How {
+    match value.unwrap_or_default().to_ascii_lowercase().as_str() {
+        "landmark" => How::Landmark,
+        "callgraph" => How::Callgraph,
+        "manual" => How::Manual,
+        "internal" => How::Internal,
+        // 冻结引擎格式的 L1/L2/L3 都是可直接用的地址线索。
+        _ => How::Pattern,
     }
 }
 
@@ -344,6 +527,33 @@ mod tests {
         let mut db = sample_db();
         db.anchor_distance += 8;
         assert!(db.validate().is_err());
+    }
+
+    #[test]
+    fn frozen_engine_format_loads() {
+        let json = r#"{
+          "format_version": 2,
+          "definition_revision": 1,
+          "platform": "linux-x64",
+          "role": "server",
+          "build_id": "17fdacd3f5f6601f+5facc560261f32f8",
+          "anchor": {"name":"lua_newstate","rva":"0x1000","pattern":[[144,false],[144,false]]},
+          "backup_anchor": {"name":"lua_pcall","rva":"0xff0","pattern":"90 90"},
+          "anchor_distance": 16,
+          "symbols": {
+            "lua_x": {"offset":16,"rva":"0x1010","pattern":[[200,false],[0,true]],"pattern_offset":0,"how":"L1"}
+          }
+        }"#;
+        let db = SignatureDb::from_frozen_json_str(json).expect("frozen format");
+        assert_eq!(db.build_id.sha16, "17fdacd3f5f6601f");
+        assert_eq!(db.build_id.layout_digest, "5facc560261f32f8");
+        assert_eq!(db.anchor.pattern, "90 90");
+        assert_eq!(db.symbols["lua_x"].pattern, "c8 ??");
+        assert_eq!(db.symbols["lua_x"].how, How::Pattern);
+        assert_eq!(
+            db.anchor_distance, -16,
+            "absolute engine distance normalized"
+        );
     }
 
     #[test]

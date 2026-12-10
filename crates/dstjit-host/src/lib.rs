@@ -12,6 +12,7 @@ pub mod inject;
 pub mod logging;
 pub mod plugin;
 pub mod seams;
+pub mod vm_wire;
 
 pub use inject::inject;
 pub use seams::{Phase, PluginDesc};

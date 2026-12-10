@@ -12,11 +12,13 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use libloading::Library;
+
 use crate::anchor::{self, LuaNewStateFn};
+use crate::puc_dump::{VmHandle, install_with_vm};
 use crate::seams::LuaApiTable;
 use crate::state::VmKind;
 
@@ -101,6 +103,7 @@ pub struct VmInitOutcome {
 
 #[allow(non_snake_case)]
 struct JitApi {
+    library: Library,
     symbols: HashMap<String, usize>,
     luaL_newstate: unsafe extern "C" fn() -> LuaState,
     luaL_openlibs: unsafe extern "C" fn(LuaState),
@@ -113,21 +116,14 @@ struct JitApi {
 
 impl JitApi {
     fn load(path: &Path, api_names: &[String]) -> Result<Self, String> {
-        let cpath = CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| "library path contains NUL".to_string())?;
-        let handle = unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-        if handle.is_null() {
-            return Err(format!("dlopen {}: {}", path.display(), dlerror_string()));
-        }
+        let library =
+            unsafe { Library::new(path) }.map_err(|e| format!("dlopen {}: {e}", path.display()))?;
 
         let mut symbols = HashMap::new();
         for name in REQUIRED_SYMBOLS {
-            let cname = CString::new(*name).map_err(|_| "symbol contains NUL".to_string())?;
-            let ptr = unsafe { libc::dlsym(handle, cname.as_ptr()) };
-            if ptr.is_null() {
-                return Err(format!("missing symbol {name}"));
-            }
-            symbols.insert((*name).to_string(), ptr as usize);
+            let ptr =
+                symbol_addr(&library, name).ok_or_else(|| format!("missing symbol {name}"))?;
+            symbols.insert((*name).to_string(), ptr);
         }
 
         // 签名库里 resolved 的名字：库里没有的（内部函数）跳过，不阻止 JIT。
@@ -135,12 +131,8 @@ impl JitApi {
             if !crate::lua_api::is_lua_api_name(name) || symbols.contains_key(name) {
                 continue;
             }
-            let Ok(cname) = CString::new(name.as_str()) else {
-                continue;
-            };
-            let ptr = unsafe { libc::dlsym(handle, cname.as_ptr()) };
-            if !ptr.is_null() {
-                symbols.insert(name.clone(), ptr as usize);
+            if let Some(ptr) = symbol_addr(&library, name) {
+                symbols.insert(name.clone(), ptr);
             }
         }
 
@@ -151,6 +143,7 @@ impl JitApi {
         };
         // 库句柄故意不 dlclose：state 存活期间代码必须一直映射。
         Ok(Self {
+            library,
             luaL_newstate: unsafe {
                 std::mem::transmute::<usize, unsafe extern "C" fn() -> LuaState>(addr(
                     "luaL_newstate",
@@ -204,6 +197,16 @@ impl JitApi {
     fn symbol_count(&self) -> usize {
         self.symbols.len()
     }
+
+    fn library(&self) -> &Library {
+        &self.library
+    }
+}
+
+fn symbol_addr(library: &Library, name: &str) -> Option<usize> {
+    let cname = CString::new(name).ok()?;
+    let sym = unsafe { library.get::<unsafe extern "C" fn()>(cname.as_bytes_with_nul()) }.ok()?;
+    Some(*sym as *const () as usize)
 }
 
 impl LuaApiTable for JitApi {
@@ -217,6 +220,11 @@ struct VmRuntime {
     jit: Option<JitApi>,
     game: Option<LuaNewStateFn>,
     fallback: Option<String>,
+    /// LuaJIT states whose P1b host must live until close. `None` = LuaJIT
+    /// state created while the dump bridge was explicitly disabled.
+    states: HashMap<usize, Option<VmHandle>>,
+    /// Original game `lua_close` trampoline (set when hooks are installed).
+    native_lua_close: Option<unsafe extern "C" fn(LuaState)>,
 }
 
 static RUNTIME: OnceLock<Mutex<VmRuntime>> = OnceLock::new();
@@ -228,6 +236,8 @@ fn runtime() -> &'static Mutex<VmRuntime> {
             jit: None,
             game: None,
             fallback: None,
+            states: HashMap::new(),
+            native_lua_close: None,
         })
     })
 }
@@ -286,6 +296,8 @@ pub fn init(config: VmConfig) -> VmInitOutcome {
             jit,
             game,
             fallback: fallback.clone(),
+            states: HashMap::new(),
+            native_lua_close: None,
         };
     }
 
@@ -302,23 +314,72 @@ pub fn init(config: VmConfig) -> VmInitOutcome {
 /// # Safety
 /// `alloc`/`ud` 会原样传给 `lua_newstate`；调用方必须保证它们符合 Lua C API 合约。
 pub unsafe fn create_state_for_current_vm(alloc: Option<LuaAlloc>, ud: *mut c_void) -> LuaState {
-    let mut rt = lock_runtime();
-
-    if rt.kind == VmKind::Jit {
-        let result = rt.jit.as_ref().map(JitApi::create_state);
-        match result {
-            Some(Ok(state)) => return state,
-            Some(Err(e)) => {
-                log::error!("vm: jit create_state failed: {e}; falling back to game");
-                rt.fallback = Some(e);
-                rt.kind = VmKind::Game;
-            }
-            None => {
-                log::error!("vm: jit selected but api table missing; falling back to game");
-                rt.kind = VmKind::Game;
+    let attempt = {
+        let rt = lock_runtime();
+        if rt.kind != VmKind::Jit {
+            JitAttempt::NotSelected
+        } else {
+            match rt.jit.as_ref() {
+                None => JitAttempt::Failed("jit selected but api table missing".into()),
+                Some(api) => match api.create_state() {
+                    Ok(state) => {
+                        if bridge_disabled() {
+                            log::warn!("vm: puc dump bridge disabled by DSTJIT_DISABLE_PUC_DUMP");
+                            JitAttempt::NoBridge(state)
+                        } else {
+                            match unsafe { VmHandle::new(api.library(), state) } {
+                                Ok(vm) => match install_with_vm(&vm) {
+                                    Ok(()) => {
+                                        log::info!(
+                                            "vm: puc dump bridge installed state=0x{:x}",
+                                            state as usize
+                                        );
+                                        JitAttempt::Ready(state, vm)
+                                    }
+                                    Err(e) => {
+                                        log::error!(
+                                            "vm: puc dump install failed: {e}; falling back to game"
+                                        );
+                                        vm.clear_puc_dump();
+                                        unsafe { (api.lua_close)(state) };
+                                        JitAttempt::Failed(e.to_string())
+                                    }
+                                },
+                                Err(e) => {
+                                    log::error!(
+                                        "vm: puc dump handle failed: {e}; falling back to game"
+                                    );
+                                    unsafe { (api.lua_close)(state) };
+                                    JitAttempt::Failed(e.to_string())
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => JitAttempt::Failed(e),
+                },
             }
         }
+    };
+
+    match attempt {
+        JitAttempt::NotSelected => {}
+        JitAttempt::NoBridge(state) => {
+            lock_runtime().states.insert(state as usize, None);
+            return state;
+        }
+        JitAttempt::Ready(state, vm) => {
+            lock_runtime().states.insert(state as usize, Some(vm));
+            return state;
+        }
+        JitAttempt::Failed(e) => {
+            log::error!("vm: jit create_state failed: {e}; falling back to game");
+            let mut rt = lock_runtime();
+            rt.fallback = Some(e);
+            rt.kind = VmKind::Game;
+        }
     }
+
+    let rt = lock_runtime();
 
     let native = rt.game.or_else(anchor::native_new_state);
     let Some(native) = native else {
@@ -332,7 +393,39 @@ pub unsafe fn create_state_for_current_vm(alloc: Option<LuaAlloc>, ud: *mut c_vo
     state
 }
 
+enum JitAttempt {
+    NotSelected,
+    NoBridge(LuaState),
+    Ready(LuaState, VmHandle),
+    Failed(String),
+}
+
+fn bridge_disabled() -> bool {
+    std::env::var_os("DSTJIT_DISABLE_PUC_DUMP").is_some()
+}
+
+/// 运行期把 VM 强制切回 game（例如 API 钩装失败时）。已装的 JIT 库保留，
+/// 但 anchor 之后返回原生 PUC state。
+pub fn force_game(reason: impl Into<String>) {
+    let mut rt = lock_runtime();
+    rt.kind = VmKind::Game;
+    rt.fallback = Some(reason.into());
+}
+
+/// 由宿主在装好钩子后登记原游戏 `lua_close` 的 trampoline，供“中途回退
+/// 到 game 的 state”关闭时使用。
+pub fn set_native_lua_close(addr: usize) {
+    if addr == 0 {
+        return;
+    }
+    let f: unsafe extern "C" fn(LuaState) = unsafe { std::mem::transmute(addr) };
+    lock_runtime().native_lua_close = Some(f);
+}
+
 /// C ABI 入口，名字与上游一致。
+///
+/// # Safety
+/// `alloc`/`ud` 必须满足 Lua `lua_Alloc` 合约；它由 anchor 钩子从游戏侧直接调用。
 #[allow(non_snake_case)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn CreateStateForCurrentVm(
@@ -340,6 +433,47 @@ pub unsafe extern "C" fn CreateStateForCurrentVm(
     ud: *mut c_void,
 ) -> LuaState {
     unsafe { create_state_for_current_vm(alloc, ud) }
+}
+
+/// 装上 P1b 桥后，`lua_close` 统一走这里：先清 P1a 源码/私有 PUC state，
+/// 再调对应的真正 `lua_close`。
+///
+/// # Safety
+/// `state` 必须是本进程里一个仍存活的 `lua_State*`。
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn CloseStateForCurrentVm(state: LuaState) {
+    if state.is_null() {
+        return;
+    }
+    let (entry, jit_close, native_close) = {
+        let mut rt = lock_runtime();
+        (
+            rt.states.remove(&(state as usize)),
+            rt.jit.as_ref().map(|api| api.lua_close),
+            rt.native_lua_close,
+        )
+    };
+    match entry {
+        Some(Some(vm)) => {
+            vm.clear_puc_dump();
+            if let Some(close) = jit_close {
+                unsafe { close(state) };
+            }
+        }
+        Some(None) => {
+            if let Some(close) = jit_close {
+                unsafe { close(state) };
+            }
+        }
+        None => {
+            if let Some(close) = native_close {
+                unsafe { close(state) };
+            } else if let Some(close) = jit_close {
+                unsafe { close(state) };
+            }
+        }
+    }
 }
 
 /// 当前生效 VM（测试/日志用）。
@@ -410,21 +544,7 @@ pub unsafe fn read_version(state: LuaState) -> Option<String> {
 /// # Safety
 /// `state` 必须是本 VM 创建且不再使用的 `lua_State*`。
 pub unsafe fn close_state(state: LuaState) {
-    let rt = lock_runtime();
-    if let Some(api) = rt.jit.as_ref() {
-        unsafe { (api.lua_close)(state) };
-    }
-}
-
-fn dlerror_string() -> String {
-    let ptr = unsafe { libc::dlerror() };
-    if ptr.is_null() {
-        "unknown dlerror".into()
-    } else {
-        unsafe { CStr::from_ptr(ptr) }
-            .to_string_lossy()
-            .into_owned()
-    }
+    unsafe { CloseStateForCurrentVm(state) };
 }
 
 #[cfg(test)]
@@ -487,14 +607,18 @@ mod tests {
 
     fn artifacts() -> Option<(PathBuf, PathBuf)> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let puc = root.join("artifacts/liblua51ref-gcc9.so");
+        if !puc.exists() {
+            return None;
+        }
         let candidates = [
             (
-                root.join("artifacts/libluajit-p3.so"),
+                root.join("artifacts/libluajit-p1a.so"),
                 root.join("artifacts/signatures_server.json"),
             ),
             (
                 PathBuf::from(
-                    "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/libluajit-p3.so",
+                    "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/libluajit-p1a.so",
                 ),
                 PathBuf::from(
                     "/home/jerry/orca/workspaces/DST-luaJIT-rs/exports/signatures_server.json",

@@ -5,7 +5,7 @@
 //! 本单 `mode=game`：不替换任何 Lua API、不 dlopen LuaJIT。`mode=jit`
 //! 的 state_create 初始化留给 #11（代码里保留 TODO）。
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +31,7 @@ pub fn install_startup_hook() -> bool {
         return true;
     }
 
+    install_crash_trace();
     // 先固定日志绝对路径（角色/文件名），后续 chdir 不影响。
     let _ = logging::log_path();
     let config = load_config();
@@ -69,6 +70,58 @@ pub fn install_startup_hook() -> bool {
     }
 }
 
+/// 调试用：`DSTJIT_CRASH_TRACE=1` 时把 SIGSEGV/SIGABRT 的 RIP/RSP 写到 stderr，
+/// 方便在没有 gdb 的机器上定位“第一个被接管的 API 崩在哪”。
+fn install_crash_trace() {
+    if std::env::var_os("DSTJIT_CRASH_TRACE").is_none() {
+        return;
+    }
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = crash_trace_handler as *const () as usize;
+        sa.sa_flags = libc::SA_SIGINFO;
+        libc::sigaction(libc::SIGSEGV, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGABRT, &sa, std::ptr::null_mut());
+    }
+}
+
+unsafe extern "C" fn crash_trace_handler(
+    sig: c_int,
+    _info: *mut libc::siginfo_t,
+    ctx: *mut c_void,
+) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let uc = ctx as *mut libc::ucontext_t;
+        let rip = unsafe { (*uc).uc_mcontext.gregs[libc::REG_RIP as usize] } as usize;
+        let rsp = unsafe { (*uc).uc_mcontext.gregs[libc::REG_RSP as usize] } as usize;
+        let base = crate::vm_wire::MODULE_BASE.load(Ordering::Acquire);
+        let mut msg =
+            format!("[dstjit] crash signal={sig} rip=0x{rip:x} rsp=0x{rsp:x} base=0x{base:x}\n");
+        let in_module = |addr: usize| base != 0 && addr >= base && addr < base + 0x80_0000;
+        let mut sp = (rsp + 0xf) & !0xf;
+        for i in 0..64 {
+            let val = unsafe { *(sp as *const usize) };
+            if in_module(val) {
+                msg.push_str(&format!("[dstjit] stk[{i}] rva=0x{:x}\n", val - base));
+            }
+            sp += 8;
+        }
+        unsafe {
+            libc::write(2, msg.as_ptr().cast::<c_void>(), msg.len());
+            let mut frames = [std::ptr::null_mut::<c_void>(); 32];
+            let n = backtrace(frames.as_mut_ptr(), frames.len() as c_int);
+            backtrace_symbols_fd(frames.as_ptr(), n, 2);
+        }
+    }
+    unsafe { libc::_exit(128 + sig) };
+}
+
+unsafe extern "C" {
+    fn backtrace(buffer: *mut *mut c_void, size: c_int) -> c_int;
+    fn backtrace_symbols_fd(buffer: *const *mut c_void, size: c_int, fd: c_int);
+}
+
 fn load_config() -> &'static Config {
     CONFIG.get_or_init(|| {
         let loaded = config::load();
@@ -105,6 +158,8 @@ pub fn inject_once() -> bool {
         return false;
     }
 
+    // 游戏启动早期会装自己的 crash handler；在注入点重新装我们的调试 trap。
+    install_crash_trace();
     let config = load_config();
     let sentinel = Sentinel::new(&config.sentinel_dir);
     if sentinel.state() == Some(SentinelState::Armed) {
@@ -125,15 +180,52 @@ pub fn inject_once() -> bool {
     let check = self_check(&exe.path, config);
     let mode = mode_for(config, check.ok);
 
-    // 5/6. 本单不替换 API：game 只写一行；jit 分支留 TODO(#11)。
+    // 5/6. game 只写一行；jit 走 #11：dlopen LuaJIT → 装 API 钩。
     match mode {
         VmMode::Game => logging::append_line("INFO", "vm: mode=game (no api replacement)"),
         VmMode::Jit => {
-            // TODO(#11): 这里调用 dstjit-vm 的 state_create 初始化；本单不启用。
-            logging::append_line(
-                "INFO",
-                "vm: mode=jit (state_create TODO #11; no api replacement)",
-            );
+            let signatures = config.signatures.as_deref();
+            match signatures {
+                Some(signatures) => match crate::vm_wire::enable_jit(signatures) {
+                    Ok(wire) => {
+                        logging::append_line(
+                            "INFO",
+                            &format!(
+                                "vm: mode=jit lib={} symbols={} fingerprint=0x{:x}",
+                                wire.lib_path.display(),
+                                wire.symbols,
+                                wire.fingerprint
+                            ),
+                        );
+                        logging::append_line(
+                            "INFO",
+                            &format!("vm: module_base=0x{:x}", wire.module_base),
+                        );
+                        logging::append_line(
+                            "INFO",
+                            &format!("vm: installed={} skipped={}", wire.installed, wire.skipped),
+                        );
+                        if !wire.skipped_names.is_empty() {
+                            logging::append_line(
+                                "INFO",
+                                &format!("vm: skipped names={}", wire.skipped_names.join(",")),
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        dstjit_vm::force_game(format!("jit wire failed: {e}"));
+                        logging::append_line(
+                            "ERROR",
+                            &format!("vm: jit wire failed: {e}; falling back to game"),
+                        );
+                        logging::append_line("INFO", "vm: mode=game (no api replacement)");
+                    }
+                },
+                None => logging::append_line(
+                    "ERROR",
+                    "vm: jit selected but no signatures path; falling back to game",
+                ),
+            }
         }
     }
 

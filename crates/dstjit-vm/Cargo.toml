@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 libc = "0.2.191"
+libloading = "0.9.1"
 log = "0.4.35"
 thiserror = "2.0.21"
 

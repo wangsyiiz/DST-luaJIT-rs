@@ -16,6 +16,7 @@ thiserror = "2.0.21"
 dstjit-common = { workspace = true }
 dstjit-hook = { workspace = true }
 dstjit-sig = { workspace = true }
+dstjit-vm = { workspace = true }
 
 [lib]
 crate-type = ["cdylib", "rlib"]
