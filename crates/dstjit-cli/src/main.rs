@@ -53,6 +53,25 @@ enum Cmd {
         #[arg(long)]
         db: PathBuf,
     },
+    /// 参考实现驱动的四级函数发现引擎
+    Engine {
+        #[arg(long)]
+        bin: PathBuf,
+        #[arg(
+            long,
+            default_value = "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/ref-functions.json"
+        )]
+        ref_json: PathBuf,
+        #[arg(
+            long,
+            default_value = "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/liblua51ref.so"
+        )]
+        ref_so: PathBuf,
+        #[arg(long, default_value = "clues_server.json")]
+        clues: PathBuf,
+        #[arg(long, default_value = "engine-report.md")]
+        out: PathBuf,
+    },
     /// 打印目标二进制里的 Lua 导出（lua_ / luaL_ / luaopen_）
     Exports {
         #[arg(long)]
@@ -105,6 +124,26 @@ fn main() -> anyhow::Result<()> {
             let analysis = dstjit_sig::discover::verify(&bin, &expected)?;
             print!("{}", analysis.report);
             println!("check OK: symbols={}", analysis.signature.symbols.len());
+            Ok(())
+        }
+        Cmd::Engine {
+            bin,
+            ref_json,
+            ref_so,
+            clues,
+            out,
+        } => {
+            let report = dstjit_sig::engine::run(&bin, &ref_json, &ref_so, &clues)?;
+            std::fs::write(&out, report.to_markdown())?;
+            println!(
+                "engine resolved={} failed={} L1={} L2={} L3={} → {}",
+                report.resolved,
+                report.failed,
+                report.l1,
+                report.l2,
+                report.l3,
+                out.display()
+            );
             Ok(())
         }
         Cmd::Exports { bin } => {

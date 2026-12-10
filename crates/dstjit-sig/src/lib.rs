@@ -4,12 +4,18 @@ pub mod clues;
 pub mod db;
 pub mod discover;
 pub mod elf;
+pub mod engine;
 pub mod fde;
+pub mod features;
+pub mod func_table;
 pub mod pattern;
 pub mod reloc;
 
 pub use clues::{ClueEntry, CluesFile, Resolved, SizeRange, TextIndex, resolve};
 pub use db::{SignatureDb, SymbolEntry};
 pub use discover::{Analysis, AnchorSig, SignatureV2, SymbolSig, verify};
+pub use engine::{EngineReport, EngineSymbol};
 pub use fde::FuncRanges;
+pub use features::{Features, Image};
+pub use func_table::{FuncSpan, FunctionTable};
 pub use pattern::Pattern;

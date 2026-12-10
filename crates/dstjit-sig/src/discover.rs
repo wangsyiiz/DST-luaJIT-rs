@@ -128,7 +128,7 @@ pub(crate) struct Ctx<'a> {
     text: Sec,
     rodata: Sec,
     drr: Sec,
-    ranges: FuncRanges,
+    pub(crate) ranges: FuncRanges,
     ip_refs: Vec<IpRef>,
     calls: Vec<(u64, u64)>,
     relocs: BTreeMap<u64, u64>,
@@ -2137,12 +2137,16 @@ pub fn sign_with_clues(path: &Path, clues: &crate::clues::CluesFile) -> Result<A
     let overridden_c2 = clues
         .entries
         .iter()
-        .filter(|e| e.tier.as_deref() == Some("C2") && e.hint.as_deref() != Some("needs_reference_impl"))
+        .filter(|e| {
+            e.tier.as_deref() == Some("C2") && e.hint.as_deref() != Some("needs_reference_impl")
+        })
         .count();
     let overridden_m = clues
         .entries
         .iter()
-        .filter(|e| e.tier.as_deref() == Some("M") && e.hint.as_deref() != Some("needs_reference_impl"))
+        .filter(|e| {
+            e.tier.as_deref() == Some("M") && e.hint.as_deref() != Some("needs_reference_impl")
+        })
         .count();
     let active_total = clues
         .entries
@@ -2184,11 +2188,17 @@ pub fn sign_with_clues(path: &Path, clues: &crate::clues::CluesFile) -> Result<A
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     let mut coverage = format!(
         "# resolved={resolved_analyst}/{target_total} failed={failed_analyst} skipped_C2={skipped_c2} skipped_M={skipped_m}\n# existing20={}/20 overridden_C2={overridden_c2} overridden_M={overridden_m} active_total={active_total} failures_total={}\n# name | tier | rva | how | hits | reason\n",
-        EXISTING_V2_SYMBOLS.iter().filter(|n| syms.contains_key(**n)).count(),
+        EXISTING_V2_SYMBOLS
+            .iter()
+            .filter(|n| syms.contains_key(**n))
+            .count(),
         run.failures.len(),
     );
     for (name, tier, rva, how, hits, reason) in rows {
-        let _ = writeln!(coverage, "{name} | {tier} | {rva} | {how} | {hits} | {reason}");
+        let _ = writeln!(
+            coverage,
+            "{name} | {tier} | {rva} | {how} | {hits} | {reason}"
+        );
     }
     let extra = format!(
         "# clues: entries={} resolved={}\n{coverage}# aliases: {}",
