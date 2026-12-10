@@ -245,6 +245,7 @@ dependencies = [
  "goblin",
  "iced-x86",
  "log",
+ "memchr",
  "memmap2",
  "serde",
  "serde_json",

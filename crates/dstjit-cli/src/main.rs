@@ -43,6 +43,13 @@ enum Cmd {
         #[arg(long)]
         bin: PathBuf,
     },
+    /// 只按 JSON pattern 复核二进制（供注入器启动时调用）
+    Check {
+        #[arg(long)]
+        bin: PathBuf,
+        #[arg(long)]
+        db: PathBuf,
+    },
     /// 打印目标二进制里的 Lua 导出（lua_ / luaL_ / luaopen_）
     Exports {
         #[arg(long)]
@@ -71,15 +78,23 @@ fn main() -> anyhow::Result<()> {
         }
         Cmd::Verify { db, bin } => {
             let text = std::fs::read_to_string(&db)?;
-            let expected: dstjit_sig::SignatureV1 = serde_json::from_str(&text)?;
+            let expected: dstjit_sig::SignatureV2 = serde_json::from_str(&text)?;
             let analysis = dstjit_sig::discover::verify(&bin, &expected)?;
             println!(
                 "verify OK: build_id={} anchor={} symbols={} → {}",
                 analysis.signature.build_id,
-                analysis.signature.anchor,
+                analysis.signature.anchor.name,
                 analysis.signature.symbols.len(),
                 bin.display()
             );
+            Ok(())
+        }
+        Cmd::Check { bin, db } => {
+            let text = std::fs::read_to_string(&db)?;
+            let expected: dstjit_sig::SignatureV2 = serde_json::from_str(&text)?;
+            let analysis = dstjit_sig::discover::verify(&bin, &expected)?;
+            print!("{}", analysis.report);
+            println!("check OK: symbols={}", analysis.signature.symbols.len());
             Ok(())
         }
         Cmd::Exports { bin } => {

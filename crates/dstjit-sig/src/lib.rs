@@ -8,6 +8,6 @@ pub mod pattern;
 pub mod reloc;
 
 pub use db::{SignatureDb, SymbolEntry};
-pub use discover::{Analysis, SignatureV1, SymbolSig, verify};
+pub use discover::{Analysis, AnchorSig, SignatureV2, SymbolSig, verify};
 pub use fde::FuncRanges;
 pub use pattern::Pattern;
