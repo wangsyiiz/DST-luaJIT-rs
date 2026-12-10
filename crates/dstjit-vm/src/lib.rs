@@ -3,8 +3,21 @@
 pub mod anchor;
 pub mod lua_api;
 pub mod replace;
+pub mod seams;
 pub mod state;
+pub mod state_create;
 
 pub use lua_api::is_lua_api_name;
-pub use replace::{replace_apis, ReplaceOutcome};
+pub use replace::{
+    ReplaceError, ReplaceOutcome, plan_apis, replace_apis, replace_apis_with_table,
+    replacement_stub,
+};
+pub use seams::{
+    EmptyApiTable, HookHandle, HookInstall, HookInstaller, LuaApiTable, UnsupportedInstaller,
+};
 pub use state::VmKind;
+pub use state_create::{
+    CreateStateForCurrentVm, LuaAlloc, LuaState, VmConfig, VmInitOutcome, close_state,
+    create_state_for_current_vm, current_kind, fallback_reason, gettop, init, read_version,
+    resolve_api, vm_fingerprint,
+};
