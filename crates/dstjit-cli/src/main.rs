@@ -56,10 +56,14 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Cmd::Exports { bin } => {
-            let exports = dstjit_sig::elf::list_exports(&bin)?;
-            for e in exports.iter().filter(|e| dstjit_vm_api_filter(&e.name)) {
+            let info = dstjit_sig::elf::inspect_exports(&bin)?;
+            let lua_exports: Vec<_> =
+                info.exports.iter().filter(|e| dstjit_vm_api_filter(&e.name)).collect();
+            for e in &lua_exports {
                 println!("{:#x}  {}", e.addr, e.name);
             }
+            println!("total_exports={} lua_exports={}", info.exports.len(), lua_exports.len());
+            println!("bind={}", info.bind);
             Ok(())
         }
     }
