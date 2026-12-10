@@ -188,6 +188,22 @@ pub fn run(
             continue;
         }
         if target.table.containing(*rva).map(|s| s.address) == Some(*rva) {
+            let feature_score = ref_key(name)
+                .and_then(|k| refs.get(k))
+                .zip(target.feature_at(*rva))
+                .map(|(rf, tf)| {
+                    let size = if tf.size as f64 >= 0.5 * rf.size as f64
+                        && tf.size as f64 <= 3.0 * rf.size as f64
+                    {
+                        W_SIZE
+                    } else {
+                        0.0
+                    };
+                    W_CONST * ratio_strings(&rf.feature, &tf)
+                        + W_IMM * ratio_imms(&rf.feature, &tf)
+                        + size
+                })
+                .unwrap_or(0.0);
             out.insert(
                 name.clone(),
                 EngineSymbol {
@@ -195,7 +211,7 @@ pub fn run(
                     rva: Some(*rva),
                     how: "L3".into(),
                     votes: 0.0,
-                    score: 0.0,
+                    score: feature_score,
                     second: 0.0,
                     pattern: None,
                     pattern_offset: 0,

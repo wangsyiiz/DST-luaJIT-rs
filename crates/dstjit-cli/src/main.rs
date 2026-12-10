@@ -59,12 +59,12 @@ enum Cmd {
         bin: PathBuf,
         #[arg(
             long,
-            default_value = "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/ref-functions.json"
+            default_value = "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/ref-functions-gcc9.json"
         )]
         ref_json: PathBuf,
         #[arg(
             long,
-            default_value = "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/liblua51ref.so"
+            default_value = "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/liblua51ref-gcc9.so"
         )]
         ref_so: PathBuf,
         #[arg(long, default_value = "clues_server.json")]
