@@ -35,6 +35,7 @@ VM：  **API 级完全接管**（每个 lua_State 都由我们的 VM 创建）�
 | [04-rust-port.md](04-rust-port.md) | Rust 复刻蓝图：分层映射、可 Rust 化 / 必须 C 的边界、风险清单 |
 | [05-anchors.md](05-anchors.md) | 关键文件:行 锚点表（便于回查上游） |
 | [06-plugin-interface.md](06-plugin-interface.md) | 插件接口骨架（现在留什么、以后补什么、验收） |
+| [12-cli-and-image.md](12-cli-and-image.md) | CLI 子命令面与 Docker 镜像交付契约（安装/更新/签名/自检） |
 
 ## 三句话摘要
 
