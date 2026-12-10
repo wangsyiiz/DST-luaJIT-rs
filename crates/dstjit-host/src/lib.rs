@@ -11,13 +11,14 @@ pub mod crash;
 pub mod inject;
 pub mod logging;
 pub mod plugin;
+pub mod puc_dump;
 
 pub use inject::inject;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn HookStartupEntry() -> bool {
     // 任何 panic 都不许跨 FFI 边界
-    std::panic::catch_unwind(|| inject::install_startup_hook()).unwrap_or_else(|e| {
+    std::panic::catch_unwind(inject::install_startup_hook).unwrap_or_else(|e| {
         eprintln!("[dstjit] HookStartupEntry panicked: {e:?}");
         false
     })

@@ -1,0 +1,45 @@
+--- a/src/lj_def.h
++++ b/src/lj_def.h
+@@ -66,7 +66,8 @@
+ #define LJ_MAX_BCINS	(1<<26)		/* Max. # of bytecode instructions. */
+ #define LJ_MAX_SLOTS	250		/* Max. # of slots in a Lua func. */
+ #define LJ_MAX_LOCVAR	200		/* Max. # of local variables. */
+-#define LJ_MAX_UPVAL	60		/* Max. # of upvalues. */
++#define LJ_MAX_UPVAL	200		/* Max. # of upvalues. */
++#define LJ_MAX_UPVAL_JIT 127		/* Max. # the JIT IR_UREF operand can address. */
+ 
+ #define LJ_MAX_IDXCHAIN	100		/* __index/__newindex chain limit. */
+ #define LJ_STACK_EXTRA	(5+3*LJ_FR2)	/* Extra stack space (metamethods). */
+--- a/src/lj_parse.c
++++ b/src/lj_parse.c
+@@ -1559,6 +1559,8 @@
+ {
+   setmref(pt->uv, uv);
+   pt->sizeuv = fs->nuv;
++  if (fs->nuv > LJ_MAX_UPVAL_JIT)
++    pt->flags |= PROTO_NOJIT;  /* IR_UREF packs uv<<8|hash into 15 bits. */
+   memcpy(uv, fs->uvtmp, fs->nuv*sizeof(VarIndex));
+ }
+ 
+--- a/src/lj_bcread.c
++++ b/src/lj_bcread.c
+@@ -299,6 +299,8 @@
+ /* Read upvalue refs. */
+ static void bcread_uv(LexState *ls, GCproto *pt, MSize sizeuv)
+ {
++  if (sizeuv > LJ_MAX_UPVAL_JIT)
++    pt->flags |= PROTO_NOJIT;  /* IR_UREF packs uv<<8|hash into 15 bits. */
+   if (sizeuv) {
+     uint16_t *uv = proto_uv(pt);
+     bcread_block(ls, uv, sizeuv*2);
+--- a/src/lj_record.c
++++ b/src/lj_record.c
+@@ -1810,6 +1810,8 @@
+   }
+ noconstify:
+   /* Note: this effectively limits LJ_MAX_UPVAL to 127. */
++  if (uv >= LJ_MAX_UPVAL_JIT)
++    lj_trace_err(J, LJ_TRERR_CJITOFF);  /* IR_UREF cannot encode this index. */
+   uv = (uv << 8) | (hashrot(uvp->dhash, uvp->dhash + HASH_BIAS) & 0xff);
+   if (!uvp->closed) {
+     /* In current stack? */

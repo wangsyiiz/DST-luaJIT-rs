@@ -1,0 +1,60 @@
+--- a/src/lj_obj.h
++++ b/src/lj_obj.h
+@@ -662,6 +662,7 @@
+   MRef ctype_state;	/* Pointer to C type state. */
+   PRNGState prng;	/* Global PRNG state. */
+   GCRef gcroot[GCROOT_MAX];  /* GC roots. */
++  uint8_t ds_allow_lj_bytecode;  /* P3: allow precompiled LuaJIT bytecode. */
+ } global_State;
+ 
+ #define mainthread(g)	(&gcref(g->mainthref)->th)
+--- a/src/lj_state.c
++++ b/src/lj_state.c
+@@ -285,6 +285,7 @@
+   g->allocf = allocf;
+   g->allocd = allocd;
+   g->prng = prng;
++  g->ds_allow_lj_bytecode = 0;  /* P3: reject LJ bytecode by default. */
+ #ifndef LUAJIT_USE_SYSMALLOC
+   if (allocf == lj_alloc_f) {
+     lj_alloc_setprng(allocd, &g->prng);
+--- a/src/lj_api.c
++++ b/src/lj_api.c
+@@ -162,6 +162,11 @@
+     lj_checkapi(-(idx+1) <= (L->top - L->base), "bad stack slot %d", idx);
+     L->top += idx+1;  /* Shrinks top (idx < 0). */
+   }
++}
++
++LUA_API void lua_ds_allow_lj_bytecode(lua_State *L, int allow)
++{
++  G(L)->ds_allow_lj_bytecode = allow != 0;
+ }
+ 
+ LUA_API void lua_remove(lua_State *L, int idx)
+--- a/src/lj_bcread.c
++++ b/src/lj_bcread.c
+@@ -426,6 +426,13 @@
+   lj_assertLS(ls->c == BCDUMP_HEAD1, "bad bytecode header");
+   bcread_savetop(L, ls, L->top);
+   lj_buf_reset(&ls->sb);
++  /* P3: reject precompiled LuaJIT bytecode unless this state opted in. */
++  bcread_want(ls, 2);
++  if (!G(L)->ds_allow_lj_bytecode &&
++      (uint8_t)ls->p[0] == BCDUMP_HEAD2 &&
++      (uint8_t)ls->p[1] == BCDUMP_HEAD3)
++    lj_err_callermsg(L,
++      "binary chunk rejected: precompiled LuaJIT bytecode is not allowed");
+   /* Check for a valid bytecode dump header. */
+   if (!bcread_header(ls))
+     bcread_error(ls, LJ_ERR_BCFMT);
+--- a/src/lua.h
++++ b/src/lua.h
+@@ -111,6 +111,7 @@
+ LUA_API lua_State *(lua_newstate) (lua_Alloc f, void *ud);
+ LUA_API void       (lua_close) (lua_State *L);
+ LUA_API lua_State *(lua_newthread) (lua_State *L);
++LUA_API void        lua_ds_allow_lj_bytecode (lua_State *L, int allow);
+ 
+ LUA_API lua_CFunction (lua_atpanic) (lua_State *L, lua_CFunction panicf);
+ 
