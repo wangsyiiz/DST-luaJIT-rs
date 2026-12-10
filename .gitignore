@@ -3,3 +3,5 @@
 *.o
 *.log
 /dstjit_state
+/vendor/
+/build/

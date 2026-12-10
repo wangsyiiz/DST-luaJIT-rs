@@ -1,0 +1,454 @@
+--- a/src/lua.h
++++ b/src/lua.h
+@@ -49,6 +49,8 @@
+ 
+ 
+ typedef struct lua_State lua_State;
++
++#include "lj_ds_pucdump.h"
+ 
+ typedef int (*lua_CFunction) (lua_State *L);
+ 
+--- a/src/lj_obj.h
++++ b/src/lj_obj.h
+@@ -393,6 +393,7 @@
+   MRef lineinfo;	/* Compressed map from bytecode ins. to source line. */
+   MRef uvinfo;		/* Upvalue names. */
+   MRef varinfo;		/* Names and compressed extents of local variables. */
++  uint32_t ds_chunkid;	/* P1a: source chunk id (0 = none). */
+ } GCproto;
+ 
+ /* Flags for prototype. */
+@@ -630,6 +631,24 @@
+   uint8_t unused2;
+   LJ_ALIGN(8) uint64_t seed;	/* Random string seed. */
+ } StrInternState;
++
++/* P1a: per-chunk source record and per-state dump bridge. */
++typedef struct DsPucChunk {
++  uint32_t id;
++  char *source;
++  size_t source_len;
++  char *chunkname;
++  size_t chunkname_len;
++} DsPucChunk;
++
++typedef struct DsPucState {
++  lua_ds_puc_dump_fn fn;
++  void *ud;
++  DsPucChunk *chunks;
++  size_t nchunks;
++  size_t capchunks;
++  uint32_t next_id;
++} DsPucState;
+ 
+ /* Global state, shared by all threads of a Lua universe. */
+ typedef struct global_State {
+@@ -662,6 +681,7 @@
+   MRef ctype_state;	/* Pointer to C type state. */
+   PRNGState prng;	/* Global PRNG state. */
+   GCRef gcroot[GCROOT_MAX];  /* GC roots. */
++  DsPucState ds_puc;	/* P1a: PUC dump bridge and source records. */
+ } global_State;
+ 
+ #define mainthread(g)	(&gcref(g->mainthref)->th)
+--- a/src/lj_lex.h
++++ b/src/lj_lex.h
+@@ -69,6 +69,7 @@
+   LexToken tok;		/* Current token. */
+   LexToken lookahead;	/* Lookahead token. */
+   SBuf sb;		/* String buffer for tokens. */
++  SBuf ds_src;		/* P1a: raw source text of this chunk. */
+   lua_Reader rfunc;	/* Reader callback. */
+   void *rdata;		/* Reader callback data. */
+   BCLine linenumber;	/* Input line counter. */
+@@ -85,6 +86,7 @@
+   uint32_t level;	/* Syntactical nesting level. */
+   int endmark;		/* Trust bytecode end marker, even if not at EOF. */
+   int fr2;		/* Generate bytecode for LJ_FR2 mode. */
++  uint32_t ds_chunkid;	/* P1a: source chunk id during parse. */
+   VarIndex vhash[LJ_VINDEX_HSIZE];	/* Variable hash chain anchors. */
+ } LexState;
+ 
+--- a/src/lj_lex.c
++++ b/src/lj_lex.c
+@@ -54,6 +54,8 @@
+     if (sz >= LJ_MAX_BUF) sz = LJ_MAX_BUF-1;
+     ls->endmark = 1;
+   }
++  /* P1a: tee every input buffer into the chunk source record. */
++  lj_buf_putmem(&ls->ds_src, p, (MSize)sz);
+   ls->pe = p + sz;
+   ls->p = p + 1;
+   return (LexChar)(uint8_t)p[0];
+@@ -543,6 +545,7 @@
+ void lj_lex_cleanup(lua_State *L, LexState *ls)
+ {
+   global_State *g = G(L);
++  lj_buf_free(g, &ls->ds_src);
+   lj_mem_freevec(g, ls->bcstack, ls->sizebcstack, BCInsLine);
+   lj_mem_freevec(g, ls->vstack, ls->sizevstack, VarInfo);
+   lj_buf_free(g, &ls->sb);
+--- a/src/lj_load.c
++++ b/src/lj_load.c
+@@ -22,6 +22,7 @@
+ #include "lj_lex.h"
+ #include "lj_bcdump.h"
+ #include "lj_parse.h"
++#include "lj_ds_pucdump_internal.h"
+ 
+ /* -- Load Lua source code and bytecode ----------------------------------- */
+ 
+@@ -34,6 +35,8 @@
+   UNUSED(dummy);
+   cframe_errfunc(L->cframe) = -1;  /* Inherit error function. */
+   bc = lj_lex_setup(L, ls);
++  if (!bc)
++    lj_ds_puc_chunk_begin(L, ls->chunkarg, &ls->ds_chunkid);
+   if (ls->mode) {
+     int xmode = 1;
+     const char *mode = ls->mode;
+@@ -48,6 +51,11 @@
+     }
+   }
+   pt = bc ? lj_bcread(ls) : lj_parse(ls);
++  if (!bc) {
++    lj_ds_puc_chunk_end(L, ls->ds_chunkid, ls->ds_src.b,
++			(size_t)sbuflen(&ls->ds_src));
++    ls->ds_chunkid = 0;
++  }
+   if (ls->fr2 == LJ_FR2) {
+     fn = lj_func_newL_empty(L, pt, tabref(L->env));
+     /* Don't combine above/below into one statement. */
+@@ -68,8 +76,12 @@
+   ls.rdata = data;
+   ls.chunkarg = chunkname ? chunkname : "?";
+   ls.mode = mode;
++  ls.ds_chunkid = 0;
+   lj_buf_init(L, &ls.sb);
++  lj_buf_init(L, &ls.ds_src);
+   status = lj_vm_cpcall(L, NULL, &ls, cpparser);
++  if (status != 0 && ls.ds_chunkid != 0)
++    lj_ds_puc_chunk_abort(L, ls.ds_chunkid);
+   lj_lex_cleanup(L, &ls);
+   lj_gc_check(L);
+   return status;
+--- a/src/lj_parse.c
++++ b/src/lj_parse.c
+@@ -1728,6 +1728,7 @@
+   pt->gct = ~LJ_TPROTO;
+   pt->sizept = (MSize)sizept;
+   pt->trace = 0;
++  pt->ds_chunkid = ls->ds_chunkid;  /* P1a: source chunk identity. */
+   pt->flags = (uint8_t)(fs->flags & ~(PROTO_HAS_RETURN|PROTO_FIXUP_RETURN));
+   pt->numparams = fs->numparams;
+   pt->framesize = fs->framesize;
+--- a/src/lj_bcread.c
++++ b/src/lj_bcread.c
+@@ -357,6 +357,7 @@
+   pt->sizekn = sizekn;
+   pt->sizept = sizept;
+   pt->sizeuv = (uint8_t)sizeuv;
++  pt->ds_chunkid = 0;  /* P1a: bytecode-loaded protos have no source. */
+   pt->flags = (uint8_t)flags;
+   pt->trace = 0;
+   setgcref(pt->chunkname, obj2gco(ls->chunkname));
+--- a/src/lj_api.c
++++ b/src/lj_api.c
+@@ -25,8 +25,149 @@
+ #include "lj_vm.h"
+ #include "lj_strscan.h"
+ #include "lj_strfmt.h"
++#include "lj_ds_pucdump_internal.h"
++
++#include <stdlib.h>
++#include <string.h>
+ 
+ /* -- Common helper functions --------------------------------------------- */
++
++static void *ds_puc_alloc(lua_State *L, size_t sz)
++{
++  void *p = malloc(sz ? sz : 1);
++  if (p == NULL) lj_err_mem(L);
++  return p;
++}
++
++static DsPucChunk *ds_puc_find(global_State *g, uint32_t id)
++{
++  DsPucState *s = &g->ds_puc;
++  size_t i;
++  for (i = 0; i < s->nchunks; i++)
++    if (s->chunks[i].id == id) return &s->chunks[i];
++  return NULL;
++}
++
++uint32_t lj_ds_puc_chunk_begin(lua_State *L, const char *chunkname,
++			       uint32_t *out_id)
++{
++  global_State *g = G(L);
++  DsPucState *s = &g->ds_puc;
++  DsPucChunk *c;
++  uint32_t id;
++
++  if (out_id) *out_id = 0;
++  if (s->nchunks == s->capchunks) {
++    size_t ncap = s->capchunks ? s->capchunks * 2 : 16;
++    DsPucChunk *nc = (DsPucChunk *)realloc(s->chunks,
++					    ncap * sizeof(DsPucChunk));
++    if (nc == NULL) lj_err_mem(L);
++    s->chunks = nc;
++    s->capchunks = ncap;
++  }
++  c = &s->chunks[s->nchunks++];
++  memset(c, 0, sizeof(*c));
++  id = ++s->next_id;
++  if (id == 0) id = ++s->next_id;  /* Never use 0 as a valid chunk id. */
++  c->id = id;
++  if (out_id) *out_id = id;
++  if (chunkname != NULL) {
++    size_t n = strlen(chunkname);
++    c->chunkname = (char *)ds_puc_alloc(L, n);
++    memcpy(c->chunkname, chunkname, n);
++    c->chunkname_len = n;
++  }
++  return id;
++}
++
++void lj_ds_puc_chunk_end(lua_State *L, uint32_t id,
++			 const char *source, size_t source_len)
++{
++  DsPucChunk *c = ds_puc_find(G(L), id);
++  if (c == NULL) return;
++  if (c->source != NULL) {
++    free(c->source);
++    c->source = NULL;
++  }
++  c->source = (char *)ds_puc_alloc(L, source_len);
++  if (source_len) memcpy(c->source, source, source_len);
++  else c->source[0] = '\0';
++  c->source_len = source_len;
++}
++
++void lj_ds_puc_chunk_abort(lua_State *L, uint32_t id)
++{
++  DsPucChunk *c = ds_puc_find(G(L), id);
++  if (c == NULL) return;
++  free(c->source);
++  free(c->chunkname);
++  memset(c, 0, sizeof(*c));
++}
++
++static void ds_puc_clear(global_State *g)
++{
++  DsPucState *s = &g->ds_puc;
++  size_t i;
++  for (i = 0; i < s->nchunks; i++) {
++    free(s->chunks[i].source);
++    free(s->chunks[i].chunkname);
++  }
++  s->nchunks = 0;
++}
++
++void lj_ds_puc_free(lua_State *L)
++{
++  global_State *g = G(L);
++  DsPucState *s = &g->ds_puc;
++  ds_puc_clear(g);
++  free(s->chunks);
++  memset(s, 0, sizeof(*s));
++}
++
++void lj_ds_puc_dump(lua_State *L, GCproto *pt)
++{
++  global_State *g = G(L);
++  DsPucState *s = &g->ds_puc;
++  lua_ds_puc_dump_request req;
++  DsPucChunk *c;
++  const char *out = NULL;
++  size_t out_len = 0;
++  int rc;
++
++  if (s->fn == NULL)
++    lj_err_callermsg(L, "PUC 5.1 string.dump failed: bridge unavailable");
++  c = ds_puc_find(g, pt->ds_chunkid);
++  if (pt->ds_chunkid == 0 || c == NULL || c->source == NULL)
++    lj_err_callermsg(L,
++      "PUC 5.1 string.dump failed: source unavailable (cleared)");
++  memset(&req, 0, sizeof(req));
++  req.source = c->source;
++  req.source_len = c->source_len;
++  req.chunkname = c->chunkname ? c->chunkname : "";
++  req.chunkname_len = c->chunkname_len;
++  req.firstline = (int)pt->firstline;
++  req.numparams = (int)pt->numparams;
++  req.is_vararg = (pt->flags & PROTO_VARARG) ? 1 : 0;
++  req.nups = (int)pt->sizeuv;
++  rc = s->fn(L, &req, &out, &out_len, s->ud);
++  if (rc != 0)
++    lj_err_callermsg(L, "PUC 5.1 string.dump failed: host callback error");
++  if (out_len != 0 && out == NULL)
++    lj_err_callermsg(L, "PUC 5.1 string.dump failed: bad callback output");
++  lua_pushlstring(L, out ? out : "", out_len);
++}
++
++LUA_API void lua_ds_set_puc_dump(lua_State *L, lua_ds_puc_dump_fn fn, void *ud)
++{
++  global_State *g = G(L);
++  g->ds_puc.fn = fn;
++  g->ds_puc.ud = ud;
++}
++
++LUA_API void lua_ds_clear_puc_sources(lua_State *L)
++{
++  ds_puc_clear(G(L));
++}
+ 
+ #define lj_checkapi_slot(idx) \
+   lj_checkapi((idx) <= (L->top - L->base), "stack slot %d out of range", (idx))
+--- a/src/lib_string.c
++++ b/src/lib_string.c
+@@ -23,6 +23,7 @@
+ #include "lj_state.h"
+ #include "lj_ff.h"
+ #include "lj_bcdump.h"
++#include "lj_ds_pucdump_internal.h"
+ #include "lj_char.h"
+ #include "lj_strfmt.h"
+ #include "lj_lib.h"
+@@ -113,37 +114,12 @@
+ 
+ /* ------------------------------------------------------------------------ */
+ 
+-static int writer_buf(lua_State *L, const void *p, size_t size, void *sb)
+-{
+-  lj_buf_putmem((SBuf *)sb, p, (MSize)size);
+-  UNUSED(L);
+-  return 0;
+-}
+-
+ LJLIB_CF(string_dump)
+ {
+   GCproto *pt = lj_lib_checkLproto(L, 1, 1);
+-  uint32_t flags = 0;
+-  SBuf *sb;
+-  TValue *o = L->base+1;
+-  if (o < L->top) {
+-    if (tvisstr(o)) {
+-      const char *mode = strVdata(o);
+-      char c;
+-      while ((c = *mode++)) {
+-	if (c == 's') flags |= BCDUMP_F_STRIP;
+-	if (c == 'd') flags |= BCDUMP_F_DETERMINISTIC;
+-      }
+-    } else if (tvistruecond(o)) {
+-      flags |= BCDUMP_F_STRIP;
+-    }
+-  }
+-  sb = lj_buf_tmp_(L);  /* Assumes lj_bcwrite() doesn't use tmpbuf. */
+-  L->top = L->base+1;
+-  if (!pt || lj_bcwrite(L, pt, writer_buf, sb, flags))
++  if (!pt)
+     lj_err_caller(L, LJ_ERR_STRDUMP);
+-  setstrV(L, L->top-1, lj_buf_str(L, sb));
+-  lj_gc_check(L);
++  lj_ds_puc_dump(L, pt);
+   return 1;
+ }
+ 
+--- a/src/lib_jit.c
++++ b/src/lib_jit.c
+@@ -85,6 +85,12 @@
+   }
+ #endif
+   return setjitmode(L, LUAJIT_MODE_FLUSH);
++}
++
++LJLIB_CF(jit_puc_dump_clear)
++{
++  lua_ds_clear_puc_sources(L);
++  return 0;
+ }
+ 
+ #if LJ_HASJIT
+--- a/src/lj_state.c
++++ b/src/lj_state.c
+@@ -28,6 +28,7 @@
+ #include "lj_prng.h"
+ #include "lj_lex.h"
+ #include "lj_alloc.h"
++#include "lj_ds_pucdump_internal.h"
+ #include "luajit.h"
+ 
+ /* -- Stack handling ------------------------------------------------------ */
+@@ -214,6 +215,7 @@
+ static void close_state(lua_State *L)
+ {
+   global_State *g = G(L);
++  lj_ds_puc_free(L);  /* P1a: release recorded chunk sources. */
+   lj_func_closeuv(L, tvref(L->stack));
+   lj_gc_freeall(g);
+   lj_assertG(gcref(g->gc.root) == obj2gco(L),
+--- /dev/null
++++ b/src/lj_ds_pucdump.h
+@@ -0,0 +1,43 @@
++/*
++** P1a: host bridge for PUC 5.1-compatible string.dump.
++** Public POD ABI only; no host implementation lives here.
++*/
++#ifndef _LJ_DS_PUCDUMP_H
++#define _LJ_DS_PUCDUMP_H
++
++#include <stddef.h>
++
++#ifndef lua_h
++typedef struct lua_State lua_State;
++#endif
++
++typedef struct {
++  const char *source;		/* Source text of the defining chunk. */
++  size_t source_len;
++  const char *chunkname;	/* Chunk name as passed to load/loadfile. */
++  size_t chunkname_len;
++  int firstline;		/* Proto metadata. */
++  int numparams;
++  int is_vararg;
++  int nups;
++} lua_ds_puc_dump_request;
++
++/* Return 0 on success; non-zero makes string.dump raise an error. */
++typedef int (*lua_ds_puc_dump_fn)(lua_State *L,
++  const lua_ds_puc_dump_request *req,
++  const char **out, size_t *out_len, void *ud);
++
++#ifndef LUA_API
++#define LUA_API extern
++#define _LJ_DS_PUCDUMP_UNDEF_API
++#endif
++
++LUA_API void lua_ds_set_puc_dump(lua_State *L, lua_ds_puc_dump_fn fn, void *ud);
++LUA_API void lua_ds_clear_puc_sources(lua_State *L);
++
++#ifdef _LJ_DS_PUCDUMP_UNDEF_API
++#undef LUA_API
++#undef _LJ_DS_PUCDUMP_UNDEF_API
++#endif
++
++#endif
+--- /dev/null
++++ b/src/lj_ds_pucdump_internal.h
+@@ -0,0 +1,15 @@
++#ifndef _LJ_DS_PUCDUMP_INTERNAL_H
++#define _LJ_DS_PUCDUMP_INTERNAL_H
++
++#include <stddef.h>
++
++/* Internal helpers implemented in lj_api.c. */
++uint32_t lj_ds_puc_chunk_begin(lua_State *L, const char *chunkname,
++			       uint32_t *out_id);
++void lj_ds_puc_chunk_end(lua_State *L, uint32_t id,
++			 const char *source, size_t source_len);
++void lj_ds_puc_chunk_abort(lua_State *L, uint32_t id);
++void lj_ds_puc_free(lua_State *L);
++void lj_ds_puc_dump(lua_State *L, GCproto *pt);
++
++#endif

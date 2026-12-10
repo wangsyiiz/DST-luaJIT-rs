@@ -1,0 +1,9 @@
+{
+  "luaG_typeerror": "0x4229d0",
+  "luaH_next": "0x42a3a0",
+  "luaL_argerror": "0x42e470",
+  "lua_newstate": "0x429a50",
+  "lua_pcall": "0x421200",
+  "lua_settop": "0x420160",
+  "luaopen_base": "0x435a50"
+}
