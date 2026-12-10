@@ -364,10 +364,12 @@ pub unsafe fn create_state_for_current_vm(alloc: Option<LuaAlloc>, ud: *mut c_vo
     match attempt {
         JitAttempt::NotSelected => {}
         JitAttempt::NoBridge(state) => {
+            unsafe { arm_abi_sentinel(state) };
             lock_runtime().states.insert(state as usize, None);
             return state;
         }
         JitAttempt::Ready(state, vm) => {
+            unsafe { arm_abi_sentinel(state) };
             lock_runtime().states.insert(state as usize, Some(vm));
             return state;
         }
@@ -400,6 +402,38 @@ enum JitAttempt {
     Failed(String),
 }
 
+/// LuaJIT 2.1 `lua_State` 的 `gclist` 偏移；PUC 5.1 在同一个位置放 `base`。
+const LUAJIT_GCLIST_OFFSET: usize = 0x18;
+
+/// `DSTJIT_ABI_SENTINEL=1`：把每个 **JIT state** 的 `[L+0x18]` 写成
+/// 不可解引用哨兵 `0x1`。引擎若仍按 PUC 布局解引用 `base`，会立刻在
+/// 调用点 SIGSEGV，而不是在更深层读到垃圾后随机崩。
+///
+/// 只对 LuaJIT state 生效：game state 的 `+0x18` 是真 `base`，写坏会
+/// 直接毁掉 PUC state。默认关闭。
+pub fn abi_sentinel_enabled() -> bool {
+    std::env::var_os("DSTJIT_ABI_SENTINEL").is_some()
+}
+
+unsafe fn arm_abi_sentinel(state: LuaState) {
+    if !abi_sentinel_enabled() || state.is_null() {
+        return;
+    }
+    unsafe { write_abi_sentinel(state.cast::<u8>().add(LUAJIT_GCLIST_OFFSET).cast()) };
+    eprintln!(
+        "[dstjit] abi-sentinel armed state=0x{:x} [L+0x{LUAJIT_GCLIST_OFFSET:x}]=0x1",
+        state as usize
+    );
+    log::warn!(
+        "abi-sentinel: armed state=0x{:x} [L+0x{LUAJIT_GCLIST_OFFSET:x}]=0x1",
+        state as usize
+    );
+}
+
+unsafe fn write_abi_sentinel(slot: *mut usize) {
+    unsafe { std::ptr::write_volatile(slot, 1usize) };
+}
+
 fn bridge_disabled() -> bool {
     std::env::var_os("DSTJIT_DISABLE_PUC_DUMP").is_some()
 }
@@ -416,10 +450,84 @@ pub fn force_game(reason: impl Into<String>) {
 /// 到 game 的 state”关闭时使用。
 pub fn set_native_lua_close(addr: usize) {
     if addr == 0 {
+        lock_runtime().native_lua_close = None;
         return;
     }
     let f: unsafe extern "C" fn(LuaState) = unsafe { std::mem::transmute(addr) };
     lock_runtime().native_lua_close = Some(f);
+}
+
+/// `core.vm.execution_error` 的 VM 侧落点状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecErrorSlotStatus {
+    /// VM 导出两个槽，已把引擎地址写进去。
+    Published { flag: usize, buffer: usize },
+    /// 当前 LuaJIT 没有 `extern_error_message_buffer` /
+    /// `extern_had_execution_error` 导出（stock LuaJIT 无 Klei trio）。
+    MissingExports,
+}
+
+/// 把引擎的 execution-error 存储地址发布到 LuaJIT 的两个全局指针。
+///
+/// 上游契约：`extern_error_message_buffer` 是 `char*` 变量（符号地址是
+/// `char**`），`extern_had_execution_error` 是 `const char**` 变量（符号
+/// 地址是 `const char***`）。宿主把引擎的 buffer/flag 地址写进这两个变量。
+///
+/// stock LuaJIT 没有这两个导出，也没有 `lua_setexecutionerror` /
+/// `getexecutionerror` / `clearexecutionerror`；此时返回
+/// [`ExecErrorSlotStatus::MissingExports`]，写穿保持关闭（不猜地址）。
+pub fn publish_execution_error_storage(
+    flag: usize,
+    buffer: usize,
+) -> Result<ExecErrorSlotStatus, String> {
+    use std::ffi::c_char;
+
+    if flag == 0 || buffer == 0 {
+        return Err("execution-error flag/buffer 地址为 0".into());
+    }
+    let rt = lock_runtime();
+    let Some(api) = rt.jit.as_ref() else {
+        return Err("jit api table missing".into());
+    };
+    let lib = api.library();
+    let Ok(buffer_sym) = (unsafe { lib.get::<*mut c_char>(b"extern_error_message_buffer\0") })
+    else {
+        return Ok(ExecErrorSlotStatus::MissingExports);
+    };
+    let Some(buffer_addr) = (unsafe { buffer_sym.try_as_raw_ptr() }) else {
+        return Ok(ExecErrorSlotStatus::MissingExports);
+    };
+    let Ok(flag_sym) = (unsafe { lib.get::<*mut *const c_char>(b"extern_had_execution_error\0") })
+    else {
+        return Ok(ExecErrorSlotStatus::MissingExports);
+    };
+    let Some(flag_addr) = (unsafe { flag_sym.try_as_raw_ptr() }) else {
+        return Ok(ExecErrorSlotStatus::MissingExports);
+    };
+
+    let buffer_var = buffer_addr.cast::<*mut c_char>();
+    let flag_var = flag_addr.cast::<*mut *const c_char>();
+    unsafe {
+        std::ptr::write_volatile(buffer_var, buffer as *mut c_char);
+        std::ptr::write_volatile(flag_var, flag as *mut *const c_char);
+    }
+    Ok(ExecErrorSlotStatus::Published { flag, buffer })
+}
+
+#[cfg(test)]
+fn read_execution_error_storage_for_test() -> Option<(usize, usize, usize, usize)> {
+    use std::ffi::c_char;
+    let rt = lock_runtime();
+    let api = rt.jit.as_ref()?;
+    let lib = api.library();
+    let buffer = unsafe { lib.get::<*mut c_char>(b"extern_error_message_buffer\0") }.ok()?;
+    let buffer_addr = unsafe { buffer.try_as_raw_ptr() }? as usize;
+    let buffer_val = unsafe { std::ptr::read_volatile(buffer_addr as *const *mut c_char) } as usize;
+    let flag = unsafe { lib.get::<*mut *const c_char>(b"extern_had_execution_error\0") }.ok()?;
+    let flag_addr = unsafe { flag.try_as_raw_ptr() }? as usize;
+    let flag_val =
+        unsafe { std::ptr::read_volatile(flag_addr as *const *mut *const c_char) } as usize;
+    Some((flag_addr, flag_val, buffer_addr, buffer_val))
 }
 
 /// C ABI 入口，名字与上游一致。
@@ -665,6 +773,47 @@ mod tests {
     }
 
     #[test]
+    fn abi_sentinel_writes_only_the_plus_0x18_slot() {
+        let mut words = [0xAAusize; 4];
+        unsafe {
+            write_abi_sentinel(words.as_mut_ptr().add(LUAJIT_GCLIST_OFFSET / 8));
+        }
+        assert_eq!(words, [0xAA, 0xAA, 0xAA, 1]);
+    }
+
+    #[test]
+    fn p5_execution_error_slots_are_published() {
+        let _guard = test_lock();
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/libluajit-p1a-p4-p5.so");
+        if !path.exists() {
+            eprintln!("skip: artifacts/libluajit-p1a-p4-p5.so missing");
+            return;
+        }
+        let outcome = init(VmConfig {
+            lua_vm_type: VmKind::Jit,
+            disable_jit_when_server: false,
+            libluajit_path: path.clone(),
+            api_names: Vec::new(),
+        });
+        assert_eq!(outcome.kind, VmKind::Jit, "{outcome:?}");
+        let status = publish_execution_error_storage(0x1111, 0x2222).expect("publish");
+        assert_eq!(
+            status,
+            ExecErrorSlotStatus::Published {
+                flag: 0x1111,
+                buffer: 0x2222
+            }
+        );
+        let (flag_addr, flag, buffer_addr, buffer) =
+            read_execution_error_storage_for_test().expect("slots readable");
+        assert_ne!(flag_addr, 0);
+        assert_ne!(buffer_addr, 0);
+        assert_eq!(buffer, 0x2222);
+        assert_eq!(flag, 0x1111);
+    }
+
+    #[test]
     fn frozen_db_counts_and_jit_state() {
         let _guard = test_lock();
         init_log_capture();
@@ -674,8 +823,8 @@ mod tests {
             return;
         };
         let (names, symbols, resolved) = frozen_api_names(&db).expect("frozen db");
-        assert_eq!(symbols, 96, "frozen DB symbol count");
-        assert_eq!(resolved, 91, "L1/L2 resolved count");
+        assert_eq!(symbols, 101, "frozen DB symbol count");
+        assert_eq!(resolved, 96, "L1/L2 resolved count");
 
         let outcome = init(VmConfig {
             lua_vm_type: VmKind::Jit,

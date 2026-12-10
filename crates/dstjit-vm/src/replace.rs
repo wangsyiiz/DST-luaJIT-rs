@@ -386,6 +386,8 @@ mod tests {
             },
             anchor_distance: 0x100,
             symbols: map,
+            hotfixes: BTreeMap::new(),
+            engine_slots: BTreeMap::new(),
         }
     }
 
