@@ -1,0 +1,1409 @@
+{
+  "format_version": 1,
+  "entries": [
+    {
+      "name": "index2adr_internal",
+      "size": {
+        "min": 216,
+        "max": 216
+      },
+      "imm": [
+        "-9999",
+        "-10001",
+        "-10002"
+      ],
+      "hint": "internal"
+    },
+    {
+      "name": "luaG_typeerror",
+      "landmarks": [
+        "attempt to %s"
+      ],
+      "hint": "landmark",
+      "tier": "existing"
+    },
+    {
+      "name": "luaH_next",
+      "landmarks": [
+        "invalid key to 'next'"
+      ],
+      "hint": "landmark",
+      "tier": "existing"
+    },
+    {
+      "name": "luaL_addlstring",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "luaL_addvalue",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_insert",
+        "lua_tolstring"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 45,
+        "max": 332
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_argerror",
+      "landmarks": [
+        "bad argument #%d"
+      ],
+      "hint": "landmark",
+      "tier": "A"
+    },
+    {
+      "name": "luaL_buffinit",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "luaL_callmeta",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_call",
+        "lua_pushvalue"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 21,
+        "max": 172
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_checkany",
+      "tier": "A",
+      "landmarks": [
+        "value expected"
+      ],
+      "must_call": [
+        "luaL_argerror",
+        "lua_type"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 9,
+        "max": 92
+      },
+      "hint": "landmark"
+    },
+    {
+      "name": "luaL_checkboolean",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_toboolean",
+        "lua_type"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 100,
+        "max": 400
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_checkinteger",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_isnumber",
+        "lua_tointeger"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 15,
+        "max": 132
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_checklstring",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_tolstring"
+      ],
+      "must_be_called_by": [
+        "luaL_optlstring"
+      ],
+      "size": {
+        "min": 12,
+        "max": 112
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_checknumber",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_isnumber",
+        "lua_tonumber"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 15,
+        "max": 132
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_checkoption",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "luaL_argerror",
+        "lua_pushfstring"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 27,
+        "max": 212
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_checkstack",
+      "tier": "A",
+      "landmarks": [
+        "stack overflow (%s)"
+      ],
+      "must_call": [
+        "luaL_error"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 9,
+        "max": 92
+      },
+      "hint": "landmark"
+    },
+    {
+      "name": "luaL_checktype",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_type"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 9,
+        "max": 92
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_checkudata",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_getfield",
+        "lua_getmetatable",
+        "lua_rawequal",
+        "lua_touserdata"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 39,
+        "max": 292
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_error",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "luaL_where",
+        "lua_concat",
+        "lua_error",
+        "lua_pushvfstring"
+      ],
+      "must_be_called_by": [
+        "luaL_argerror",
+        "luaL_checkstack"
+      ],
+      "size": {
+        "min": 24,
+        "max": 192
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_findtable",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_createtable",
+        "lua_pushlstring",
+        "lua_pushvalue",
+        "lua_rawget",
+        "lua_remove",
+        "lua_settable"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 69,
+        "max": 492
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_getmetafield",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "luaL_gsub",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "luaL_pushresult"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 39,
+        "max": 292
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_loadbuffer",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "luaL_loadstring",
+      "tier": "M",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "luaL_newmetatable",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_getfield",
+        "lua_pushvalue",
+        "lua_setfield"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 27,
+        "max": 212
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_openlib",
+      "tier": "M",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "luaL_openlibs",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_call",
+        "lua_pushstring"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 21,
+        "max": 172
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_optboolean",
+      "tier": "C2",
+      "size": {
+        "min": 8,
+        "max": 120
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_optinteger",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "luaL_optlstring",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "luaL_checklstring"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 21,
+        "max": 172
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_optnumber",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "luaL_prepbuffer",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [],
+      "must_be_called_by": [],
+      "size": {
+        "min": 12,
+        "max": 112
+      },
+      "hint": "pattern"
+    },
+    {
+      "name": "luaL_pushresult",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_concat"
+      ],
+      "must_be_called_by": [
+        "luaL_gsub"
+      ],
+      "size": {
+        "min": 12,
+        "max": 112
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "luaL_ref",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "luaL_unref",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "luaL_where",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_getinfo",
+        "lua_pushfstring"
+      ],
+      "must_be_called_by": [
+        "luaL_error"
+      ],
+      "size": {
+        "min": 30,
+        "max": 232
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_atpanic",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_call",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [],
+      "must_be_called_by": [
+        "luaL_callmeta",
+        "luaL_openlibs"
+      ],
+      "size": {
+        "min": 27,
+        "max": 212
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_checkstack",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_close",
+      "size": {
+        "min": 137,
+        "max": 137
+      },
+      "imm": [
+        "0x20",
+        "0xb0"
+      ],
+      "tier": "C2"
+    },
+    {
+      "name": "lua_concat",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [],
+      "must_be_called_by": [
+        "luaL_error",
+        "luaL_pushresult"
+      ],
+      "size": {
+        "min": 42,
+        "max": 312
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_createtable",
+      "size": {
+        "min": 103,
+        "max": 103
+      },
+      "imm": [
+        "0x5",
+        "0x10"
+      ],
+      "tier": "B"
+    },
+    {
+      "name": "lua_dump",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_equal",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 27,
+        "max": 212
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_error",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [],
+      "must_be_called_by": [
+        "luaL_error"
+      ],
+      "size": {
+        "min": 18,
+        "max": 152
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_gc",
+      "size": {
+        "min": 330,
+        "max": 330
+      },
+      "imm": [
+        "0x8",
+        "0x90",
+        "0x94"
+      ],
+      "tier": "C2"
+    },
+    {
+      "name": "lua_getfenv",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 63,
+        "max": 452
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_getfield",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_checkudata",
+        "luaL_newmetatable",
+        "luaopen_io"
+      ],
+      "size": {
+        "min": 30,
+        "max": 232
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_getfuncchunkname",
+      "tier": "M",
+      "landmarks": [],
+      "size": {
+        "min": 8,
+        "max": 200
+      },
+      "imm": [
+        "6",
+        "0"
+      ],
+      "hint": "bottom_up_leaf"
+    },
+    {
+      "name": "lua_getinfo",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [],
+      "must_be_called_by": [
+        "luaL_argerror",
+        "luaL_where"
+      ],
+      "size": {
+        "min": 81,
+        "max": 572
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_getmetatable",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_checkudata"
+      ],
+      "size": {
+        "min": 78,
+        "max": 552
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_getstack",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_gettable",
+      "size": {
+        "min": 42,
+        "max": 42
+      },
+      "imm": [
+        "0x10",
+        "-16"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "hint": "pattern",
+      "tier": "B"
+    },
+    {
+      "name": "lua_gettop",
+      "size": {
+        "min": 17,
+        "max": 17
+      },
+      "imm": [
+        "0x10",
+        "0x18",
+        "0x4"
+      ],
+      "tier": "C2"
+    },
+    {
+      "name": "lua_getupvalue",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 33,
+        "max": 252
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_insert",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_addvalue"
+      ],
+      "size": {
+        "min": 27,
+        "max": 212
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_iscfunction",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 9,
+        "max": 92
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_isnumber",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_checkinteger",
+        "luaL_checknumber"
+      ],
+      "size": {
+        "min": 12,
+        "max": 112
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_isstring",
+      "tier": "C2",
+      "landmarks": [],
+      "size": {
+        "min": 10,
+        "max": 54
+      },
+      "imm": [
+        "3",
+        "1"
+      ],
+      "hint": "bottom_up_leaf"
+    },
+    {
+      "name": "lua_lessthan",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 30,
+        "max": 232
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_load",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [],
+      "must_be_called_by": [],
+      "size": {
+        "min": 27,
+        "max": 212
+      },
+      "hint": "pattern"
+    },
+    {
+      "name": "lua_newindex",
+      "size": {
+        "min": 43,
+        "max": 43
+      },
+      "imm": [
+        "0x20",
+        "0x10",
+        "-16"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "hint": "pattern",
+      "tier": "existing"
+    },
+    {
+      "name": "lua_newstate",
+      "size": {
+        "min": 595,
+        "max": 595
+      },
+      "imm": [
+        "0x278",
+        "0x100",
+        "0x8"
+      ],
+      "hint": "callgraph",
+      "tier": "C2"
+    },
+    {
+      "name": "lua_newthread",
+      "size": {
+        "min": 71,
+        "max": 71
+      },
+      "imm": [
+        "0x8",
+        "0x10",
+        "0x20",
+        "0x70",
+        "0x78",
+        "0xc0"
+      ],
+      "tier": "C2"
+    },
+    {
+      "name": "lua_newuserdata",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [],
+      "must_be_called_by": [],
+      "size": {
+        "min": 27,
+        "max": 212
+      },
+      "hint": "pattern"
+    },
+    {
+      "name": "lua_next",
+      "must_call": [
+        "luaH_next"
+      ],
+      "size": {
+        "min": 54,
+        "max": 54
+      },
+      "tier": "B"
+    },
+    {
+      "name": "lua_objlen",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 45,
+        "max": 332
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_pcall",
+      "size": {
+        "min": 176,
+        "max": 176
+      },
+      "imm": [
+        "-1",
+        "0x10",
+        "-16",
+        "0x28",
+        "0x40"
+      ],
+      "tier": "B"
+    },
+    {
+      "name": "lua_pushboolean",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_pushcclosure",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_pushfstring",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [],
+      "must_be_called_by": [
+        "luaL_checkoption",
+        "luaL_where"
+      ],
+      "size": {
+        "min": 30,
+        "max": 232
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_pushinteger",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_pushlightuserdata",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_pushlstring",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [],
+      "must_be_called_by": [
+        "luaL_findtable",
+        "lua_pushstring"
+      ],
+      "size": {
+        "min": 18,
+        "max": 152
+      },
+      "hint": "callgraph",
+      "imm": [
+        "4",
+        "0x10"
+      ]
+    },
+    {
+      "name": "lua_pushnil",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_pushnumber",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_pushstring",
+      "size": {
+        "min": 80,
+        "max": 80
+      },
+      "imm": [
+        "0x8",
+        "0x10"
+      ],
+      "hint": "callgraph",
+      "must_call": [
+        "pushlstring_internal"
+      ],
+      "tier": "C2"
+    },
+    {
+      "name": "lua_pushthread",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_pushvalue",
+      "size": {
+        "min": 34,
+        "max": 34
+      },
+      "imm": [
+        "0x10",
+        "0x8",
+        "0x0"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "hint": "pattern",
+      "tier": "C1"
+    },
+    {
+      "name": "lua_pushvfstring",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [],
+      "must_be_called_by": [
+        "luaL_error"
+      ],
+      "size": {
+        "min": 21,
+        "max": 172
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_rawequal",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_checkudata"
+      ],
+      "size": {
+        "min": 15,
+        "max": 132
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_rawget",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_findtable"
+      ],
+      "size": {
+        "min": 21,
+        "max": 172
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_rawgeti",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 24,
+        "max": 192
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_rawset",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 30,
+        "max": 232
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_rawseti",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 30,
+        "max": 232
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_remove",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_findtable"
+      ],
+      "size": {
+        "min": 24,
+        "max": 192
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_replace",
+      "tier": "A",
+      "landmarks": [
+        "no calling environment"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaopen_io"
+      ],
+      "size": {
+        "min": 66,
+        "max": 472
+      },
+      "hint": "landmark"
+    },
+    {
+      "name": "lua_resume",
+      "tier": "A",
+      "landmarks": [
+        "cannot resume non-suspended coroutine"
+      ],
+      "must_call": [],
+      "must_be_called_by": [],
+      "size": {
+        "min": 69,
+        "max": 492
+      },
+      "hint": "landmark"
+    },
+    {
+      "name": "lua_setfenv",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaopen_io"
+      ],
+      "size": {
+        "min": 78,
+        "max": 552
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_setfield",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_newmetatable"
+      ],
+      "size": {
+        "min": 33,
+        "max": 252
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_setfuncchunkname",
+      "tier": "M",
+      "landmarks": [],
+      "size": {
+        "min": 8,
+        "max": 200
+      },
+      "imm": [
+        "6",
+        "0"
+      ],
+      "hint": "bottom_up_leaf"
+    },
+    {
+      "name": "lua_setmetatable",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 102,
+        "max": 712
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_settable",
+      "size": {
+        "min": 43,
+        "max": 43
+      },
+      "imm": [
+        "0x20",
+        "0x10",
+        "-16"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "hint": "pattern",
+      "tier": "B"
+    },
+    {
+      "name": "lua_settop",
+      "size": {
+        "min": 88,
+        "max": 88
+      },
+      "imm": [
+        "0x10",
+        "0x18",
+        "0x4",
+        "0x1"
+      ],
+      "tier": "C2"
+    },
+    {
+      "name": "lua_setupvalue",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 45,
+        "max": 332
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_status",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_toboolean",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_checkboolean"
+      ],
+      "size": {
+        "min": 9,
+        "max": 92
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_tocfunction",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 9,
+        "max": 92
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_tointeger",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_checkinteger"
+      ],
+      "size": {
+        "min": 33,
+        "max": 252
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_tolstring",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_addvalue",
+        "luaL_checklstring"
+      ],
+      "size": {
+        "min": 45,
+        "max": 332
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_tonumber",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_checknumber"
+      ],
+      "size": {
+        "min": 21,
+        "max": 172
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_topointer",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal",
+        "lua_touserdata"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 33,
+        "max": 252
+      },
+      "hint": "callgraph",
+      "imm": [
+        "7",
+        "2",
+        "5",
+        "1",
+        "8"
+      ]
+    },
+    {
+      "name": "lua_tostring",
+      "size": {
+        "min": 152,
+        "max": 152
+      },
+      "imm": [
+        "0x4",
+        "0x8"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "hint": "pattern",
+      "tier": "existing"
+    },
+    {
+      "name": "lua_tothread",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 9,
+        "max": 92
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_touserdata",
+      "tier": "C1",
+      "landmarks": [],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "must_be_called_by": [
+        "luaL_checkudata",
+        "lua_topointer"
+      ],
+      "size": {
+        "min": 21,
+        "max": 172
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_type",
+      "size": {
+        "min": 31,
+        "max": 31
+      },
+      "imm": [
+        "-1",
+        "0x8"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "hint": "pattern",
+      "tier": "C1"
+    },
+    {
+      "name": "lua_typename",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_xmove",
+      "tier": "C2",
+      "hint": "needs_reference_impl"
+    },
+    {
+      "name": "lua_yield",
+      "tier": "A",
+      "landmarks": [
+        "attempt to yield across metamethod/C-call boundary"
+      ],
+      "must_call": [],
+      "must_be_called_by": [],
+      "size": {
+        "min": 27,
+        "max": 212
+      },
+      "hint": "landmark"
+    },
+    {
+      "name": "luaopen_base",
+      "landmarks": [
+        "Lua 5.1"
+      ],
+      "hint": "landmark",
+      "tier": "existing"
+    },
+    {
+      "name": "luaopen_io",
+      "tier": "B",
+      "landmarks": [],
+      "must_call": [
+        "lua_getfield",
+        "lua_replace",
+        "lua_setfenv"
+      ],
+      "must_be_called_by": [],
+      "size": {
+        "min": 54,
+        "max": 392
+      },
+      "hint": "callgraph"
+    },
+    {
+      "name": "pushlstring_internal",
+      "size": {
+        "min": 105,
+        "max": 105
+      },
+      "imm": [
+        "0xc0",
+        "0x78",
+        "0x70",
+        "0x18"
+      ],
+      "hint": "internal"
+    }
+  ]
+}

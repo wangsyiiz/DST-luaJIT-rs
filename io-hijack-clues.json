@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "entries": [
+    {
+      "name": "injector.scripts_zip",
+      "kind": "io_hijack",
+      "landmarks": ["DEV=databundles/scripts.zip"],
+      "criteria": {
+        "unique_string_count": 1,
+        "caller_min_dev_zip_refs": 6,
+        "call_arg3": 1
+      },
+      "validation": {
+        "string_va": "0x43dc87",
+        "xref_insn": "0x54b2e",
+        "caller_fde": ["0x53f80", "0x56a59"],
+        "dev_zip_refs": 7
+      }
+    },
+    {
+      "name": "io.table",
+      "kind": "io_hijack",
+      "criteria": {
+        "owner": "luaopen_io",
+        "two_luaL_Reg_tables": true
+      },
+      "validation": {
+        "luaopen_io": ["0x430c60", "0x430db7"],
+        "io_lib_table": "0x51d280",
+        "file_index_table": "0x51d1e0",
+        "sandbox_names_absent": ["popen", "tmpfile", "stdin", "stdout", "stderr"]
+      }
+    }
+  ]
+}
