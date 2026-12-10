@@ -16,6 +16,8 @@ use crate::fde::FuncRanges;
 pub struct VerifyReport {
     pub build_id: String,
     pub checked_symbols: usize,
+    pub checked_hotfixes: usize,
+    pub checked_engine_slots: usize,
     pub fde_checked: usize,
     pub errors: Vec<String>,
 }
@@ -32,8 +34,12 @@ impl VerifyReport {
     pub fn summary(&self) -> String {
         if self.ok() {
             format!(
-                "verify: build_id={} check=ok symbols={} fde={}",
-                self.build_id, self.checked_symbols, self.fde_checked
+                "verify: build_id={} check=ok symbols={} hotfixes={} engine_slots={} fde={}",
+                self.build_id,
+                self.checked_symbols,
+                self.checked_hotfixes,
+                self.checked_engine_slots,
+                self.fde_checked
             )
         } else {
             format!(
@@ -50,19 +56,18 @@ pub fn verify_binary(exe: &Path, signatures: &Path) -> Result<VerifyReport, Erro
     let bytes = std::fs::read(exe)?;
     let exe_sha16 = sha256_hex(&bytes)[..16].to_string();
     let text = std::fs::read_to_string(signatures)?;
-    let db: Value = serde_json::from_str(&text)
-        .map_err(|e| Error::Config(format!("签名库 JSON 非法: {e}")))?;
+    let db: Value =
+        serde_json::from_str(&text).map_err(|e| Error::Config(format!("签名库 JSON 非法: {e}")))?;
 
-    let db_sha16 = build_id_sha16(&db)
-        .ok_or_else(|| Error::Config("签名库缺 build_id".into()))?;
+    let db_sha16 = build_id_sha16(&db).ok_or_else(|| Error::Config("签名库缺 build_id".into()))?;
     let mut report = VerifyReport {
         build_id: db_sha16.clone(),
         ..Default::default()
     };
     if db_sha16 != exe_sha16 {
-        report.errors.push(format!(
-            "build_id mismatch: db={db_sha16} exe={exe_sha16}"
-        ));
+        report
+            .errors
+            .push(format!("build_id mismatch: db={db_sha16} exe={exe_sha16}"));
     }
 
     let anchor = anchor_rva(&db, "anchor");
@@ -77,7 +82,9 @@ pub fn verify_binary(exe: &Path, signatures: &Path) -> Result<VerifyReport, Erro
             ));
         }
     } else {
-        report.errors.push("missing anchor/backup_anchor/anchor_distance".into());
+        report
+            .errors
+            .push("missing anchor/backup_anchor/anchor_distance".into());
     }
 
     let ranges = match FuncRanges::parse_elf(exe) {
@@ -105,14 +112,18 @@ pub fn verify_binary(exe: &Path, signatures: &Path) -> Result<VerifyReport, Erro
         report.checked_symbols += 1;
 
         let Some(pattern) = symbol.get("pattern").and_then(parse_pattern) else {
-            report.errors.push(format!("{name}: missing/invalid pattern"));
+            report
+                .errors
+                .push(format!("{name}: missing/invalid pattern"));
             continue;
         };
         let hits = find_all(&bytes, &pattern);
         if hits.is_empty() {
             report.errors.push(format!("{name}: pattern not found"));
         } else if hits.len() > 1 {
-            report.errors.push(format!("{name}: pattern not unique ({} hits)", hits.len()));
+            report
+                .errors
+                .push(format!("{name}: pattern not unique ({} hits)", hits.len()));
         } else if (hits[0] as u64).abs_diff(rva) > 32 {
             report.errors.push(format!(
                 "{name}: pattern hit 0x{:x} far from rva 0x{rva:x}",
@@ -124,9 +135,113 @@ pub fn verify_binary(exe: &Path, signatures: &Path) -> Result<VerifyReport, Erro
         let needs_fde = matches!(how, "L1" | "L2" | "landmark" | "pattern" | "manual");
         if needs_fde && let Some(ranges) = &ranges {
             if ranges.entry_of(rva) != Some(rva) {
-                report.errors.push(format!("{name}: rva 0x{rva:x} is not an FDE entry"));
+                report
+                    .errors
+                    .push(format!("{name}: rva 0x{rva:x} is not an FDE entry"));
             } else {
                 report.fde_checked += 1;
+            }
+        }
+    }
+
+    if let Some(hotfixes) = db.get("hotfixes").and_then(Value::as_object) {
+        for (name, hotfix) in hotfixes {
+            let Some(rva) = hotfix
+                .get("rva")
+                .and_then(Value::as_str)
+                .and_then(parse_hex)
+            else {
+                report
+                    .errors
+                    .push(format!("hotfix {name}: missing/invalid rva"));
+                continue;
+            };
+            report.checked_hotfixes += 1;
+            let Some(pattern) = hotfix.get("pattern").and_then(parse_pattern) else {
+                report
+                    .errors
+                    .push(format!("hotfix {name}: missing/invalid pattern"));
+                continue;
+            };
+            let hits = find_all(&bytes, &pattern);
+            if hits.is_empty() {
+                report
+                    .errors
+                    .push(format!("hotfix {name}: pattern not found"));
+            } else if hits.len() > 1 {
+                report.errors.push(format!(
+                    "hotfix {name}: pattern not unique ({} hits)",
+                    hits.len()
+                ));
+            } else if (hits[0] as u64).abs_diff(rva) > 32 {
+                report.errors.push(format!(
+                    "hotfix {name}: pattern hit 0x{:x} far from rva 0x{rva:x}",
+                    hits[0]
+                ));
+            }
+            let how = hotfix
+                .get("how")
+                .and_then(Value::as_str)
+                .unwrap_or("landmark");
+            if how != "internal"
+                && let Some(ranges) = &ranges
+            {
+                if ranges.entry_of(rva) != Some(rva) {
+                    report
+                        .errors
+                        .push(format!("hotfix {name}: rva 0x{rva:x} is not an FDE entry"));
+                } else {
+                    report.fde_checked += 1;
+                }
+            }
+        }
+    }
+
+    if let Some(slots) = db.get("engine_slots").and_then(Value::as_object) {
+        for (name, slot) in slots {
+            let Some(rva) = slot.get("rva").and_then(Value::as_str).and_then(parse_hex) else {
+                report
+                    .errors
+                    .push(format!("engine_slot {name}: missing/invalid rva"));
+                continue;
+            };
+            report.checked_engine_slots += 1;
+            let Some(pattern) = slot.get("pattern").and_then(parse_pattern) else {
+                report
+                    .errors
+                    .push(format!("engine_slot {name}: missing/invalid pattern"));
+                continue;
+            };
+            let hits = find_all(&bytes, &pattern);
+            if hits.is_empty() {
+                report
+                    .errors
+                    .push(format!("engine_slot {name}: pattern not found"));
+            } else if hits.len() > 1 {
+                report.errors.push(format!(
+                    "engine_slot {name}: pattern not unique ({} hits)",
+                    hits.len()
+                ));
+            } else if (hits[0] as u64).abs_diff(rva) > 32 {
+                report.errors.push(format!(
+                    "engine_slot {name}: pattern hit 0x{:x} far from rva 0x{rva:x}",
+                    hits[0]
+                ));
+            }
+            let how = slot
+                .get("how")
+                .and_then(Value::as_str)
+                .unwrap_or("landmark");
+            if how != "internal"
+                && let Some(ranges) = &ranges
+            {
+                if ranges.entry_of(rva) != Some(rva) {
+                    report.errors.push(format!(
+                        "engine_slot {name}: rva 0x{rva:x} is not an FDE entry"
+                    ));
+                } else {
+                    report.fde_checked += 1;
+                }
             }
         }
     }
@@ -146,17 +261,12 @@ fn build_id_sha16(db: &Value) -> Option<String> {
 }
 
 fn anchor_rva(db: &Value, key: &str) -> Option<u64> {
-    db.get(key)?
-        .get("rva")?
-        .as_str()
-        .and_then(parse_hex)
+    db.get(key)?.get("rva")?.as_str().and_then(parse_hex)
 }
 
 fn parse_hex(text: &str) -> Option<u64> {
     let t = text.trim();
-    let h = t
-        .strip_prefix("0x")
-        .or_else(|| t.strip_prefix("0X"))?;
+    let h = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X"))?;
     u64::from_str_radix(&h.replace('_', ""), 16).ok()
 }
 
@@ -247,7 +357,10 @@ mod tests {
     #[test]
     fn find_all_handles_wildcards() {
         let pattern = vec![(0x48, false), (0x8b, false), (0, true), (0x05, false)];
-        assert_eq!(find_all(&[0x90, 0x48, 0x8b, 0x7f, 0x05, 0x48], &pattern), vec![1]);
+        assert_eq!(
+            find_all(&[0x90, 0x48, 0x8b, 0x7f, 0x05, 0x48], &pattern),
+            vec![1]
+        );
     }
 
     #[test]
@@ -255,8 +368,8 @@ mod tests {
         let exe = Path::new(
             "/home/jerry/source/dst-server/bin64/dontstarve_dedicated_server_nullrenderer_x64",
         );
-        let db = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../artifacts/signatures_server.json");
+        let db =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/signatures_server.json");
         if !exe.exists() || !db.exists() {
             eprintln!("skip: golden exe or frozen DB missing");
             return;

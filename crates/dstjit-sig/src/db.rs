@@ -11,6 +11,10 @@
 //!   "anchor":        {"name": "lua_newstate", "rva": "0x...", "pattern": "..."},
 //!   "backup_anchor": {"name": "lua_pcall",    "rva": "0x...", "pattern": "..."},
 //!   "anchor_distance": 0,
+//!   "hotfixes": {
+//!     "<name>": {"rva": "0x...", "pattern": "...", "pattern_offset": 0,
+//!                "how": "landmark"}
+//!   },
 //!   "symbols": {
 //!     "<name>": {"offset": 0, "rva": "0x...", "pattern": "...", "pattern_offset": 0,
 //!                "how": "landmark|pattern|callgraph|manual|internal"}
@@ -29,6 +33,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use dstjit_common::{BuildId, Error, SignatureError};
 
@@ -84,6 +89,30 @@ pub struct Symbol {
 /// 旧名字：保留给按 `SymbolEntry` 写好的调用方。
 pub type SymbolEntry = Symbol;
 
+/// 一个"引擎侧 hotfix"条目：不是 Lua API，而是要在 API 接管成功后
+/// 用同一套 5 字节钩替换掉的引擎函数（例如 `debug.getsize` 安装器）。
+///
+/// 与 [`Symbol`] 分开存放，避免 `ReplaceApis` 把它当成 API 去解析；
+/// 但 pattern / FDE / `how` 的语义完全一致。hotfix 的 `rva` 是模块内
+/// 绝对 RVA（不再相对 anchor），因为它的识别不依赖 anchor。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hotfix {
+    /// 相对模块基址的 RVA，`0x` 前缀十六进制字符串（构建期参考值）。
+    pub rva: String,
+    /// `hex with ?? wildcards`；运行期用它定位函数入口。
+    pub pattern: String,
+    /// pattern 内命中位置（从 0 开始的字节索引）。
+    #[serde(default)]
+    pub pattern_offset: u64,
+    /// 发现方式；landmark 条目必须通过三条地标校验。
+    #[serde(default = "default_hotfix_how")]
+    pub how: How,
+}
+
+fn default_hotfix_how() -> How {
+    How::Landmark
+}
+
 /// schema v2 的签名库。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureDb {
@@ -105,6 +134,15 @@ pub struct SignatureDb {
     pub anchor_distance: i64,
     /// 名字 → 符号。
     pub symbols: BTreeMap<String, Symbol>,
+    /// 名字 → 引擎侧 hotfix；与 API `symbols` 分开，默认空。
+    #[serde(default)]
+    pub hotfixes: BTreeMap<String, Hotfix>,
+    /// 名字 → 引擎侧数据槽签名（例如 `core.vm.execution_error`）。
+    ///
+    /// 与 hotfix 共用 pattern/FDE/landmark 机制，但条目是**解码**目标
+    /// （从 helper 函数体里解出数据地址），不是装钩目标。
+    #[serde(default)]
+    pub engine_slots: BTreeMap<String, Hotfix>,
 }
 
 impl SignatureDb {
@@ -210,6 +248,9 @@ impl SignatureDb {
             );
         }
 
+        let hotfixes = parse_slot_map(obj.get("hotfixes"), "hotfixes")?;
+        let engine_slots = parse_slot_map(obj.get("engine_slots"), "engine_slots")?;
+
         let db = Self {
             format_version: obj
                 .get("format_version")
@@ -234,6 +275,8 @@ impl SignatureDb {
             backup_anchor,
             anchor_distance,
             symbols,
+            hotfixes,
+            engine_slots,
         };
         db.validate()?;
         Ok(db)
@@ -299,7 +342,37 @@ impl SignatureDb {
             validate_pattern(&sym.pattern, &format!("symbols.{name}.pattern"))?;
         }
 
+        for (name, hotfix) in &self.hotfixes {
+            validate_slot(name, hotfix, "hotfixes")?;
+        }
+
+        for (name, slot) in &self.engine_slots {
+            validate_slot(name, slot, "engine_slots")?;
+        }
+
         Ok(())
+    }
+
+    /// `engine_slots` 条目按名字解码；找不到返回 None。
+    pub fn engine_slot(&self, name: &str) -> Option<&Hotfix> {
+        self.engine_slots.get(name)
+    }
+
+    /// hotfix / engine_slot 的运行期参考地址（rva 是模块内绝对 RVA）。
+    pub fn resolve_engine_slot(&self, module_base: u64, name: &str) -> Option<u64> {
+        let hf = self.engine_slots.get(name)?;
+        let rva = parse_rva(&hf.rva, "").ok()?;
+        module_base.checked_add(rva)
+    }
+
+    /// hotfix 运行期地址：`rva` 是模块内绝对 RVA。
+    ///
+    /// 注意：运行期真正的识别走 [`crate::hotfix::locate_hotfixes`] 的
+    /// pattern + landmark 校验；本方法只用于构建期/日志里的参考地址。
+    pub fn resolve_hotfix(&self, module_base: u64, name: &str) -> Option<u64> {
+        let hf = self.hotfixes.get(name)?;
+        let rva = parse_rva(&hf.rva, "").ok()?;
+        module_base.checked_add(rva)
     }
 
     /// 用**模块基址** + `rva` 还原运行期地址。
@@ -319,6 +392,57 @@ impl SignatureDb {
             Some(addr as u64)
         }
     }
+}
+
+fn parse_slot_map(
+    value: Option<&serde_json::Value>,
+    field: &str,
+) -> Result<BTreeMap<String, Hotfix>, Error> {
+    let mut out = BTreeMap::new();
+    let Some(value) = value else {
+        return Ok(out);
+    };
+    let value = value
+        .as_object()
+        .ok_or_else(|| Error::Config(format!("{field} 不是对象")))?;
+    for (name, hf) in value {
+        let hf_obj = hf
+            .as_object()
+            .ok_or_else(|| Error::Config(format!("{field}.{name} 不是对象")))?;
+        let rva = hf_obj
+            .get("rva")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Config(format!("{field}.{name}.rva 缺失")))?
+            .to_string();
+        let pattern = pattern_text(hf_obj.get("pattern"))
+            .ok_or_else(|| Error::Config(format!("{field}.{name}.pattern 非法")))?;
+        let pattern_offset = hf_obj
+            .get("pattern_offset")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let how = hf_obj
+            .get("how")
+            .and_then(Value::as_str)
+            .map(|s| parse_how(Some(s)))
+            .unwrap_or(How::Landmark);
+        out.insert(
+            name.clone(),
+            Hotfix {
+                rva,
+                pattern,
+                pattern_offset,
+                how,
+            },
+        );
+    }
+    Ok(out)
+}
+
+fn validate_slot(name: &str, hotfix: &Hotfix, field: &str) -> Result<(), Error> {
+    require_str(name, &format!("{field} 名字"))?;
+    parse_rva(&hotfix.rva, &format!("{field}.{name}.rva"))?;
+    validate_pattern(&hotfix.pattern, &format!("{field}.{name}.pattern"))?;
+    Ok(())
 }
 
 fn require_str(value: &str, what: &str) -> Result<(), Error> {
@@ -457,6 +581,8 @@ mod tests {
             },
             anchor_distance: i64::try_from(pcall_rva - anchor_rva).unwrap(),
             symbols,
+            hotfixes: BTreeMap::new(),
+            engine_slots: BTreeMap::new(),
         }
     }
 
@@ -569,5 +695,85 @@ mod tests {
             Some(module_base + 0x10_1000)
         );
         assert_eq!(db.resolve(module_base, "nope"), None);
+    }
+
+    #[test]
+    fn hotfix_roundtrip_and_reference_resolution() {
+        let mut db = sample_db();
+        db.hotfixes.insert(
+            "engine.register_debug_getsize".into(),
+            Hotfix {
+                rva: "0x1c8960".into(),
+                pattern: "f3 0f 1e fa 55 48 8d 15 ?? ?? ?? ?? 90".into(),
+                pattern_offset: 0,
+                how: How::Landmark,
+            },
+        );
+        assert_eq!(db.validate(), Ok(()));
+        let json = serde_json::to_string(&db).expect("serialize");
+        let back = SignatureDb::from_json_str(&json).expect("deserialize + validate");
+        assert_eq!(back.hotfixes, db.hotfixes);
+        assert_eq!(
+            back.resolve_hotfix(0x40_0000, "engine.register_debug_getsize"),
+            Some(0x40_0000 + 0x1c8960)
+        );
+    }
+
+    #[test]
+    fn hotfix_bad_rva_or_pattern_is_err() {
+        let mut db = sample_db();
+        db.hotfixes.insert(
+            "engine.register_debug_getsize".into(),
+            Hotfix {
+                rva: "1c8960".into(),
+                pattern: "90 90".into(),
+                pattern_offset: 0,
+                how: How::Landmark,
+            },
+        );
+        let err = db.validate().unwrap_err();
+        assert!(matches!(err, Error::Config(_)), "got {err:?}");
+
+        db.hotfixes
+            .get_mut("engine.register_debug_getsize")
+            .unwrap()
+            .rva = "0x1c8960".into();
+        db.hotfixes
+            .get_mut("engine.register_debug_getsize")
+            .unwrap()
+            .pattern = "zz".into();
+        let err = db.validate().unwrap_err();
+        assert!(
+            matches!(err, Error::Signature(SignatureError::PatternMismatch(_))),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn frozen_hotfixes_section_loads_with_landmark_how() {
+        let json = r#"{
+          "format_version": 2,
+          "definition_revision": 1,
+          "platform": "linux-x64",
+          "role": "server",
+          "build_id": "17fdacd3f5f6601f+5facc560261f32f8",
+          "anchor": {"name":"lua_newstate","rva":"0x1000","pattern":"90 90"},
+          "backup_anchor": {"name":"lua_pcall","rva":"0xff0","pattern":"90 90"},
+          "anchor_distance": 16,
+          "symbols": {},
+          "hotfixes": {
+            "engine.register_debug_getsize": {
+              "rva": "0x2000",
+              "pattern": [[243,false],[15,false],[30,false],[250,false],[200,true]],
+              "pattern_offset": 0,
+              "how": "landmark"
+            }
+          }
+        }"#;
+        let db = SignatureDb::from_frozen_json_str(json).expect("frozen + hotfixes");
+        let hf = &db.hotfixes["engine.register_debug_getsize"];
+        assert_eq!(hf.rva, "0x2000");
+        assert_eq!(hf.pattern, "f3 0f 1e fa ??");
+        assert_eq!(hf.how, How::Landmark);
     }
 }

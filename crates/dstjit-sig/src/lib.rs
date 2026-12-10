@@ -2,13 +2,22 @@
 //! 对应上游 `SignatureProvider/` + `FunctionRelocation/`（`docs/02-modules.md`）。
 pub mod db;
 pub mod elf;
+pub mod exec_error;
 pub mod fde;
+pub mod hotfix;
 pub mod pattern;
 pub mod reloc;
 pub mod verify;
 
-pub use db::{Anchor, DEFINITION_REVISION, FORMAT_VERSION, How, SignatureDb, Symbol, SymbolEntry};
+pub use db::{
+    Anchor, DEFINITION_REVISION, FORMAT_VERSION, Hotfix, How, SignatureDb, Symbol, SymbolEntry,
+};
+pub use exec_error::{
+    EXECUTION_ERROR, ExecutionErrorStorage, LocatedExecutionError, decode_execution_error_storage,
+    locate_execution_error,
+};
 pub use fde::FuncRanges;
+pub use hotfix::{LocatedHotfix, locate_hotfixes};
 pub use pattern::Pattern;
 pub use verify::{VerifyReport, verify_binary};
 
