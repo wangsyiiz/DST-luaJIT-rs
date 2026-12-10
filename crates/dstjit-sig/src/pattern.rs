@@ -3,7 +3,7 @@
 //! TODO(签名自产)：只用裸字节做主键在 Klei 更新后极脆弱；下一步要加"函数指纹"
 //! （prologue + 调用图邻接 + FDE 边界），见 `docs/04-rust-port.md` 风险 #1。
 
-use dstjit_common::Error;
+use dstjit_common::{Error, SignatureError};
 
 #[derive(Debug, Clone)]
 pub struct Pattern {
@@ -17,13 +17,18 @@ impl Pattern {
             if tok == "?" || tok == "??" {
                 bytes.push(None);
             } else {
-                let v = u8::from_str_radix(tok, 16)
-                    .map_err(|e| Error::Signature(format!("非法字节 {tok}: {e}")))?;
+                let v = u8::from_str_radix(tok, 16).map_err(|e| {
+                    Error::Signature(SignatureError::PatternMismatch(format!(
+                        "非法字节 {tok}: {e}"
+                    )))
+                })?;
                 bytes.push(Some(v));
             }
         }
         if bytes.is_empty() {
-            return Err(Error::Signature("空模式".into()));
+            return Err(Error::Signature(SignatureError::PatternMismatch(
+                "空模式".into(),
+            )));
         }
         Ok(Self { bytes })
     }

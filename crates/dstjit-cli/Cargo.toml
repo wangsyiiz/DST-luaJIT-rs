@@ -12,6 +12,7 @@ serde_json = "1.0.157"
 
 dstjit-common = { workspace = true }
 dstjit-sig = { workspace = true }
+dstjit-vm = { workspace = true }
 
 [[bin]]
 name = "dstjit"

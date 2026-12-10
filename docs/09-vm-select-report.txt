@@ -1,0 +1,47 @@
+#9 VM 选择与 state 创建分流 报告
+
+## 日志样例（测试捕获的原文）
+
+JIT 成功：
+INFO vm: mode=jit lib=/home/jerry/orca/workspaces/DST-luaJIT-rs/arch/crates/dstjit-vm/../../artifacts/libluajit-p3.so symbols=93 fingerprint=0x743a64fc8bd0
+
+GAME 路径：
+INFO vm: mode=game native_new_state=Some(98571540834976)
+
+disable_jit_when_server 强制 game：
+INFO vm: mode=game disable_jit_when_server=true native_new_state=Some(98571540834976)
+
+GAME 回退后再失败（native 返回 NULL）：
+INFO vm: mode=game native_new_state=Some(98571540834992)
+ERROR vm: game state creation failed: native_new_state returned NULL
+
+回退（库路径不存在）：
+ERROR vm: jit unavailable: dlopen /nonexistent/libluajit-p3.so: /nonexistent/libluajit-p3.so: cannot open shared object file: No such file or directory; falling back to game
+
+回退（库缺 luaL_newstate）：
+ERROR vm: jit unavailable: missing symbol luaL_newstate; falling back to game
+
+## 同一 VM 指纹证明
+JIT 路径指纹 = luaL_newstate 地址 = 0x743a64fc8bd0。
+state_create::tests::n_states_share_one_vm_fingerprint 创建 8 个 state，
+逐个断言 current_kind()==Jit、vm_fingerprint()==0x743a64fc8bd0，并读
+lua_gettop()==0、_VERSION 以 "Lua 5.1" 开头，最后统一 lua_close。
+GAME 路径指纹 = native_new_state trampoline = 0x59a679ad2aa0（测试假函数地址）。
+
+## 数据与产物
+冻结签名库 artifacts/signatures_server.json：96 symbols，91 个 L1/L2 resolved
+（5 个 L3：lua_createtable/lua_newstate/lua_newthread/lua_pushvalue/lua_settop）。
+JIT API 表实际 resolve 93 个名字（9 个 required + 冻结库里 libluajit-p3.so 存在的名字）。
+LuaJIT 产物 artifacts/libluajit-p3.so（144 导出）。
+
+## 测试
+cargo test 全绿；相关用例：
+- state_create::tests::frozen_db_counts_and_jit_state
+- state_create::tests::game_mode_uses_trampoline
+- state_create::tests::disable_jit_when_server_forces_game
+- state_create::tests::missing_lib_falls_back_to_game
+- state_create::tests::missing_symbol_falls_back_and_names_it
+- state_create::tests::n_states_share_one_vm_fingerprint
+
+JIT 路径：luaL_newstate + luaL_openlibs；lua_gettop=0；_VERSION="Lua 5.1"；lua_close 正常。
+回退路径均在日志写 ERROR 后经 native_new_state 返回非 NULL 哨兵。

@@ -460,7 +460,7 @@ fn resolve_landmarks(ctx: &Ctx) -> Result<(BTreeMap<&'static str, Found>, String
         if let Some(symbol) = spec.symbol {
             match entries.len() {
                 0 => {
-                    return Err(Error::Signature(format!(
+                    return Err(Error::sig(format!(
                         "{symbol}: unresolved（地标 {:?} 无 xref 命中，exact={} prefix={}）",
                         spec.needle,
                         exact.len(),
@@ -480,7 +480,7 @@ fn resolve_landmarks(ctx: &Ctx) -> Result<(BTreeMap<&'static str, Found>, String
                 }
                 n => {
                     let list: Vec<String> = entries.keys().map(|a| format!("{a:#x}")).collect();
-                    return Err(Error::Signature(format!(
+                    return Err(Error::sig(format!(
                         "{symbol}: ambiguous（地标 {:?} 落到 {n} 个函数: {}）",
                         spec.needle,
                         list.join(", ")
@@ -499,7 +499,7 @@ fn resolve_landmarks(ctx: &Ctx) -> Result<(BTreeMap<&'static str, Found>, String
 fn find_lualibs_table(ctx: &Ctx) -> Result<(u64, Vec<(String, u64)>), Error> {
     let drr = &ctx.drr;
     if !drr.progbits || drr.size == 0 {
-        return Err(Error::Signature("luaL_openlibs: 缺少 .data.rel.ro".into()));
+        return Err(Error::sig("luaL_openlibs: 缺少 .data.rel.ro"));
     }
     let known: HashSet<&str> = [
         "",
@@ -551,8 +551,8 @@ fn find_lualibs_table(ctx: &Ctx) -> Result<(u64, Vec<(String, u64)>), Error> {
     candidates.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
     match candidates.first() {
         Some((addr, names)) => Ok((*addr, names.clone())),
-        None => Err(Error::Signature(
-            "luaL_openlibs: 未找到 lualibs 指针表".into(),
+        None => Err(Error::sig(
+            "luaL_openlibs: 未找到 lualibs 指针表",
         )),
     }
 }
@@ -573,7 +573,7 @@ fn find_openlibs(ctx: &Ctx, table: u64, table_len: usize) -> Result<(u64, usize)
     }
     match entries.len() {
         1 => Ok((*entries.iter().next().unwrap(), hits)),
-        n => Err(Error::Signature(format!(
+        n => Err(Error::sig(format!(
             "luaL_openlibs: 期望唯一函数，实际 {n} 个（table {table:#x}, refs={hits}）"
         ))),
     }
@@ -673,8 +673,8 @@ fn find_newstate(ctx: &Ctx, openlibs: u64) -> Result<u64, Error> {
         .filter_map(|&(from, _)| ctx.ranges.entry_of(from))
         .collect();
     if callers.is_empty() {
-        return Err(Error::Signature(
-            "lua_newstate: 找不到 luaL_openlibs 的调用者".into(),
+        return Err(Error::sig(
+            "lua_newstate: 找不到 luaL_openlibs 的调用者",
         ));
     }
     let mut common: Option<HashSet<u64>> = None;
@@ -708,7 +708,7 @@ fn find_newstate(ctx: &Ctx, openlibs: u64) -> Result<u64, Error> {
     candidates.dedup();
     match candidates.len() {
         1 => Ok(candidates[0]),
-        n => Err(Error::Signature(format!(
+        n => Err(Error::sig(format!(
             "lua_newstate: 期望唯一候选，实际 {n} 个: {}",
             candidates
                 .iter()
@@ -872,8 +872,8 @@ pub(crate) fn imm_is(insn: &Instruction, v: i64) -> bool {
 fn find_settop(ctx: &Ctx) -> Result<(u64, u64, u64, u64), Error> {
     let gettops = find_gettop_like(ctx);
     if gettops.is_empty() {
-        return Err(Error::Signature(
-            "lua_settop: unresolved（未找到 lua_gettop 指纹）".into(),
+        return Err(Error::sig(
+            "lua_settop: unresolved（未找到 lua_gettop 指纹）",
         ));
     }
     let gettop_list: Vec<String> = gettops
@@ -899,12 +899,12 @@ fn find_settop(ctx: &Ctx) -> Result<(u64, u64, u64, u64), Error> {
     candidates.dedup();
     match candidates.len() {
         1 => Ok(candidates[0]),
-        0 => Err(Error::Signature(format!(
+        0 => Err(Error::sig(format!(
             "lua_settop: unresolved（lua_gettop 后继函数不含 settop 指纹：test esi / 负分支 / top-base 调整；gettop={} tried={}）",
             gettop_list.join(", "),
             tried.join(", ")
         ))),
-        n => Err(Error::Signature(format!(
+        n => Err(Error::sig(format!(
             "lua_settop: ambiguous（{n} 个候选: {}）",
             candidates
                 .iter()
@@ -1027,7 +1027,7 @@ fn find_pcall(ctx: &Ctx) -> Result<u64, Error> {
     candidates.dedup();
     match candidates.len() {
         1 => Ok(candidates[0]),
-        n => Err(Error::Signature(format!(
+        n => Err(Error::sig(format!(
             "lua_pcall: 期望唯一候选，实际 {n} 个: {}",
             candidates
                 .iter()
@@ -1067,8 +1067,8 @@ fn unique_candidates(name: &str, mut cands: Vec<u64>) -> Result<u64, Error> {
     cands.dedup();
     match cands.len() {
         1 => Ok(cands[0]),
-        0 => Err(Error::Signature(format!("{name}: unresolved（无候选）"))),
-        n => Err(Error::Signature(format!(
+        0 => Err(Error::sig(format!("{name}: unresolved（无候选）"))),
+        n => Err(Error::sig(format!(
             "{name}: ambiguous（{n} 个候选: {}）",
             cands
                 .iter()
@@ -1604,7 +1604,7 @@ fn find_newthread(ctx: &Ctx) -> Result<u64, Error> {
 
 fn find_lua_call(ctx: &Ctx, pcall: u64) -> Result<u64, Error> {
     let prev = entry_before(ctx, pcall)
-        .ok_or_else(|| Error::Signature("lua_call: lua_pcall 之前没有函数".into()))?;
+        .ok_or_else(|| Error::sig("lua_call: lua_pcall 之前没有函数"))?;
     let insns = ctx.decode_fn(prev);
     let menv = insns.iter().any(|r| {
         r.insn.mnemonic() == Mnemonic::Cmp && r.insn.op_count() == 2 && imm_is(&r.insn, -1)
@@ -1613,7 +1613,7 @@ fn find_lua_call(ctx: &Ctx, pcall: u64) -> Result<u64, Error> {
     if menv && calls.iter().any(|&(_, t)| is_entry(ctx, t)) {
         Ok(prev)
     } else {
-        Err(Error::Signature(format!(
+        Err(Error::sig(format!(
             "lua_call: lua_pcall 前驱 {prev:#x} 指纹不匹配"
         )))
     }
@@ -1893,14 +1893,14 @@ pub(crate) fn count_pattern_matches(ctx: &Ctx, pattern: &[(u8, bool)]) -> (usize
 pub(crate) fn generate_pattern(ctx: &Ctx, entry: u64) -> Result<Vec<(u8, bool)>, Error> {
     let (s, e) = ctx
         .fn_range(entry)
-        .ok_or_else(|| Error::Signature(format!("pattern: {entry:#x} 不在 FDE 内")))?;
+        .ok_or_else(|| Error::sig(format!("pattern: {entry:#x} 不在 FDE 内")))?;
     let size = (e - s) as usize;
     if size == 0 {
-        return Err(Error::Signature(format!("pattern: {entry:#x} 函数为空")));
+        return Err(Error::sig(format!("pattern: {entry:#x} 函数为空")));
     }
     let code = ctx
         .bytes_at(entry, size)
-        .ok_or_else(|| Error::Signature(format!("pattern: {entry:#x} 字节越界")))?;
+        .ok_or_else(|| Error::sig(format!("pattern: {entry:#x} 字节越界")))?;
     let mut dec = Decoder::with_ip(64, code, entry, DecoderOptions::NONE);
     let mut insn = Instruction::default();
     let mut pieces: Vec<(usize, Vec<(u8, bool)>)> = Vec::new();
@@ -1943,7 +1943,7 @@ pub(crate) fn generate_pattern(ctx: &Ctx, entry: u64) -> Result<Vec<(u8, bool)>,
             return Ok(pattern);
         }
     }
-    Err(Error::Signature(format!(
+    Err(Error::sig(format!(
         "pattern: {entry:#x} 在 512B 预算内不唯一（matches={last_count}, last_len={last_len}）"
     )))
 }
@@ -1955,7 +1955,7 @@ fn verify_openbase(
     table_names: &[(String, u64)],
 ) -> Result<usize, Error> {
     if table_names.first().map(|(_, f)| *f) != Some(openbase) {
-        return Err(Error::Signature(format!(
+        return Err(Error::sig(format!(
             "luaopen_base: lualibs 首项函数 {:#x} != Lua 5.1 地标函数 {openbase:#x}",
             table_names.first().map(|(_, f)| *f).unwrap_or(0)
         )));
@@ -1963,12 +1963,12 @@ fn verify_openbase(
     let _ = table;
     let (s, e) = ctx
         .fn_range(openbase)
-        .ok_or_else(|| Error::Signature("luaopen_base: 不在 FDE 范围内".into()))?;
+        .ok_or_else(|| Error::sig("luaopen_base: 不在 FDE 范围内"))?;
     let (exact, prefix) = exact_or_prefix(ctx, "collectgarbage");
     let occs = if exact.is_empty() { prefix } else { exact };
     if occs.is_empty() {
-        return Err(Error::Signature(
-            "luaopen_base: collectgarbage 字符串缺失".into(),
+        return Err(Error::sig(
+            "luaopen_base: collectgarbage 字符串缺失",
         ));
     }
     let mut slots = Vec::new();
@@ -1978,8 +1978,8 @@ fn verify_openbase(
         }
     }
     if slots.is_empty() {
-        return Err(Error::Signature(
-            "luaopen_base: collectgarbage 没有 .data.rel.ro 指针引用".into(),
+        return Err(Error::sig(
+            "luaopen_base: collectgarbage 没有 .data.rel.ro 指针引用",
         ));
     }
     let mut hits = 0usize;
@@ -1994,8 +1994,8 @@ fn verify_openbase(
         }
     }
     if hits == 0 {
-        return Err(Error::Signature(
-            "luaopen_base: 函数体内没有引用 collectgarbage 所在表".into(),
+        return Err(Error::sig(
+            "luaopen_base: 函数体内没有引用 collectgarbage 所在表",
         ));
     }
     Ok(hits)
@@ -2045,7 +2045,7 @@ pub fn sign(path: &Path) -> Result<Analysis, Error> {
 
     let openbase = found
         .get("luaopen_base")
-        .ok_or_else(|| Error::Signature("luaopen_base: 地标未解析".into()))?
+        .ok_or_else(|| Error::sig("luaopen_base: 地标未解析"))?
         .rva;
     let openbase_refs = verify_openbase(&ctx, openbase, table, &table_names)?;
 
@@ -2060,7 +2060,7 @@ pub fn sign(path: &Path) -> Result<Analysis, Error> {
     let createtable = find_createtable(&ctx, index2adr)?;
     let lua_h_next = found
         .get("luaH_next")
-        .ok_or_else(|| Error::Signature("luaH_next: 地标未解析".into()))?
+        .ok_or_else(|| Error::sig("luaH_next: 地标未解析"))?
         .rva;
     let lua_next = find_next(&ctx, lua_h_next)?;
     let gc = find_gc(&ctx)?;
@@ -2117,7 +2117,7 @@ pub fn sign_with_clues(path: &Path, clues: &crate::clues::CluesFile) -> Result<A
         .filter(|n| !syms.contains_key(*n))
         .collect();
     if !missing.is_empty() {
-        return Err(Error::Signature(format!(
+        return Err(Error::sig(format!(
             "clues: 原有 v2 符号未 resolved: {}",
             missing.join(", ")
         )));
@@ -2236,11 +2236,11 @@ pub(crate) fn finish_sign(
     let backup_name = "lua_pcall";
     let anchor_rva = syms
         .get(anchor_name)
-        .ok_or_else(|| Error::Signature("anchor lua_newstate 缺失".into()))?
+        .ok_or_else(|| Error::sig("anchor lua_newstate 缺失"))?
         .0;
     let backup_rva = syms
         .get(backup_name)
-        .ok_or_else(|| Error::Signature("backup anchor lua_pcall 缺失".into()))?
+        .ok_or_else(|| Error::sig("backup anchor lua_pcall 缺失"))?
         .0;
 
     let mut symbols = BTreeMap::new();
@@ -2264,14 +2264,14 @@ pub(crate) fn finish_sign(
             Some(p) => p.clone(),
             None => {
                 let p = generate_pattern(ctx, *rva)
-                    .map_err(|e| Error::Signature(format!("{name}: {e}")))?;
+                    .map_err(|e| Error::sig(format!("{name}: {e}")))?;
                 patterns.insert(*rva, p.clone());
                 p
             }
         };
         let (count, first) = count_pattern_matches(ctx, &pattern);
         if count != 1 || first.and_then(|a| ctx.ranges.entry_of(a)) != Some(*rva) {
-            return Err(Error::Signature(format!(
+            return Err(Error::sig(format!(
                 "{name}: pattern 复核失败（matches={count}, first={:?}, expected={rva:#x}）",
                 first.map(|a| format!("{a:#x}"))
             )));
@@ -2305,11 +2305,11 @@ pub(crate) fn finish_sign(
     let anchor_pattern = patterns
         .get(&anchor_rva)
         .cloned()
-        .ok_or_else(|| Error::Signature("anchor pattern 缺失".into()))?;
+        .ok_or_else(|| Error::sig("anchor pattern 缺失"))?;
     let backup_pattern = patterns
         .get(&backup_rva)
         .cloned()
-        .ok_or_else(|| Error::Signature("backup anchor pattern 缺失".into()))?;
+        .ok_or_else(|| Error::sig("backup anchor pattern 缺失"))?;
     let signature = SignatureV2 {
         definition_revision: DEFINITION_REVISION,
         format_version: FORMAT_VERSION,
@@ -2336,7 +2336,7 @@ pub(crate) fn finish_sign(
 fn parse_rva(text: &str) -> Result<u64, Error> {
     let t = text.trim();
     let t = t.strip_prefix("0x").unwrap_or(t);
-    u64::from_str_radix(t, 16).map_err(|e| Error::Signature(format!("非法 rva {text:?}: {e}")))
+    u64::from_str_radix(t, 16).map_err(|e| Error::sig(format!("非法 rva {text:?}: {e}")))
 }
 
 fn method_note(name: &str) -> &'static str {
@@ -2377,18 +2377,18 @@ fn check_pattern_at(
         (1, Some(m)) => {
             let entry = m.saturating_sub(pattern_offset as u64);
             if entry != expected_rva {
-                return Err(Error::Signature(format!(
+                return Err(Error::sig(format!(
                     "{label}: pattern 命中点 {m:#x} - offset {pattern_offset} = {entry:#x}，期望 {expected_rva:#x}"
                 )));
             }
             if ctx.ranges.entry_of(expected_rva) != Some(expected_rva) {
-                return Err(Error::Signature(format!(
+                return Err(Error::sig(format!(
                     "{label}: rva {expected_rva:#x} 不是 FDE 函数入口"
                 )));
             }
             Ok((count, first))
         }
-        _ => Err(Error::Signature(format!(
+        _ => Err(Error::sig(format!(
             "{label}: pattern 命中 {count} 处（必须 1），first={:?}，期望 rva {expected_rva:#x}",
             first.map(|a| format!("{a:#x}"))
         ))),
@@ -2410,7 +2410,7 @@ pub fn verify(path: &Path, expected: &SignatureV2) -> Result<Analysis, Error> {
     if expected.format_version != FORMAT_VERSION
         || expected.definition_revision != DEFINITION_REVISION
     {
-        return Err(Error::Signature(format!(
+        return Err(Error::sig(format!(
             "verify: 版本不一致（json format={} definition={}, 期望 format={FORMAT_VERSION} definition={DEFINITION_REVISION}）",
             expected.format_version, expected.definition_revision
         )));
@@ -2439,7 +2439,7 @@ pub fn verify(path: &Path, expected: &SignatureV2) -> Result<Analysis, Error> {
     )?;
     let measured = (backup_rva as i64 - anchor_rva as i64).abs();
     if measured != expected.anchor_distance {
-        return Err(Error::Signature(format!(
+        return Err(Error::sig(format!(
             "anchor_distance 不一致（实测 {measured}, json {}，差 {}）",
             expected.anchor_distance,
             measured - expected.anchor_distance
@@ -2458,14 +2458,14 @@ pub fn verify(path: &Path, expected: &SignatureV2) -> Result<Analysis, Error> {
         let (count, _) = check_pattern_at(&ctx, name, &sym.pattern, rva, sym.pattern_offset)?;
         let offset = rva as i64 - anchor_rva as i64;
         if offset != sym.offset {
-            return Err(Error::Signature(format!(
+            return Err(Error::sig(format!(
                 "{name}: offset 不一致（JSON {}, 实测 {offset}）",
                 sym.offset
             )));
         }
         let fde_entry = ctx.ranges.entry_of(rva).unwrap_or(rva);
         if fde_entry != rva {
-            return Err(Error::Signature(format!(
+            return Err(Error::sig(format!(
                 "{name}: rva {rva:#x} 不是 FDE 入口（FDE={fde_entry:#x}）"
             )));
         }
@@ -2477,7 +2477,7 @@ pub fn verify(path: &Path, expected: &SignatureV2) -> Result<Analysis, Error> {
         );
     }
     if let Some(msg) = bid_mismatch {
-        return Err(Error::Signature(format!("verify: {msg}")));
+        return Err(Error::sig(format!("verify: {msg}")));
     }
     Ok(Analysis {
         signature: expected.clone(),

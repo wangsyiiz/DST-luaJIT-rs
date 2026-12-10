@@ -1,8 +1,8 @@
 //! 注入器宿主（`libInjector.so` 的真身）。
 //!
-//! 启动链（`docs/03-injection.md`）：
-//!   壳/`LD_PRELOAD` stub → `HookStartupEntry()` → 装 `chdir` 钩子
-//!   → 游戏 `chdir("../data")` → `inject()` → 配置 → 签名 → VM 替换 → 兼容层
+//! 当前冒烟链（#6）：
+//!   壳/`LD_PRELOAD` stub → `HookStartupEntry()` → 配置 + sentinel 检查
+//!   → 装 `chdir` 钩子 → 游戏 `chdir("../data")` → 冒烟注入（不换 VM）
 //!
 //! 只有一个导出：`HookStartupEntry`。
 
@@ -12,8 +12,11 @@ pub mod inject;
 pub mod logging;
 pub mod plugin;
 pub mod puc_dump;
+pub mod seams;
+pub mod vm_wire;
 
 pub use inject::inject;
+pub use seams::{Phase, PluginDesc};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn HookStartupEntry() -> bool {

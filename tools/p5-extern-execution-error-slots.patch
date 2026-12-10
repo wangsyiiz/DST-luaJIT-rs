@@ -1,0 +1,33 @@
+--- a/src/lua.h
++++ b/src/lua.h
+@@ -312,6 +312,13 @@
+ /* From Lua 5.3. */
+ LUA_API int lua_isyieldable (lua_State *L);
+ 
++/*
++** P5: Klei execution-error storage slots.  The host writes the engine's
++** 0x1000-byte message block / flag-slot addresses into these two globals.
++*/
++LUA_API char *extern_error_message_buffer;
++LUA_API const char **extern_had_execution_error;
++
+ 
+ struct lua_Debug {
+   int event;
+--- a/src/lj_api.c
++++ b/src/lj_api.c
+@@ -1350,6 +1350,14 @@
+   return res;
+ }
+ 
++/*
++** P5: host-writable slots for the engine's execution-error storage.
++** Kept as plain data exports; stock LuaJIT has no lua_setexecutionerror
++** trio, so these stay NULL until a future Klei-compatible VM uses them.
++*/
++LUA_API char *extern_error_message_buffer = NULL;
++LUA_API const char **extern_had_execution_error = NULL;
++
+ LUA_API lua_Alloc lua_getallocf(lua_State *L, void **ud)
+ {
+   global_State *g = G(L);

@@ -1,0 +1,53 @@
+#7 ReplaceApis v1 / sentinel two-state 报告
+
+## 20 条 plan dry-run
+golden 专服：/home/jerry/source/dst-server/bin64/dontstarve_dedicated_server_nullrenderer_x64
+lua_module base：0x41fe50
+DB：crates/dstjit-vm/tests/fixtures/signatures_server_20.v2.json
+（由现有 Mod/signatures_server.json 的 linux-x64 前 19 个 luaL_* + lua_newstate 转成 v2；
+ rva 为相对 lua_module base 的偏移，未改动原签名库文件）
+命令：target/debug/dstjit plan --db crates/dstjit-vm/tests/fixtures/signatures_server_20.v2.json --base 0x41fe50
+
+luaL_addlstring -> 0x42ef50
+luaL_addvalue -> 0x42f110
+luaL_argerror -> 0x42e470
+luaL_buffinit -> 0x42f1f0
+luaL_callmeta -> 0x42ebc0
+luaL_checkany -> 0x42e780
+luaL_checkboolean -> 0x42ea60
+luaL_checkinteger -> 0x42ea00
+luaL_checklstring -> 0x42e7d0
+luaL_checknumber -> 0x42e930
+luaL_checkoption -> 0x42e890
+luaL_checkstack -> 0x42e6e0
+luaL_checktype -> 0x42e730
+luaL_checkudata -> 0x42e640
+luaL_error -> 0x42e380
+luaL_findtable -> 0x42ec30
+luaL_getmetafield -> 0x42eb30
+luaL_gsub -> 0x42eff0
+luaL_loadbuffer -> 0x42f660
+lua_newstate -> 0x429a50
+
+校验：20 行全部满足 addr == 0x41fe50 + JSON rva；由
+replace::tests::plan_fixture_20_matches_json_rva 自动验证。
+
+## 测试
+cargo test 全绿，相关用例：
+- replace::tests::full_rollback_restores_first_target
+- replace::tests::anchor_installed_once_and_trampoline_cached
+- replace::tests::non_anchor_reverts_before_reinstall
+- replace::tests::internal_symbols_are_skipped
+- replace::tests::plan_apis_reports_rva_addresses
+- replace::tests::plan_fixture_20_matches_json_rva
+- crash::tests::sentinel_two_states
+- smoke_a_armed_skips_once_then_injects（e2e：armed -> skipped，再跑一轮正常注入）
+- smoke_b_normal_run_creates_then_removes_sentinel
+- smoke_c_bad_config_logs_and_defaults
+- smoke_d_disable_jit_false_echoed
+- smoke_role_master_and_caves_logs
+- reset_sentinel_removes_alive_file
+
+## sentinel 两态手工复核
+run1 读到 state=armed -> 写 state=skipped，日志 crash: previous run did not exit cleanly, skipping inject，钩子未装；
+run2 读到 skipped -> 正常装钩/注入，退出后 dstjit.alive 被删除。

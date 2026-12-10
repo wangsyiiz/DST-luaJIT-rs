@@ -413,7 +413,7 @@ fn fail(name: &str, level: &str, reason: &str) -> EngineSymbol {
 fn load_refs(path: &Path, image: &Image) -> Result<BTreeMap<String, RefFunc>, Error> {
     let text = std::fs::read_to_string(path)?;
     let json: RefJson = serde_json::from_str(&text)
-        .map_err(|e| Error::Signature(format!("{}: ref JSON 非法: {e}", path.display())))?;
+        .map_err(|e| Error::sig(format!("{}: ref JSON 非法: {e}", path.display())))?;
     let mut looks = BTreeMap::new();
     for f in &json.functions {
         let start = parse_hex(&f.start)?;
@@ -463,7 +463,7 @@ fn load_refs(path: &Path, image: &Image) -> Result<BTreeMap<String, RefFunc>, Er
 
 fn parse_hex(s: &str) -> Result<u64, Error> {
     let t = s.trim().trim_start_matches("0x");
-    u64::from_str_radix(t, 16).map_err(|e| Error::Signature(format!("非法地址 {s:?}: {e}")))
+    u64::from_str_radix(t, 16).map_err(|e| Error::sig(format!("非法地址 {s:?}: {e}")))
 }
 
 fn text_bytes(image: &Image) -> Option<(u64, &[u8])> {
@@ -1075,11 +1075,11 @@ pub fn sign(
                 }
             }
             let pat = pat.ok_or_else(|| {
-                Error::Signature(format!("{}: 冻结 pattern 失败（含整段 raw 回退）", s.name))
+                Error::sig(format!("{}: 冻结 pattern 失败（含整段 raw 回退）", s.name))
             })?;
             let (count, first) = discover::count_pattern_matches(&ctx, &pat);
             if count != 1 || first.and_then(|a| ctx.ranges.entry_of(a)) != Some(rva) {
-                return Err(Error::Signature(format!(
+                return Err(Error::sig(format!(
                     "{}: 冻结 pattern 复核失败（matches={count}, first={:?}）",
                     s.name,
                     first.map(|a| format!("{a:#x}"))

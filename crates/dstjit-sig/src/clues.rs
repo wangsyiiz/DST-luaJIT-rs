@@ -63,9 +63,9 @@ impl CluesFile {
     pub fn load(path: &Path) -> Result<Self, Error> {
         let text = std::fs::read_to_string(path)?;
         let clues: Self = serde_json::from_str(&text)
-            .map_err(|e| Error::Signature(format!("{}: clues JSON 非法: {e}", path.display())))?;
+            .map_err(|e| Error::sig(format!("{}: clues JSON 非法: {e}", path.display())))?;
         if clues.format_version != 1 {
-            return Err(Error::Signature(format!(
+            return Err(Error::sig(format!(
                 "{}: 不支持的 clues format_version={}",
                 path.display(),
                 clues.format_version
@@ -122,10 +122,10 @@ pub(crate) fn run(clues: &CluesFile, ranges: &FuncRanges, ctx: &Ctx<'_>) -> Resu
     let mut seen = BTreeSet::new();
     for e in &clues.entries {
         if e.name.is_empty() {
-            return Err(Error::Signature("clues: 空名字".into()));
+            return Err(Error::sig("clues: 空名字"));
         }
         if !seen.insert(e.name.clone()) {
-            return Err(Error::Signature(format!("clues: 重复名字 {}", e.name)));
+            return Err(Error::sig(format!("clues: 重复名字 {}", e.name)));
         }
     }
 
@@ -228,7 +228,7 @@ pub(crate) fn resolve_full(
 ) -> Result<ClueResolution, Error> {
     let run = run(clues, ranges, ctx)?;
     if let Some(f) = run.failures.first() {
-        return Err(Error::Signature(f.reason.clone()));
+        return Err(Error::sig(f.reason.clone()));
     }
     Ok((run.resolved, run.patterns))
 }
@@ -246,7 +246,7 @@ fn resolve_entry(
         for lm in &entry.landmarks {
             let set = discover::clue_landmark_entry_set(ctx, lm);
             if set.is_empty() {
-                return Err(Error::Signature(format!(
+                return Err(Error::sig(format!(
                     "clues[{name}]: failed（landmark {lm:?} 无 xref 命中）"
                 )));
             }
@@ -259,14 +259,14 @@ fn resolve_entry(
         for dep in &entry.must_call {
             let target = known
                 .get(dep)
-                .ok_or_else(|| Error::Signature(format!("clues[{name}]: 依赖 {dep} 未解析")))?;
+                .ok_or_else(|| Error::sig(format!("clues[{name}]: 依赖 {dep} 未解析")))?;
             let callers = discover::clue_callers_of(ctx, *target);
             filter = intersect_filter(name, "must_call", dep, filter, callers)?;
         }
         for dep in &entry.must_be_called_by {
             let caller = known
                 .get(dep)
-                .ok_or_else(|| Error::Signature(format!("clues[{name}]: 依赖 {dep} 未解析")))?;
+                .ok_or_else(|| Error::sig(format!("clues[{name}]: 依赖 {dep} 未解析")))?;
             let callees = discover::clue_callees_of(ctx, *caller);
             filter = intersect_filter(name, "must_be_called_by", dep, filter, callees)?;
         }
@@ -287,7 +287,7 @@ fn resolve_entry(
                 .unwrap_or(false)
         });
         if cands.is_empty() {
-            return Err(Error::Signature(format!(
+            return Err(Error::sig(format!(
                 "clues[{name}]: failed（被 size[{},{}] 滤掉，候选 {}）",
                 sz.min,
                 sz.max,
@@ -303,13 +303,13 @@ fn resolve_entry(
             .iter()
             .map(|s| parse_imm(s))
             .collect::<Result<_, _>>()
-            .map_err(|e| Error::Signature(format!("clues[{name}]: {e}")))?;
+            .map_err(|e| Error::sig(format!("clues[{name}]: {e}")))?;
         cands.retain(|rva| {
             let vals = discover::clue_imm_values(ctx, *rva);
             wanted.iter().all(|v| vals.contains(v))
         });
         if cands.is_empty() {
-            return Err(Error::Signature(format!(
+            return Err(Error::sig(format!(
                 "clues[{name}]: failed（被 imm {:?} 滤掉，候选 {}）",
                 entry.imm,
                 fmt_candidates(&before)
@@ -320,7 +320,7 @@ fn resolve_entry(
     cands.sort_unstable();
     cands.dedup();
     if cands.len() != 1 {
-        return Err(Error::Signature(format!(
+        return Err(Error::sig(format!(
             "clues[{name}]: ambiguous（{} 个候选: {}）",
             cands.len(),
             fmt_candidates(&cands)
@@ -328,10 +328,10 @@ fn resolve_entry(
     }
     let rva = cands[0];
     let pattern = discover::generate_pattern(ctx, rva)
-        .map_err(|e| Error::Signature(format!("clues[{name}]: failed（{e}）")))?;
+        .map_err(|e| Error::sig(format!("clues[{name}]: failed（{e}）")))?;
     let (count, first) = discover::count_pattern_matches(ctx, &pattern);
     if count != 1 || first.and_then(|a| ranges.entry_of(a)) != Some(rva) {
-        return Err(Error::Signature(format!(
+        return Err(Error::sig(format!(
             "clues[{name}]: failed（pattern 命中 {count} 处，first={:?}）",
             first.map(|a| format!("{a:#x}"))
         )));
@@ -356,7 +356,7 @@ fn intersect_filter(
     next: BTreeSet<u64>,
 ) -> Result<Option<BTreeSet<u64>>, Error> {
     if next.is_empty() {
-        return Err(Error::Signature(format!(
+        return Err(Error::sig(format!(
             "clues[{name}]: failed（{field} {dep} 无匹配函数）"
         )));
     }
@@ -365,7 +365,7 @@ fn intersect_filter(
         Some(p) => p.intersection(&next).copied().collect(),
     };
     if out.is_empty() {
-        return Err(Error::Signature(format!(
+        return Err(Error::sig(format!(
             "clues[{name}]: failed（{field} 交集为空，dep={dep}）"
         )));
     }
@@ -386,7 +386,7 @@ fn parse_imm(text: &str) -> Result<i64, Error> {
     } else {
         body.parse::<i64>()
     }
-    .map_err(|e| Error::Signature(format!("非法 imm {text:?}: {e}")))?;
+    .map_err(|e| Error::sig(format!("非法 imm {text:?}: {e}")))?;
     Ok(if neg { -v } else { v })
 }
 
