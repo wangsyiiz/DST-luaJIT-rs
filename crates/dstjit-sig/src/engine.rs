@@ -449,9 +449,15 @@ fn mask_instruction(
     let (tlo, thi) = text
         .map(|s| (s.addr, s.addr + s.size))
         .unwrap_or((u64::MAX, 0));
-    let (mlo, mhi) = image.sections.iter().fold((u64::MAX, 0u64), |(lo, hi), s| {
-        (lo.min(s.addr), hi.max(s.addr + s.size))
-    });
+    let (mlo, mhi) = image
+        .sections
+        .iter()
+        .filter(|s| {
+            s.flags & u64::from(goblin::elf::section_header::SHF_ALLOC) != 0 && s.addr != 0
+        })
+        .fold((u64::MAX, 0u64), |(lo, hi), s| {
+            (lo.min(s.addr), hi.max(s.addr + s.size))
+        });
     if offs.displacement_size() > 0 {
         let off = offs.displacement_offset();
         let size = offs.displacement_size();
@@ -506,22 +512,23 @@ fn field_value(code: &[u8], off: usize, size: usize) -> u64 {
 }
 
 fn signature(image: &Image, start: u64, len: usize) -> Option<Pattern> {
-    let code = image.bytes_at(start, len)?;
-    let mut dec = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
+    // 预算 len 字节；逐指令扩展，最后一条整条指令若会越过 len 则不收（与原型一致）。
+    let fetch = image.bytes_at(start, 256)?;
+    let mut dec = Decoder::with_ip(64, fetch, start, DecoderOptions::NONE);
     let mut insn = Instruction::default();
     let mut out = Vec::new();
-    while dec.can_decode() && out.len() < len {
+    while dec.can_decode() {
         let ip = dec.ip();
         dec.decode_out(&mut insn);
         if insn.is_invalid() {
             break;
         }
         let off = (ip - start) as usize;
-        let offs = dec.get_constant_offsets(&insn);
-        if off + insn.len() > code.len() {
+        if off + insn.len() > len || off + insn.len() > fetch.len() {
             break;
         }
-        out.extend(mask_instruction(image, &code[off..], &insn, &offs));
+        let offs = dec.get_constant_offsets(&insn);
+        out.extend(mask_instruction(image, &fetch[off..], &insn, &offs));
     }
     Some(out)
 }
@@ -537,15 +544,19 @@ fn l1_candidates(image: &Image, rf: &RefFunc) -> Vec<Pattern> {
     };
     let raw: Pattern = code.iter().map(|&b| (b, false)).collect();
     let mut out = vec![raw.clone()];
-    if let Some(sig) = signature(image, rf.start, leaf) {
-        for n in [sig.len(), 32, 24, 16, 12] {
-            let n = n.min(sig.len());
-            if n > 0 {
-                out.push(sig[..n].to_vec());
-            }
+    let mut sizes = vec![leaf];
+    for s in [32usize, 24, 16, 12] {
+        if s < leaf && s >= 12 {
+            sizes.push(s);
         }
     }
-    // 截到第一个 E8/E9 之前的前缀（≥8B）
+    for s in sizes {
+        if let Some(sig) = signature(image, rf.start, s)
+            && !sig.is_empty()
+        {
+            out.push(sig);
+        }
+    }
     if let Some(p) = code.iter().position(|&b| b == 0xe8 || b == 0xe9)
         && p >= 8
     {
