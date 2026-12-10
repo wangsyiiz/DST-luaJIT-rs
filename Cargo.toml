@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/dstjit-common","crates/dstjit-sig","crates/dstjit-hook","crates/dstjit-vm","crates/dstjit-compat","crates/dstjit-host","crates/dstjit-shim","crates/dstjit-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://example.invalid/DST-luaJIT-rs"
+
+[workspace.dependencies]
+dstjit-common = { path = "crates/dstjit-common" }
+dstjit-sig    = { path = "crates/dstjit-sig" }
+dstjit-hook   = { path = "crates/dstjit-hook" }
+dstjit-vm     = { path = "crates/dstjit-vm" }
+dstjit-compat = { path = "crates/dstjit-compat" }
+dstjit-host   = { path = "crates/dstjit-host" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

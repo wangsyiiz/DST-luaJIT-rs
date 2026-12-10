@@ -1,0 +1,16 @@
+[package]
+name = "dstjit-sig"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+goblin = "0.10.7"
+iced-x86 = "1.22.0"
+log = "0.4.35"
+memmap2 = "0.9.12"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+
+dstjit-common = { workspace = true }

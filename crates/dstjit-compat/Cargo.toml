@@ -1,0 +1,12 @@
+[package]
+name = "dstjit-compat"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+libc = "0.2.191"
+log = "0.4.35"
+once_cell = "1.21.4"
+thiserror = "2.0.21"
+
+dstjit-common = { workspace = true }

@@ -1,0 +1,23 @@
+[package]
+name = "dstjit-host"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+env_logger = "0.11.13"
+libc = "0.2.191"
+libloading = "0.9.1"
+log = "0.4.35"
+once_cell = "1.21.4"
+parking_lot = "0.13.0"
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+
+dstjit-common = { workspace = true }
+dstjit-sig = { workspace = true }
+dstjit-hook = { workspace = true }
+dstjit-vm = { workspace = true }
+dstjit-compat = { workspace = true }
+
+[lib]
+crate-type = ["cdylib", "rlib"]
