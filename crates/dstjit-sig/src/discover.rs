@@ -155,7 +155,7 @@ impl<'a> Ctx<'a> {
         let s = self.sec_at(vaddr)?;
         Some(s.off + (vaddr - s.addr))
     }
-    fn bytes_at(&self, vaddr: u64, len: usize) -> Option<&'a [u8]> {
+    pub(crate) fn bytes_at(&self, vaddr: u64, len: usize) -> Option<&'a [u8]> {
         let off = self.file_off(vaddr)? as usize;
         self.bytes.get(off..off + len)
     }
@@ -854,7 +854,7 @@ fn settop_fingerprint(insns: &[InsnRow], top_off: u64, base_off: u64, size: u64)
     test_idx.is_some() && writes_top && reads_base && adds_one && neg_branch_near_test && ends_ret
 }
 
-fn imm_is(insn: &Instruction, v: i64) -> bool {
+pub(crate) fn imm_is(insn: &Instruction, v: i64) -> bool {
     match insn.op_count() {
         2 => match insn.op_kind(1) {
             OpKind::Immediate8 => insn.immediate8() as i64 == v,

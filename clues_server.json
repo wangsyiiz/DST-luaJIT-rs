@@ -105,8 +105,8 @@
       ],
       "must_be_called_by": [],
       "size": {
-        "min": 12,
-        "max": 112
+        "min": 100,
+        "max": 400
       },
       "hint": "callgraph"
     },
@@ -325,7 +325,11 @@
     {
       "name": "luaL_optboolean",
       "tier": "C2",
-      "hint": "needs_reference_impl"
+      "size": {
+        "min": 8,
+        "max": 120
+      },
+      "hint": "callgraph"
     },
     {
       "name": "luaL_optinteger",
@@ -551,7 +555,16 @@
     {
       "name": "lua_getfuncchunkname",
       "tier": "M",
-      "hint": "needs_reference_impl"
+      "landmarks": [],
+      "size": {
+        "min": 8,
+        "max": 200
+      },
+      "imm": [
+        "6",
+        "0"
+      ],
+      "hint": "bottom_up_leaf"
     },
     {
       "name": "lua_getinfo",
@@ -682,7 +695,16 @@
     {
       "name": "lua_isstring",
       "tier": "C2",
-      "hint": "needs_reference_impl"
+      "landmarks": [],
+      "size": {
+        "min": 10,
+        "max": 54
+      },
+      "imm": [
+        "3",
+        "1"
+      ],
+      "hint": "bottom_up_leaf"
     },
     {
       "name": "lua_lessthan",
@@ -857,7 +879,11 @@
         "min": 18,
         "max": 152
       },
-      "hint": "callgraph"
+      "hint": "callgraph",
+      "imm": [
+        "4",
+        "0x10"
+      ]
     },
     {
       "name": "lua_pushnil",
@@ -1078,7 +1104,16 @@
     {
       "name": "lua_setfuncchunkname",
       "tier": "M",
-      "hint": "needs_reference_impl"
+      "landmarks": [],
+      "size": {
+        "min": 8,
+        "max": 200
+      },
+      "imm": [
+        "6",
+        "0"
+      ],
+      "hint": "bottom_up_leaf"
     },
     {
       "name": "lua_setmetatable",
@@ -1236,7 +1271,14 @@
         "min": 33,
         "max": 252
       },
-      "hint": "callgraph"
+      "hint": "callgraph",
+      "imm": [
+        "7",
+        "2",
+        "5",
+        "1",
+        "8"
+      ]
     },
     {
       "name": "lua_tostring",

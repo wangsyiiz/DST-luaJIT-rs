@@ -37,10 +37,18 @@ pub const L2_MAX_HITS: usize = 64;
 
 pub type Pattern = Vec<(u8, bool)>;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineOptions {
-    /// C2 专用：target FDE size == source size 时接受 leaf 比例越界的候选。
+    /// C2 专用：target FDE size == source size 时接受 leaf 比例越界的候选。默认开启。
     pub accept_size_equal_c2: bool,
+}
+
+impl Default for EngineOptions {
+    fn default() -> Self {
+        Self {
+            accept_size_equal_c2: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -92,6 +100,7 @@ pub struct EngineReport {
     pub l3: usize,
     pub c2_resolved: usize,
     pub c2_total: usize,
+    pub bottom_up: Vec<(String, u64, String)>,
     pub mode: String,
     pub report: String,
 }
@@ -155,8 +164,29 @@ pub fn run_with_options(
 
     let mut out: BTreeMap<String, EngineSymbol> = BTreeMap::new();
     let mut level_reasons: BTreeMap<String, BTreeMap<&'static str, String>> = BTreeMap::new();
+    // 自底向上：叶子锚 → 调用者收敛（先于 L1/L2/L3）。
+    let bottom = bottom_up(&target, &reference, &refs, &clues, &clue_anchor);
+    for (name, (rva, how)) in &bottom.resolved {
+        if !names.contains(name) {
+            continue;
+        }
+        out.insert(
+            name.clone(),
+            EngineSymbol {
+                name: name.clone(),
+                rva: Some(*rva),
+                how: how.clone(),
+                votes: 0.0,
+                score: 0.0,
+                second: 0.0,
+                pattern: None,
+                pattern_offset: 0,
+                reason: None,
+            },
+        );
+    }
     for name in &names {
-        if ref_key(name).and_then(|k| refs.get(k)).is_none() {
+        if !out.contains_key(name) && ref_key(name).and_then(|k| refs.get(k)).is_none() {
             out.insert(
                 name.clone(),
                 fail(name, "L4", "参考实现中没有该函数（宏/内联/缺失）"),
@@ -298,7 +328,7 @@ pub fn run_with_options(
     let mut report = String::new();
     let _ = writeln!(
         report,
-        "# engine-report\n# target={}\n# reference={}\n# mode={}\n# resolved={resolved} failed={} L1={l1} L2={l2} L3={l3}\n# analyst104 resolved={analyst_resolved}/{} failed={} L1={a_l1} L2={a_l2} L3={a_l3}\n# C2 resolved={c2_resolved}/{} (size_equal={})\n# function_table spans={} fde={} cfg_spans={} coverage={:.4}\n# name | how | rva | votes | score | second | pattern_len | reason",
+        "# engine-report\n# target={}\n# reference={}\n# mode={}\n# resolved={resolved} failed={} L1={l1} L2={l2} L3={l3}\n# analyst104 resolved={analyst_resolved}/{} failed={} L1={a_l1} L2={a_l2} L3={a_l3}\n# C2 resolved={c2_resolved}/{} (size_equal={})\n# bottom_up: {}\n# function_table spans={} fde={} cfg_spans={} coverage={:.4}\n# name | how | rva | votes | score | second | pattern_len | reason",
         target_path.display(),
         ref_json_path.display(),
         if opts.accept_size_equal_c2 { "size-equal" } else { "default" },
@@ -307,6 +337,12 @@ pub fn run_with_options(
         analyst_names.len() - analyst_resolved,
         c2_names.len(),
         opts.accept_size_equal_c2,
+        bottom
+            .resolved
+            .iter()
+            .map(|(n, (a, h))| format!("{n}@{a:#x}({h})"))
+            .collect::<Vec<_>>()
+            .join(","),
         target.table.len(),
         target.table.fde_count(),
         target.table.cfg_span_count(),
@@ -337,10 +373,15 @@ pub fn run_with_options(
         l3,
         c2_resolved,
         c2_total: c2_names.len(),
+        bottom_up: bottom
+            .resolved
+            .iter()
+            .map(|(n, (a, h))| (n.clone(), *a, h.clone()))
+            .collect(),
         mode: if opts.accept_size_equal_c2 {
             "size-equal"
         } else {
-            "default"
+            "default-strict"
         }
         .to_string(),
         report,
@@ -1011,8 +1052,31 @@ pub fn sign(
         let Some(rva) = s.rva else { continue };
         syms.insert(s.name.clone(), (rva, s.how.clone()));
         if let std::collections::btree_map::Entry::Vacant(e) = patterns.entry(rva) {
-            let pat = discover::generate_pattern(&ctx, rva)
-                .map_err(|err| Error::Signature(format!("{}: 冻结 pattern 失败: {err}", s.name)))?;
+            let mut pat = discover::generate_pattern(&ctx, rva).ok();
+            if pat.is_none() {
+                // 短函数整段字节可能唯一（例如 lua_error 20B）；签名生成器因通配反而多命中。
+                let max = ctx
+                    .ranges
+                    .range_of(rva)
+                    .map(|(s, e)| (e - s) as usize)
+                    .unwrap_or(64);
+                for n in [max.min(256), 20, 24, 32, 48, 64, 96, 128] {
+                    if n == 0 {
+                        continue;
+                    }
+                    if let Some(raw) = ctx.bytes_at(rva, n) {
+                        let candidate: Vec<(u8, bool)> = raw.iter().map(|b| (*b, false)).collect();
+                        let (count, first) = discover::count_pattern_matches(&ctx, &candidate);
+                        if count == 1 && first.and_then(|a| ctx.ranges.entry_of(a)) == Some(rva) {
+                            pat = Some(candidate);
+                            break;
+                        }
+                    }
+                }
+            }
+            let pat = pat.ok_or_else(|| {
+                Error::Signature(format!("{}: 冻结 pattern 失败（含整段 raw 回退）", s.name))
+            })?;
             let (count, first) = discover::count_pattern_matches(&ctx, &pat);
             if count != 1 || first.and_then(|a| ctx.ranges.entry_of(a)) != Some(rva) {
                 return Err(Error::Signature(format!(
@@ -1038,6 +1102,472 @@ pub fn sign(
         mode: report.mode,
     });
     Ok(analysis)
+}
+
+
+#[derive(Default)]
+struct CallGraph {
+    callers: BTreeMap<u64, BTreeSet<u64>>,
+    callees: BTreeMap<u64, BTreeSet<u64>>,
+}
+
+fn build_call_graph(image: &Image) -> CallGraph {
+    let mut g = CallGraph::default();
+    for span in image.table.spans() {
+        for insn in insns_of(image, span.address) {
+            if !matches!(insn.mnemonic(), Mnemonic::Call | Mnemonic::Jmp)
+                || insn.op_count() == 0
+                || insn.op_kind(0) != OpKind::NearBranch64
+            {
+                continue;
+            }
+            let t = insn.near_branch64();
+            if let Some(ts) = image.table.containing(t) {
+                g.callers.entry(ts.address).or_default().insert(span.address);
+                g.callees.entry(span.address).or_default().insert(ts.address);
+            }
+        }
+    }
+    g
+}
+
+fn clues_entry<'a>(clues: &'a CluesFile, name: &str) -> Option<&'a crate::clues::ClueEntry> {
+    clues.entries.iter().find(|e| e.name == name)
+}
+
+fn size_ok(image: &Image, entry: u64, clues: &CluesFile, name: &str) -> bool {
+    let Some(e) = clues_entry(clues, name) else {
+        return true;
+    };
+    let Some(sz) = e.size else { return true };
+    image
+        .table
+        .containing(entry)
+        .map(|s| s.size >= sz.min && s.size <= sz.max)
+        .unwrap_or(false)
+}
+
+fn l1_leaf(
+    name: &str,
+    refs: &BTreeMap<String, RefFunc>,
+    reference: &Image,
+    target: &Image,
+) -> Option<u64> {
+    let key = ref_key(name)?;
+    let rf = refs.get(key)?;
+    l1_scan(name, rf, reference, target, false)
+        .ok()
+        .and_then(|(s, _)| s)
+        .and_then(|s| s.rva)
+}
+
+fn string_host(image: &Image, needle: &str) -> Option<u64> {
+    let nb = needle.as_bytes();
+    let mut occ = Vec::new();
+    for sec in &image.sections {
+        if sec.flags & u64::from(goblin::elf::section_header::SHF_EXECINSTR) != 0 {
+            continue;
+        }
+        let Some(data) = image.bytes.get(sec.off as usize..(sec.off + sec.size) as usize) else {
+            continue;
+        };
+        if data.len() < nb.len() {
+            continue;
+        }
+        for i in 0..=data.len() - nb.len() {
+            if &data[i..i + nb.len()] == nb {
+                occ.push(sec.addr + i as u64);
+            }
+        }
+    }
+    if occ.is_empty() {
+        return None;
+    }
+    let mut hosts = BTreeSet::new();
+    for span in image.table.spans() {
+        for insn in insns_of(image, span.address) {
+            if insn.is_ip_rel_memory_operand() && occ.contains(&insn.ip_rel_memory_address()) {
+                hosts.insert(span.address);
+            }
+        }
+    }
+    if hosts.len() == 1 {
+        hosts.into_iter().next()
+    } else {
+        None
+    }
+}
+
+
+fn insns_of(image: &Image, entry: u64) -> Vec<Instruction> {
+    let Some(span) = image.table.containing(entry) else {
+        return Vec::new();
+    };
+    let len = span.size.min(256) as usize;
+    let Some(code) = image.bytes_at(entry, len) else {
+        return Vec::new();
+    };
+    let mut dec = Decoder::with_ip(64, code, entry, DecoderOptions::NONE);
+    let mut insn = Instruction::default();
+    let mut out = Vec::new();
+    while dec.can_decode() {
+        dec.decode_out(&mut insn);
+        if insn.is_invalid() {
+            break;
+        }
+        out.push(insn);
+    }
+    out
+}
+
+fn has_call(insns: &[Instruction], target: u64) -> bool {
+    insns.iter().any(|i| {
+        i.mnemonic() == Mnemonic::Call
+            && i.op_count() > 0
+            && i.op_kind(0) == OpKind::NearBranch64
+            && i.near_branch64() == target
+    })
+}
+
+fn has_call_or_jmp(insns: &[Instruction], target: u64) -> bool {
+    insns.iter().any(|i| {
+        matches!(i.mnemonic(), Mnemonic::Call | Mnemonic::Jmp)
+            && i.op_count() > 0
+            && i.op_kind(0) == OpKind::NearBranch64
+            && i.near_branch64() == target
+    })
+}
+
+fn has_sub_imm(insns: &[Instruction], v: i64) -> bool {
+    insns.iter().any(|i| i.mnemonic() == Mnemonic::Sub && discover::imm_is(i, v))
+}
+
+fn has_cmp_imm(insns: &[Instruction], v: i64) -> bool {
+    insns.iter().any(|i| i.mnemonic() == Mnemonic::Cmp && discover::imm_is(i, v))
+}
+
+fn has_setbe(insns: &[Instruction]) -> bool {
+    insns.iter().any(|i| i.mnemonic() == Mnemonic::Setbe)
+}
+
+fn has_cmovne(insns: &[Instruction]) -> bool {
+    insns.iter().any(|i| i.mnemonic() == Mnemonic::Cmovne)
+}
+
+fn has_mem_load_disp(insns: &[Instruction], disp: u64) -> bool {
+    insns.iter().any(|i| {
+        i.mnemonic() == Mnemonic::Mov
+            && i.op_count() == 2
+            && i.op_kind(1) == OpKind::Memory
+            && i.memory_displacement64() == disp
+    })
+}
+
+fn has_mem_store_disp(insns: &[Instruction], disp: u64) -> bool {
+    insns.iter().any(|i| {
+        i.mnemonic() == Mnemonic::Mov
+            && i.op_count() == 2
+            && i.op_kind(0) == OpKind::Memory
+            && i.memory_displacement64() == disp
+    })
+}
+
+fn has_add_reg_imm(insns: &[Instruction], v: i64) -> bool {
+    insns
+        .iter()
+        .any(|i| i.mnemonic() == Mnemonic::Add && discover::imm_is(i, v))
+}
+
+
+fn has_sub_reg_imm(insns: &[Instruction], v: i64) -> bool {
+    insns
+        .iter()
+        .any(|i| i.mnemonic() == Mnemonic::Sub && discover::imm_is(i, v))
+}
+
+fn has_mem_imm_cmp(insns: &[Instruction], disp: u64, v: u32) -> bool {
+    insns.iter().any(|i| {
+        i.mnemonic() == Mnemonic::Cmp
+            && i.op_count() == 2
+            && i.op_kind(0) == OpKind::Memory
+            && i.memory_displacement64() == disp
+            && match i.op_kind(1) {
+                OpKind::Immediate32 => i.immediate32() == v,
+                OpKind::Immediate8to32 => i.immediate8to32() as u32 == v,
+                OpKind::Immediate8 => i.immediate8() as u32 == v,
+                _ => false,
+            }
+    })
+}
+
+fn has_mem_byte_cmp0(insns: &[Instruction], disp: u64) -> bool {
+    insns.iter().any(|i| {
+        i.mnemonic() == Mnemonic::Cmp
+            && i.op_count() == 2
+            && i.op_kind(0) == OpKind::Memory
+            && i.memory_displacement64() == disp
+            && i.memory_size() == iced_x86::MemorySize::UInt8
+            && matches!(i.op_kind(1), OpKind::Immediate8 | OpKind::Immediate8to32)
+            && i.immediate8() == 0
+    })
+}
+
+fn has_tt_store(insns: &[Instruction], tt: u32) -> bool {
+    insns.iter().any(|i| {
+        i.mnemonic() == Mnemonic::Mov
+            && i.op_count() == 2
+            && i.op_kind(0) == OpKind::Memory
+            && i.memory_displacement64() == 8
+            && ((i.op_kind(1) == OpKind::Immediate32 && i.immediate32() == tt)
+                || (i.op_kind(1) == OpKind::Immediate8 && i.immediate8() as u32 == tt))
+    })
+}
+
+fn has_top_add(insns: &[Instruction], disp: u64, v: i64) -> bool {
+    insns.iter().any(|i| {
+        i.mnemonic() == Mnemonic::Add
+            && i.op_count() == 2
+            && i.op_kind(0) == OpKind::Memory
+            && i.memory_displacement64() == disp
+            && discover::imm_is(i, v)
+    })
+}
+
+fn unique_min_size(image: &Image, mut cands: Vec<u64>) -> Option<u64> {
+    cands.sort_unstable();
+    cands.dedup();
+    let mut by: Vec<(u64, u64)> = cands
+        .into_iter()
+        .filter_map(|a| image.table.containing(a).map(|s| (s.size, a)))
+        .collect();
+    by.sort_unstable();
+    if by.len() == 1 {
+        return Some(by[0].1);
+    }
+    if by.len() >= 2 && by[0].0 < by[1].0 {
+        Some(by[0].1)
+    } else {
+        None
+    }
+}
+
+struct BottomUp {
+    /// 目标名字 → (rva, how)
+    resolved: BTreeMap<String, (u64, String)>,
+}
+
+fn bottom_up(
+    target: &Image,
+    reference: &Image,
+    refs: &BTreeMap<String, RefFunc>,
+    clues: &CluesFile,
+    clue_anchor: &BTreeMap<String, u64>,
+) -> BottomUp {
+    let mut leaves: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let mut resolved: BTreeMap<String, (u64, String)> = BTreeMap::new();
+
+    // 叶子锚：参考 L1 可直接认到的 4 个 + tag_error 用串；index2adr 优先用 clues internal 锚。
+    for name in ["index2adr", "luaG_errormsg", "luaS_newlstr", "luaO_pushvfstring"] {
+        if let Some(rva) = l1_leaf(name, refs, reference, target) {
+            leaves.entry(name).or_insert(rva);
+        }
+    }
+    if let Some(rva) = clue_anchor.get("index2adr_internal").copied() {
+        leaves.insert("index2adr", rva);
+    }
+    if let Some(rva) = string_host(target, "bad argument #%d to '%s' (%s)") {
+        leaves.insert("tag_error", rva);
+    }
+    if let Some(rva) = string_host(target, "string length overflow") {
+        leaves.insert("luaO_pushvfstring", rva);
+    }
+
+    // helper 锚：调用者收敛需要它们。
+    for name in [
+        "lua_type",
+        "lua_toboolean",
+        "lua_touserdata",
+        "luaL_buffinit",
+        "luaL_addlstring",
+        "luaL_addstring",
+        "luaL_pushresult",
+        "lua_tolstring",
+        "luaL_error",
+    ] {
+        if let Some(rva) = l1_leaf(name, refs, reference, target) {
+            leaves.entry(name).or_insert(rva);
+        }
+    }
+    let graph = build_call_graph(target);
+
+    // 第 1 层前的 5 条已核实线索：按形状直接找。
+    for span in target.table.spans().iter().filter(|s| {
+        s.address >= target
+            .sections
+            .iter()
+            .find(|s| s.name == ".text")
+            .map(|s| s.addr)
+            .unwrap_or(0)
+    }) {
+        let entry = span.address;
+        let ins = insns_of(target, entry);
+        if ins.is_empty() {
+            continue;
+        }
+        if let Some(idx) = leaves.get("index2adr").copied() {
+            // lua_isstring: index2adr → type-3 ∈{3,4} via sub/cmp/setbe
+            if has_call(&ins, idx)
+                && has_sub_imm(&ins, 3)
+                && has_cmp_imm(&ins, 1)
+                && has_setbe(&ins)
+            {
+                resolved.entry("lua_isstring".into()).or_insert((entry, "L0".into()));
+            }
+            // lua_topointer: index2adr + lua_touserdata + type 分支
+            if let Some(tu) = leaves.get("lua_touserdata").copied()
+                && has_call(&ins, idx)
+                && has_call_or_jmp(&ins, tu)
+                && has_cmp_imm(&ins, 7)
+                && has_cmp_imm(&ins, 2)
+                && has_sub_imm(&ins, 5)
+                && has_cmp_imm(&ins, 1)
+                && has_cmp_imm(&ins, 8)
+                && size_ok(target, entry, clues, "lua_topointer")
+            {
+                resolved.entry("lua_topointer".into()).or_insert((entry, "L0".into()));
+            }
+            // lua_insert / lua_remove: index2adr + 上/下搬移形状
+            let fm16 = u64::MAX - 15;
+            let fm32 = u64::MAX - 31;
+            if has_call(&ins, idx)
+                && has_mem_load_disp(&ins, fm16)
+                && has_mem_store_disp(&ins, 0x10)
+                && has_sub_reg_imm(&ins, 0x10)
+                && size_ok(target, entry, clues, "lua_insert")
+            {
+                resolved.entry("lua_insert".into()).or_insert((entry, "L0".into()));
+            }
+            if has_call(&ins, idx)
+                && has_add_reg_imm(&ins, 0x10)
+                && has_mem_store_disp(&ins, fm32)
+                && has_sub_reg_imm(&ins, 0x10)
+                && has_mem_store_disp(&ins, 0x10)
+                && size_ok(target, entry, clues, "lua_remove")
+            {
+                resolved.entry("lua_remove".into()).or_insert((entry, "L0".into()));
+            }
+            // func chunkname: type==6 + 0xa != 0；set 版还调 luaS_newlstr
+            if has_call(&ins, idx)
+                && has_mem_imm_cmp(&ins, 8, 6)
+                && has_mem_byte_cmp0(&ins, 0xa)
+                && let Some(newlstr) = leaves.get("luaS_newlstr").copied()
+            {
+                if has_call(&ins, newlstr) {
+                    resolved.entry("lua_setfuncchunkname".into()).or_insert((entry, "L0".into()));
+                } else if has_mem_load_disp(&ins, 0x78) && has_cmovne(&ins) {
+                    resolved.entry("lua_getfuncchunkname".into()).or_insert((entry, "L0".into()));
+                }
+            }
+        }
+        if let Some(newlstr) = leaves.get("luaS_newlstr").copied() {
+            // lua_pushlstring: GC gate + luaS_newlstr + tt=4 + top+=16
+            if has_call(&ins, newlstr)
+                && has_mem_byte_cmp0(&ins, 0xc0)
+                && has_tt_store(&ins, 4)
+                && has_top_add(&ins, 0x10, 0x10)
+                && size_ok(target, entry, clues, "lua_pushlstring")
+            {
+                resolved.entry("lua_pushlstring".into()).or_insert((entry, "L0".into()));
+            }
+        }
+    }
+
+    // 第 1 层：调用者收敛
+    let callers = |t: u64| graph.callers.get(&t).cloned().unwrap_or_default();
+    let callees = |e: u64| graph.callees.get(&e).cloned().unwrap_or_default();
+
+    let lua_l_error = leaves.get("luaL_error").copied();
+
+    if let Some(errmsg) = leaves.get("luaG_errormsg").copied() {
+        let mut cands: Vec<u64> = callers(errmsg).into_iter().collect();
+        if let Some(le) = lua_l_error {
+            let called = callees(le);
+            cands.retain(|e| called.contains(e));
+        }
+        cands.retain(|e| size_ok(target, *e, clues, "lua_error"));
+        if let Some(rva) = unique_min_size(target, cands) {
+            resolved.insert("lua_error".into(), (rva, "L1".into()));
+        }
+    }
+
+    if let Some(vf) = leaves.get("luaO_pushvfstring").copied() {
+        let mut cands: Vec<u64> = callers(vf).into_iter().collect();
+        if let Some(le) = lua_l_error {
+            let called = callees(le);
+            cands.retain(|e| called.contains(e));
+        }
+        cands.retain(|e| size_ok(target, *e, clues, "lua_pushvfstring"));
+        if let Some(rva) = unique_min_size(target, cands) {
+            resolved.insert("lua_pushvfstring".into(), (rva, "L1".into()));
+        }
+    }
+
+    if let (Some(tag), Some(tb)) = (
+        leaves.get("tag_error").copied(),
+        leaves.get("lua_toboolean").copied(),
+    ) {
+        let a = callers(tag);
+        let b = callers(tb);
+        let mut cands: Vec<u64> = a.intersection(&b).copied().collect();
+        cands.retain(|e| size_ok(target, *e, clues, "luaL_checkboolean"));
+        if let Some(rva) = unique_min_size(target, cands) {
+            resolved.insert("luaL_checkboolean".into(), (rva, "L1".into()));
+            let opt: Vec<u64> = callers(rva).into_iter().collect();
+            if let Some(o) = unique_min_size(target, opt)
+                && size_ok(target, o, clues, "luaL_optboolean")
+            {
+                resolved.insert("luaL_optboolean".into(), (o, "L1".into()));
+            }
+        }
+    }
+
+    // luaL_gsub：对 helper 调用边计分（≥2），取唯一最高分。
+    let gsub_helpers: Vec<u64> = [
+        "luaL_buffinit",
+        "luaL_addlstring",
+        "luaL_addstring",
+        "luaL_pushresult",
+        "lua_tolstring",
+    ]
+    .iter()
+    .filter_map(|n| leaves.get(n).copied())
+    .collect();
+    if gsub_helpers.len() >= 2 {
+        let required: Vec<u64> = ["luaL_buffinit", "luaL_addlstring", "luaL_pushresult"]
+            .iter()
+            .filter_map(|n| leaves.get(n).copied())
+            .collect();
+        let mut scores: BTreeMap<u64, usize> = BTreeMap::new();
+        for span in target.table.spans() {
+            let e = span.address;
+            if !size_ok(target, e, clues, "luaL_gsub") {
+                continue;
+            }
+            let cs = callees(e);
+            let score = gsub_helpers.iter().filter(|h| cs.contains(*h)).count();
+            let has_required = required.len() >= 3 && required.iter().all(|h| cs.contains(h));
+            if score >= 2 && has_required {
+                scores.insert(e, score);
+            }
+        }
+        let mut v: Vec<(usize, u64)> = scores.into_iter().map(|(e, s)| (s, e)).collect();
+        v.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        if v.len() == 1 || (v.len() >= 2 && v[0].0 > v[1].0) {
+            resolved.insert("luaL_gsub".into(), (v[0].1, "L1".into()));
+        }
+    }
+
+    BottomUp { resolved }
 }
 
 fn sha256_file(path: &Path) -> Result<String, Error> {

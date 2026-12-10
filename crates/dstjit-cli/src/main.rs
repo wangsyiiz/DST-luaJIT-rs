@@ -41,9 +41,9 @@ enum Cmd {
         /// 参考 .so（默认官方 lua.org 5.1.5 GCC9 artifacts，可用 DSTJIT_REF_SO）
         #[arg(long)]
         ref_so: Option<PathBuf>,
-        /// C2 专用 size-equal（target FDE size == source size 时接受比例越界）
+        /// 关闭默认开启的 C2 size-equal（产出严格档 A 用于对照）
         #[arg(long)]
-        size_equal: bool,
+        strict: bool,
         /// 把逐条发现报告写到文件（stdout 也会打印）
         #[arg(long)]
         report: Option<PathBuf>,
@@ -98,7 +98,7 @@ fn main() -> anyhow::Result<()> {
             clues,
             ref_json,
             ref_so,
-            size_equal,
+            strict,
             report,
         } => {
             let ref_json = resolve_ref(ref_json, "DSTJIT_REF_JSON", DEFAULT_REF_JSON);
@@ -109,7 +109,7 @@ fn main() -> anyhow::Result<()> {
                 &ref_so,
                 &clues,
                 dstjit_sig::engine::EngineOptions {
-                    accept_size_equal_c2: size_equal,
+                    accept_size_equal_c2: !strict,
                 },
             )?;
             let json = serde_json::to_string_pretty(&analysis.signature)?;

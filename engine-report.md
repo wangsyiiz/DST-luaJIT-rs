@@ -4,14 +4,15 @@
 # anchor=lua_newstate rva=0x429a50 backup=lua_pcall rva=0x421200 distance=34896
 # fde: count=12203 cie=32 hdr=Some(12203)
 # text: 0x40da0..0x43c345
-# engine: mode=default reference_json=/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/ref-functions-gcc9.json reference_so=/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/liblua51ref-gcc9.so
+# engine: mode=size-equal reference_json=/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/ref-functions-gcc9.json reference_so=/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/liblua51ref-gcc9.so
 # engine-report
 # target=/home/jerry/source/dst-server/bin64/dontstarve_dedicated_server_nullrenderer_x64
 # reference=/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/ref-functions-gcc9.json
-# mode=default
-# resolved=96 failed=13 L1=89 L2=2 L3=5
-# analyst104 resolved=91/104 failed=13 L1=84 L2=2 L3=5
-# C2 resolved=29/31 (size_equal=false)
+# mode=size-equal
+# resolved=107 failed=2 L1=93 L2=2 L3=5
+# analyst104 resolved=102/104 failed=2 L1=88 L2=2 L3=5
+# C2 resolved=30/31 (size_equal=true)
+# bottom_up: luaL_checkboolean@0x435590(L1),luaL_gsub@0x4384c0(L1),lua_error@0x4214c0(L1),lua_getfuncchunkname@0x4217d0(L0),lua_insert@0x420210(L0),lua_isstring@0x420420(L0),lua_pushlstring@0x4208b0(L0),lua_pushvfstring@0x420970(L1),lua_remove@0x4201c0(L0),lua_setfuncchunkname@0x421770(L0),lua_topointer@0x4207e0(L0)
 # function_table spans=12203 fde=12203 cfg_spans=249956 coverage=0.9785
 # name | how | rva | votes | score | second | pattern_len | reason
 luaG_typeerror | L1 | 0x4229d0 | 1.000 | 214.000 | 0.000 | 214 | -
@@ -22,7 +23,7 @@ luaL_argerror | L1 | 0x42e470 | 1.000 | 252.000 | 0.000 | 252 | -
 luaL_buffinit | L1 | 0x42f1f0 | 1.000 | 23.000 | 0.000 | 23 | -
 luaL_callmeta | L1 | 0x42ebc0 | 1.000 | 109.000 | 0.000 | 109 | -
 luaL_checkany | L1 | 0x42e780 | 1.000 | 65.000 | 0.000 | 65 | -
-luaL_checkboolean | L4 | - | 0.000 | 0.000 | 0.000 | 0 | 参考实现中没有该函数（宏/内联/缺失）
+luaL_checkboolean | L1 | 0x435590 | 0.000 | 0.000 | 0.000 | 0 | -
 luaL_checkinteger | L1 | 0x42ea00 | 1.000 | 91.000 | 0.000 | 91 | -
 luaL_checklstring | L1 | 0x42e7d0 | 1.000 | 76.000 | 0.000 | 76 | -
 luaL_checknumber | L1 | 0x42e930 | 1.000 | 118.000 | 0.000 | 118 | -
@@ -33,7 +34,7 @@ luaL_checkudata | L1 | 0x42e640 | 1.000 | 156.000 | 0.000 | 156 | -
 luaL_error | L1 | 0x42e380 | 1.000 | 233.000 | 0.000 | 233 | -
 luaL_findtable | L1 | 0x42ec30 | 1.000 | 126.000 | 0.000 | 126 | -
 luaL_getmetafield | L1 | 0x42eb30 | 1.000 | 138.000 | 0.000 | 138 | -
-luaL_gsub | L4 | - | 0.000 | 0.000 | 0.000 | 0 | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚
+luaL_gsub | L1 | 0x4384c0 | 0.000 | 0.000 | 0.000 | 0 | -
 luaL_loadbuffer | L1 | 0x42f660 | 1.000 | 74.000 | 0.000 | 74 | -
 luaL_loadstring | L2 | 0x2c4d10 | 6.000 | 12.000 | 7.000 | 20 | -
 luaL_newmetatable | L1 | 0x42e5c0 | 1.000 | 120.000 | 0.000 | 120 | -
@@ -56,21 +57,21 @@ lua_concat | L1 | 0x421520 | 1.000 | 21.000 | 0.000 | 21 | -
 lua_createtable | L3 | 0x420d20 | 0.000 | 6.000 | 0.000 | 0 | -
 lua_dump | L1 | 0x421320 | 1.000 | 55.000 | 0.000 | 55 | -
 lua_equal | L1 | 0x4204a0 | 1.000 | 95.000 | 0.000 | 95 | -
-lua_error | L4 | - | 0.000 | 0.000 | 0.000 | 0 | L1: 训练侧模式命中越出原函数; L2: 切段后无 5..16 条指令且非通配≥5 的窗口; L3: 无 A/回归锚
+lua_error | L1 | 0x4214c0 | 0.000 | 0.000 | 0.000 | 0 | -
 lua_gc | L1 | 0x421370 | 1.000 | 14.000 | 0.000 | 14 | -
 lua_getfenv | L1 | 0x420df0 | 1.000 | 30.000 | 0.000 | 30 | -
 lua_getfield | L1 | 0x420c20 | 1.000 | 129.000 | 0.000 | 129 | -
-lua_getfuncchunkname | L4 | - | 0.000 | 0.000 | 0.000 | 0 | 参考实现中没有该函数（宏/内联/缺失）
+lua_getfuncchunkname | L0 | 0x4217d0 | 0.000 | 0.000 | 0.000 | 0 | -
 lua_getinfo | L4 | - | 0.000 | 0.000 | 0.000 | 0 | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚
 lua_getmetatable | L1 | 0x420d90 | 1.000 | 30.000 | 0.000 | 30 | -
 lua_getstack | L1 | 0x4221d0 | 1.000 | 131.000 | 0.000 | 131 | -
 lua_gettable | L1 | 0x420bf0 | 1.000 | 42.000 | 0.000 | 42 | -
 lua_gettop | L1 | 0x420140 | 1.000 | 17.000 | 0.000 | 17 | -
 lua_getupvalue | L1 | 0x421650 | 1.000 | 30.000 | 0.000 | 30 | -
-lua_insert | L4 | - | 0.000 | 0.000 | 0.000 | 0 | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚
+lua_insert | L0 | 0x420210 | 0.000 | 0.000 | 0.000 | 0 | -
 lua_iscfunction | L1 | 0x420390 | 1.000 | 36.000 | 0.000 | 36 | -
 lua_isnumber | L1 | 0x4203c0 | 1.000 | 86.000 | 0.000 | 86 | -
-lua_isstring | L4 | - | 0.000 | 0.000 | 0.000 | 0 | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚
+lua_isstring | L0 | 0x420420 | 0.000 | 0.000 | 0.000 | 0 | -
 lua_lessthan | L1 | 0x420500 | 1.000 | 79.000 | 0.000 | 79 | -
 lua_load | L1 | 0x4212b0 | 1.000 | 111.000 | 0.000 | 111 | -
 lua_newindex | L1 | 0x420e60 | 1.000 | 43.000 | 0.000 | 43 | -
@@ -85,24 +86,24 @@ lua_pushcclosure | L1 | 0x420ab0 | 1.000 | 13.000 | 0.000 | 13 | -
 lua_pushfstring | L1 | 0x4209c0 | 1.000 | 31.000 | 0.000 | 31 | -
 lua_pushinteger | L1 | 0x420880 | 1.000 | 24.000 | 0.000 | 24 | -
 lua_pushlightuserdata | L1 | 0x420ba0 | 1.000 | 11.000 | 0.000 | 11 | -
-lua_pushlstring | L4 | - | 0.000 | 0.000 | 0.000 | 0 | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚
+lua_pushlstring | L0 | 0x4208b0 | 0.000 | 0.000 | 0.000 | 0 | -
 lua_pushnil | L1 | 0x420840 | 1.000 | 15.000 | 0.000 | 15 | -
 lua_pushnumber | L1 | 0x420860 | 1.000 | 15.000 | 0.000 | 15 | -
 lua_pushstring | L1 | 0x420920 | 1.000 | 30.000 | 0.000 | 30 | -
 lua_pushthread | L1 | 0x420bc0 | 1.000 | 11.000 | 0.000 | 11 | -
 lua_pushvalue | L3 | 0x420320 | 0.000 | 5.000 | 0.000 | 0 | -
-lua_pushvfstring | L4 | - | 0.000 | 0.000 | 0.000 | 0 | L1: 目标侧无命中; L2: 窗口在目标侧无命中; L3: 无 A/回归锚
+lua_pushvfstring | L1 | 0x420970 | 0.000 | 0.000 | 0.000 | 0 | -
 lua_rawequal | L1 | 0x420450 | 1.000 | 79.000 | 0.000 | 79 | -
 lua_rawget | L1 | 0x420cb0 | 1.000 | 29.000 | 0.000 | 29 | -
 lua_rawgeti | L1 | 0x420ce0 | 1.000 | 31.000 | 0.000 | 31 | -
 lua_rawset | L1 | 0x420f20 | 1.000 | 29.000 | 0.000 | 29 | -
 lua_rawseti | L1 | 0x420fa0 | 1.000 | 32.000 | 0.000 | 32 | -
-lua_remove | L4 | - | 0.000 | 0.000 | 0.000 | 0 | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚
+lua_remove | L0 | 0x4201c0 | 0.000 | 0.000 | 0.000 | 0 | -
 lua_replace | L1 | 0x420250 | 1.000 | 32.000 | 0.000 | 32 | -
 lua_resume | L1 | 0x4239f0 | 1.000 | 208.000 | 0.000 | 208 | -
 lua_setfenv | L1 | 0x421100 | 1.000 | 32.000 | 0.000 | 32 | -
 lua_setfield | L1 | 0x420e90 | 1.000 | 133.000 | 0.000 | 133 | -
-lua_setfuncchunkname | L4 | - | 0.000 | 0.000 | 0.000 | 0 | 参考实现中没有该函数（宏/内联/缺失）
+lua_setfuncchunkname | L0 | 0x421770 | 0.000 | 0.000 | 0.000 | 0 | -
 lua_setmetatable | L1 | 0x421020 | 1.000 | 24.000 | 0.000 | 24 | -
 lua_settable | L1 | 0x420e60 | 1.000 | 43.000 | 0.000 | 43 | -
 lua_settop | L3 | 0x420160 | 0.000 | 5.333 | 0.000 | 0 | -
@@ -113,7 +114,7 @@ lua_tocfunction | L1 | 0x420760 | 1.000 | 35.000 | 0.000 | 35 | -
 lua_tointeger | L1 | 0x4205b0 | 1.000 | 87.000 | 0.000 | 87 | -
 lua_tolstring | L1 | 0x420650 | 1.000 | 22.000 | 0.000 | 22 | -
 lua_tonumber | L1 | 0x420550 | 1.000 | 85.000 | 0.000 | 85 | -
-lua_topointer | L4 | - | 0.000 | 0.000 | 0.000 | 0 | L1: 训练侧模式命中越出原函数; L2: 窗口在目标侧无命中; L3: 无 A/回归锚
+lua_topointer | L0 | 0x4207e0 | 0.000 | 0.000 | 0.000 | 0 | -
 lua_tostring | L1 | 0x420650 | 1.000 | 22.000 | 0.000 | 22 | -
 lua_tothread | L1 | 0x4207c0 | 1.000 | 25.000 | 0.000 | 25 | -
 lua_touserdata | L1 | 0x420790 | 1.000 | 47.000 | 0.000 | 47 | -
@@ -133,6 +134,7 @@ luaL_argerror	L1	0x42e470	18976	0x42e470	1	high	16	1	landmark bad argument #%d x
 luaL_buffinit	L1	0x42f1f0	22432	0x42f1f0	1	high	15	1	
 luaL_callmeta	L1	0x42ebc0	20848	0x42ebc0	1	high	16	1	
 luaL_checkany	L1	0x42e780	19760	0x42e780	1	high	32	1	
+luaL_checkboolean	L1	0x435590	47936	0x435590	1	high	28	1	
 luaL_checkinteger	L1	0x42ea00	20400	0x42ea00	1	high	46	1	
 luaL_checklstring	L1	0x42e7d0	19840	0x42e7d0	1	high	48	1	
 luaL_checknumber	L1	0x42e930	20192	0x42e930	1	high	22	1	
@@ -143,6 +145,7 @@ luaL_checkudata	L1	0x42e640	19440	0x42e640	1	high	24	1
 luaL_error	L1	0x42e380	18736	0x42e380	1	high	20	1	
 luaL_findtable	L1	0x42ec30	20960	0x42ec30	1	high	24	1	
 luaL_getmetafield	L1	0x42eb30	20704	0x42eb30	1	high	24	1	
+luaL_gsub	L1	0x4384c0	60016	0x4384c0	1	high	93	1	
 luaL_loadbuffer	L1	0x42f660	23568	0x42f660	1	high	48	1	
 luaL_loadstring	L2	0x2c4d10	-1461568	0x2c4d10	1	high	16	1	
 luaL_newmetatable	L1	0x42e5c0	19312	0x42e5c0	1	high	12	1	
@@ -164,16 +167,20 @@ lua_concat	L1	0x421520	-34096	0x421520	1	high	21	1
 lua_createtable	L3	0x420d20	-36144	0x420d20	1	high	93	1	no index2adr + tab_new call + push type 5
 lua_dump	L1	0x421320	-34608	0x421320	1	high	14	1	
 lua_equal	L1	0x4204a0	-38320	0x4204a0	1	high	64	1	
+lua_error	L1	0x4214c0	-34192	0x4214c0	1	high	20	1	
 lua_gc	L1	0x421370	-34528	0x421370	1	high	14	1	switch what<=8 + g->gc fields
 lua_getfenv	L1	0x420df0	-35936	0x420df0	1	high	15	1	
 lua_getfield	L1	0x420c20	-36400	0x420c20	1	high	94	1	
+lua_getfuncchunkname	L0	0x4217d0	-33408	0x4217d0	1	high	14	1	
 lua_getmetatable	L1	0x420d90	-36032	0x420d90	1	high	16	1	
 lua_getstack	L1	0x4221d0	-30848	0x4221d0	1	high	16	1	
 lua_gettable	L1	0x420bf0	-36448	0x420bf0	1	high	16	1	index2adr + tail jmp meta_tget + top-0x10
 lua_gettop	L1	0x420140	-39184	0x420140	1	high	16	1	mov [rdi+top] - [rdi+base], sar 4
 lua_getupvalue	L1	0x421650	-33792	0x421650	1	high	14	1	
+lua_insert	L0	0x420210	-38976	0x420210	1	high	24	1	
 lua_iscfunction	L1	0x420390	-38592	0x420390	1	high	24	1	
 lua_isnumber	L1	0x4203c0	-38544	0x4203c0	1	high	32	1	
+lua_isstring	L0	0x420420	-38448	0x420420	1	high	30	1	
 lua_lessthan	L1	0x420500	-38224	0x420500	1	high	63	1	
 lua_load	L1	0x4212b0	-34720	0x4212b0	1	high	15	1	
 lua_newindex	L1	0x420e60	-35824	0x420e60	1	high	23	1	alias of lua_settable
@@ -188,20 +195,24 @@ lua_pushcclosure	L1	0x420ab0	-36768	0x420ab0	1	high	13	1
 lua_pushfstring	L1	0x4209c0	-37008	0x4209c0	1	high	16	1	
 lua_pushinteger	L1	0x420880	-37328	0x420880	1	high	12	1	
 lua_pushlightuserdata	L1	0x420ba0	-36528	0x420ba0	1	high	11	1	
+lua_pushlstring	L0	0x4208b0	-37280	0x4208b0	1	high	94	1	
 lua_pushnil	L1	0x420840	-37392	0x420840	1	high	21	1	
 lua_pushnumber	L1	0x420860	-37360	0x420860	1	high	24	1	
 lua_pushstring	L1	0x420920	-37168	0x420920	1	high	22	1	luaL_openlibs 2nd call target + strlen PLT + tail jmp
 lua_pushthread	L1	0x420bc0	-36496	0x420bc0	1	high	11	1	
 lua_pushvalue	L3	0x420320	-38704	0x420320	1	high	15	1	index2adr + copy 16B to top + top += 0x10
+lua_pushvfstring	L1	0x420970	-37088	0x420970	1	high	13	1	
 lua_rawequal	L1	0x420450	-38400	0x420450	1	high	14	1	
 lua_rawget	L1	0x420cb0	-36256	0x420cb0	1	high	24	1	
 lua_rawgeti	L1	0x420ce0	-36208	0x420ce0	1	high	16	1	
 lua_rawset	L1	0x420f20	-35632	0x420f20	1	high	16	1	
 lua_rawseti	L1	0x420fa0	-35504	0x420fa0	1	high	14	1	
+lua_remove	L0	0x4201c0	-39056	0x4201c0	1	high	23	1	
 lua_replace	L1	0x420250	-38912	0x420250	1	high	16	1	
 lua_resume	L1	0x4239f0	-24672	0x4239f0	1	high	16	1	
 lua_setfenv	L1	0x421100	-35152	0x421100	1	high	22	1	
 lua_setfield	L1	0x420e90	-35776	0x420e90	1	high	93	1	
+lua_setfuncchunkname	L0	0x421770	-33504	0x421770	1	high	14	1	
 lua_setmetatable	L1	0x421020	-35376	0x421020	1	high	24	1	
 lua_settable	L1	0x420e60	-35824	0x420e60	1	high	23	1	index2adr + meta_tset + top -= 0x20
 lua_settop	L3	0x420160	-39152	0x420160	1	high	15	1	adjacent lua_gettop + test esi / negative idx / top-base adjust
@@ -212,6 +223,7 @@ lua_tocfunction	L1	0x420760	-37616	0x420760	1	high	31	1
 lua_tointeger	L1	0x4205b0	-38048	0x4205b0	1	high	46	1	
 lua_tolstring	L1	0x420650	-37888	0x420650	1	high	22	1	
 lua_tonumber	L1	0x420550	-38144	0x420550	1	high	46	1	
+lua_topointer	L0	0x4207e0	-37488	0x4207e0	1	high	15	1	
 lua_tostring	L1	0x420650	-37888	0x420650	1	high	22	1	alias of lua_tolstring (len-out + type 4)
 lua_tothread	L1	0x4207c0	-37520	0x4207c0	1	high	16	1	
 lua_touserdata	L1	0x420790	-37568	0x420790	1	high	15	1	
