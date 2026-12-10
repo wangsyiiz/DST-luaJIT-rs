@@ -1,78 +1,363 @@
-//! 签名库：`{ module, build_id, symbols: { name -> rva } }`，与上游 JSON 同构，
-//! 便于对照 `Mod/signatures_server.json`（`docs/05-anchors.md`）。
+//! 签名库 **schema v2**（只定形状，不含扫描/发现逻辑）。
+//!
+//! v2 把"锚"从隐式约定变成显式数据：
+//!
+//! ```json
+//! {
+//!   "format_version": 2,
+//!   "definition_revision": 1,
+//!   "platform": "linux-x64", "role": "server",
+//!   "build_id": {"sha16": "...", "layout_digest": "..."},
+//!   "anchor":        {"name": "lua_newstate", "rva": "0x...", "pattern": "..."},
+//!   "backup_anchor": {"name": "lua_pcall",    "rva": "0x...", "pattern": "..."},
+//!   "anchor_distance": 0,
+//!   "symbols": {
+//!     "<name>": {"offset": 0, "rva": "0x...", "pattern": "...", "pattern_offset": 0,
+//!                "how": "landmark|pattern|callgraph|manual|internal"}
+//!   }
+//! }
+//! ```
+//!
+//! 本模块只做 **load/save + 校验**：
+//! - `format_version` 不认识 → [`Error::Unsupported`]；
+//! - 缺字段 / 类型不对 → [`Error::Config`]（serde 反序列化失败）；
+//! - `offset` 与 `rva`/锚不一致 → [`Error::Signature`]。
+//!
+//! 扫描、FDE、指纹、调用图等实现属于 `feat/exports` 分支，不在本契约内。
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use dstjit_common::Error;
+use dstjit_common::{BuildId, Error, SignatureError};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SymbolEntry {
-    /// 相对模块基址的偏移（RVA）。
-    pub rva: u64,
-    /// 可选的模式，用于 rva 失效后的回退扫描。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pattern: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+use crate::Pattern;
+
+/// 本实现认识的 schema 版本。
+pub const FORMAT_VERSION: u32 = 2;
+/// 当前定义修订号（字段语义变化时递增）。
+pub const DEFINITION_REVISION: u32 = 1;
+
+/// 锚点：地址、名字与可回退匹配的 pattern。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Anchor {
+    /// 符号名（例如 `lua_newstate` / `lua_pcall`）。
+    pub name: String,
+    /// 相对模块基址的 RVA，`0x` 前缀十六进制字符串。
+    pub rva: String,
+    /// `hex with ?? wildcards`。
+    pub pattern: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// 一个符号是怎么找到的。序列化为小写字符串。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum How {
+    /// 字符串地标 / 已知导出。
+    Landmark,
+    /// 字节 pattern 命中。
+    Pattern,
+    /// 调用图邻接推断。
+    Callgraph,
+    /// 人工确认过的条目。
+    Manual,
+    /// 内部锚/非接管项：ReplaceApis 跳过。
+    Internal,
+}
+
+/// 符号条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Symbol {
+    /// 相对 **anchor** 的偏移；必须等于 `rva - anchor.rva`。
+    pub offset: i64,
+    /// 相对模块基址的 RVA，`0x` 前缀十六进制字符串。
+    pub rva: String,
+    /// `hex with ?? wildcards`。
+    pub pattern: String,
+    /// pattern 内命中位置（从 0 开始的字节索引）。
+    pub pattern_offset: u64,
+    /// 发现方式。
+    pub how: How,
+}
+
+/// 旧名字：保留给按 `SymbolEntry` 写好的调用方。
+pub type SymbolEntry = Symbol;
+
+/// schema v2 的签名库。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureDb {
-    pub format: u32,
-    /// "linux-x64"
+    /// 必须是 [`FORMAT_VERSION`]；否则拒绝加载。
+    pub format_version: u32,
+    /// 定义修订号（当前 [`DEFINITION_REVISION`]）。
+    pub definition_revision: u32,
+    /// 例如 `linux-x64`。
     pub platform: String,
-    /// "server" | "client"（我们只做 server）
+    /// 例如 `server`（我们只做 server）。
     pub role: String,
-    /// 游戏 build 标识（Steam buildid / 文件 sha256 前缀）
-    pub build_id: String,
-    pub module: String,
-    pub symbols: BTreeMap<String, SymbolEntry>,
+    /// 目标 build 身份。
+    pub build_id: BuildId,
+    /// 主锚（`lua_newstate`）：只装一次、跨 VM 切换保留。
+    pub anchor: Anchor,
+    /// 备用锚（例如 `lua_pcall`），主锚失效时用于交叉校验。
+    pub backup_anchor: Anchor,
+    /// `backup_anchor.rva - anchor.rva` 的期望值（可为负）。
+    pub anchor_distance: i64,
+    /// 名字 → 符号。
+    pub symbols: BTreeMap<String, Symbol>,
 }
 
 impl SignatureDb {
+    /// 从文件装载：读失败 → [`Error::Io`]；内容非法见模块文档。
     pub fn load(path: &Path) -> Result<Self, Error> {
         let text = std::fs::read_to_string(path)?;
-        let db: Self = serde_json::from_str(&text)
-            .map_err(|e| Error::Signature(format!("{}: {e}", path.display())))?;
+        Self::from_json_str(&text)
+    }
+
+    /// 从 JSON 文本装载并校验。
+    pub fn from_json_str(text: &str) -> Result<Self, Error> {
+        let db: Self = serde_json::from_str(text)
+            .map_err(|e| Error::Config(format!("签名库 JSON 非法: {e}")))?;
+        db.validate()?;
         Ok(db)
     }
 
+    /// 校验后保存（pretty + 末尾换行，便于 diff）。
     pub fn save(&self, path: &Path) -> Result<(), Error> {
-        let text = serde_json::to_string_pretty(self)
-            .map_err(|e| Error::Signature(e.to_string()))?;
+        self.validate()?;
+        let mut text =
+            serde_json::to_string_pretty(self).map_err(|e| Error::Config(e.to_string()))?;
+        text.push('\n');
         std::fs::write(path, text)?;
         Ok(())
     }
 
-    pub fn resolve(&self, base: u64, name: &str) -> Option<u64> {
-        self.symbols.get(name).map(|e| base + e.rva)
+    /// 全量校验。任何不一致都返回 Err，绝不 panic。
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.format_version != FORMAT_VERSION {
+            return Err(Error::Unsupported(format!(
+                "签名库 format_version={}（只支持 {}）",
+                self.format_version, FORMAT_VERSION
+            )));
+        }
+        if self.definition_revision == 0 {
+            return Err(Error::Config("definition_revision 不能为 0".into()));
+        }
+        require_str(&self.platform, "platform")?;
+        require_str(&self.role, "role")?;
+
+        let anchor_rva = parse_rva(&self.anchor.rva, "anchor.rva")?;
+        let backup_rva = parse_rva(&self.backup_anchor.rva, "backup_anchor.rva")?;
+        require_str(&self.anchor.name, "anchor.name")?;
+        require_str(&self.backup_anchor.name, "backup_anchor.name")?;
+        validate_pattern(&self.anchor.pattern, "anchor.pattern")?;
+        validate_pattern(&self.backup_anchor.pattern, "backup_anchor.pattern")?;
+
+        let expected_distance = i128::from(backup_rva) - i128::from(anchor_rva);
+        if expected_distance != i128::from(self.anchor_distance) {
+            return Err(Error::Signature(SignatureError::PatternMismatch(format!(
+                "anchor_distance={} 与 backup_anchor.rva-anchor.rva={expected_distance} 不一致",
+                self.anchor_distance
+            ))));
+        }
+
+        for (name, sym) in &self.symbols {
+            require_str(name, "symbols 名字")?;
+            let rva = parse_rva(&sym.rva, &format!("symbols.{name}.rva"))?;
+            let expected_offset = i128::from(rva) - i128::from(anchor_rva);
+            if expected_offset != i128::from(sym.offset) {
+                return Err(Error::Signature(SignatureError::PatternMismatch(format!(
+                    "symbols.{name}.offset={} 与 rva-anchor.rva={expected_offset} 不一致",
+                    sym.offset
+                ))));
+            }
+            validate_pattern(&sym.pattern, &format!("symbols.{name}.pattern"))?;
+        }
+
+        Ok(())
     }
+
+    /// 用**模块基址** + `rva` 还原运行期地址。
+    pub fn resolve(&self, module_base: u64, name: &str) -> Option<u64> {
+        let sym = self.symbols.get(name)?;
+        let rva = parse_rva(&sym.rva, "").ok()?;
+        module_base.checked_add(rva)
+    }
+
+    /// 用 **anchor 运行期地址** + `offset` 还原运行期地址。
+    pub fn resolve_from_anchor(&self, anchor_addr: u64, name: &str) -> Option<u64> {
+        let sym = self.symbols.get(name)?;
+        let addr = i128::from(anchor_addr) + i128::from(sym.offset);
+        if addr < 0 || addr > i128::from(u64::MAX) {
+            None
+        } else {
+            Some(addr as u64)
+        }
+    }
+}
+
+fn require_str(value: &str, what: &str) -> Result<(), Error> {
+    if value.trim().is_empty() {
+        Err(Error::Config(format!("{what} 不能为空")))
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_pattern(text: &str, what: &str) -> Result<(), Error> {
+    Pattern::parse(text).map(|_| ()).map_err(|e| match e {
+        Error::Signature(SignatureError::PatternMismatch(msg)) => {
+            Error::Signature(SignatureError::PatternMismatch(format!("{what}: {msg}")))
+        }
+        other => other,
+    })
+}
+
+/// 解析 `0x` 前缀的十六进制 RVA；允许 `_` 分隔。
+fn parse_rva(text: &str, what: &str) -> Result<u64, Error> {
+    let trimmed = text.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .ok_or_else(|| Error::Config(format!("{what} 必须是 `0x` 前缀十六进制: `{text}`")))?;
+    let cleaned: String = hex.chars().filter(|c| *c != '_').collect();
+    u64::from_str_radix(&cleaned, 16)
+        .map_err(|e| Error::Config(format!("{what} 不是合法十六进制 `{text}`: {e}")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn roundtrip_and_resolve() {
-        let mut db = SignatureDb {
-            format: 1,
+    fn sample_db() -> SignatureDb {
+        let anchor_rva = 0x10_0000u64;
+        let pcall_rva = 0x10_1000u64;
+        let mut symbols = BTreeMap::new();
+        symbols.insert(
+            "lua_newstate".into(),
+            Symbol {
+                offset: 0,
+                rva: format!("0x{anchor_rva:x}"),
+                pattern: "48 8b 05 ?? ?? ?? ?? e9".into(),
+                pattern_offset: 0,
+                how: How::Landmark,
+            },
+        );
+        symbols.insert(
+            "lua_pcall".into(),
+            Symbol {
+                offset: i64::try_from(pcall_rva - anchor_rva).unwrap(),
+                rva: format!("0x{pcall_rva:x}"),
+                pattern: "41 54 49 89 d4".into(),
+                pattern_offset: 2,
+                how: How::Pattern,
+            },
+        );
+        SignatureDb {
+            format_version: FORMAT_VERSION,
+            definition_revision: DEFINITION_REVISION,
             platform: "linux-x64".into(),
             role: "server".into(),
-            build_id: "test".into(),
-            module: "dontstarve_dedicated_server_nullrenderer_x64".into(),
-            ..Default::default()
-        };
-        db.symbols.insert(
-            "lua_newstate".into(),
-            SymbolEntry { rva: 0x1234, pattern: None, note: None },
+            build_id: BuildId {
+                sha16: "0123456789abcdef".into(),
+                layout_digest: "feedface".into(),
+            },
+            anchor: Anchor {
+                name: "lua_newstate".into(),
+                rva: format!("0x{anchor_rva:x}"),
+                pattern: "48 8b 05 ?? ?? ?? ?? e9".into(),
+            },
+            backup_anchor: Anchor {
+                name: "lua_pcall".into(),
+                rva: format!("0x{pcall_rva:x}"),
+                pattern: "41 54 49 89 d4".into(),
+            },
+            anchor_distance: i64::try_from(pcall_rva - anchor_rva).unwrap(),
+            symbols,
+        }
+    }
+
+    #[test]
+    fn schema_v2_roundtrip() {
+        let db = sample_db();
+        let json = serde_json::to_string(&db).expect("serialize");
+        let back = SignatureDb::from_json_str(&json).expect("deserialize + validate");
+        assert_eq!(back, db);
+        assert_eq!(back.format_version, 2);
+        assert_eq!(back.symbols["lua_pcall"].how, How::Pattern);
+    }
+
+    #[test]
+    fn save_and_load_roundtrip_on_disk() {
+        let db = sample_db();
+        let path = std::env::temp_dir().join(format!(
+            "dstjit-sig-v2-{}-{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        db.save(&path).expect("save");
+        let back = SignatureDb::load(&path).expect("load");
+        assert_eq!(back, db);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn unknown_format_version_is_err() {
+        let mut value = serde_json::to_value(sample_db()).unwrap();
+        value["format_version"] = serde_json::json!(1);
+        let err = SignatureDb::from_json_str(&value.to_string()).unwrap_err();
+        assert!(matches!(err, Error::Unsupported(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn missing_field_is_err() {
+        let mut value = serde_json::to_value(sample_db()).unwrap();
+        value.as_object_mut().unwrap().remove("backup_anchor");
+        let err = SignatureDb::from_json_str(&value.to_string()).unwrap_err();
+        assert!(matches!(err, Error::Config(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn missing_symbol_field_is_err() {
+        let mut value = serde_json::to_value(sample_db()).unwrap();
+        value["symbols"]["lua_pcall"]
+            .as_object_mut()
+            .unwrap()
+            .remove("pattern_offset");
+        let err = SignatureDb::from_json_str(&value.to_string()).unwrap_err();
+        assert!(matches!(err, Error::Config(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn offset_mismatch_with_anchor_is_err() {
+        let mut db = sample_db();
+        db.symbols.get_mut("lua_pcall").unwrap().offset += 1;
+        let err = db.validate().unwrap_err();
+        assert!(
+            matches!(err, Error::Signature(SignatureError::PatternMismatch(_))),
+            "got {err:?}"
         );
-        assert_eq!(db.resolve(0x400000, "lua_newstate"), Some(0x401234));
-        let json = serde_json::to_string(&db).unwrap();
-        let back: SignatureDb = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.symbols.len(), 1);
+    }
+
+    #[test]
+    fn anchor_distance_mismatch_is_err() {
+        let mut db = sample_db();
+        db.anchor_distance += 8;
+        assert!(db.validate().is_err());
+    }
+
+    #[test]
+    fn resolve_uses_rva_or_offset() {
+        let db = sample_db();
+        let module_base = 0x40_0000u64;
+        assert_eq!(
+            db.resolve(module_base, "lua_newstate"),
+            Some(module_base + 0x10_0000)
+        );
+        assert_eq!(
+            db.resolve_from_anchor(module_base + 0x10_0000, "lua_pcall"),
+            Some(module_base + 0x10_1000)
+        );
+        assert_eq!(db.resolve(module_base, "nope"), None);
     }
 }

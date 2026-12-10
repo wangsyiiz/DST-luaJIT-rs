@@ -4,4 +4,8 @@ pub mod patch;
 pub mod relay;
 pub mod trampoline;
 
-pub use patch::{install, uninstall, HookError};
+pub use patch::{HookError, Installed, install, uninstall};
+pub use trampoline::decode_len;
+
+#[cfg(test)]
+mod tests;
