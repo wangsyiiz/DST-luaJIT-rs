@@ -3,3 +3,4 @@
 *.o
 *.log
 /dstjit_state
+artifacts/dstjit14/
