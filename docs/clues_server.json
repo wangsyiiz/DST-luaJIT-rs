@@ -1,0 +1,1636 @@
+{
+ "platform": "linux-x64",
+ "role": "server",
+ "source": "PUC Lua 5.1 (DontStarveLuaJIT2/src/lua51original)",
+ "rule": "线索只用：字符串 / 调用关系 / 源码行数(≈二进制尺寸的相对尺度) / 立即数；不含任何 RVA",
+ "tiers": {
+  "A": "自身带唯一串",
+  "B": "调到带串的内部函数",
+  "C1": "调到 pivot(index2adr)",
+  "C2": "无串无 pivot：需参考实现比对",
+  "M": "宏/内联/Klei 扩展"
+ },
+ "counts": {
+  "C2": 31,
+  "B": 38,
+  "A": 6,
+  "M": 4,
+  "C1": 25
+ },
+ "apis": {
+  "luaL_addlstring": {
+   "tier": "C2",
+   "src": "lauxlib.c:428",
+   "loc": 3,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [
+    "luaL_gsub"
+   ],
+   "own_strings": []
+  },
+  "luaL_addvalue": {
+   "tier": "B",
+   "src": "lauxlib.c:446",
+   "loc": 15,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "adjuststack",
+    "emptybuffer",
+    "lua_insert",
+    "lua_tolstring"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_argerror": {
+   "tier": "A",
+   "src": "lauxlib.c:32",
+   "loc": 15,
+   "landmarks": [
+    "bad argument #%d (%s)",
+    "calling ",
+    " on bad self (%s)"
+   ],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaL_error",
+    "lua_getinfo",
+    "lua_getstack"
+   ],
+   "called_by": [
+    "luaL_checkany",
+    "luaL_checkoption"
+   ],
+   "own_strings": [
+    "bad argument #%d (%s)",
+    "n",
+    "method",
+    "calling "
+   ]
+  },
+  "luaL_buffinit": {
+   "tier": "C2",
+   "src": "lauxlib.c:464",
+   "loc": 4,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [
+    "luaL_gsub"
+   ],
+   "own_strings": []
+  },
+  "luaL_callmeta": {
+   "tier": "B",
+   "src": "lauxlib.c:219",
+   "loc": 7,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaL_getmetafield",
+    "lua_call",
+    "lua_pushvalue"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_checkany": {
+   "tier": "A",
+   "src": "lauxlib.c:141",
+   "loc": 3,
+   "landmarks": [
+    "value expected"
+   ],
+   "route": [
+    "calls luaL_argerror ('bad argument #%d (%s)')"
+   ],
+   "pivot_calls": [],
+   "calls": [
+    "luaL_argerror",
+    "lua_type"
+   ],
+   "called_by": [],
+   "own_strings": [
+    "value expected"
+   ]
+  },
+  "luaL_checkboolean": {
+   "tier": "B",
+   "src": "lauxlib.c:186",
+   "loc": 4,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_toboolean",
+    "lua_type",
+    "tag_error"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_checkinteger": {
+   "tier": "B",
+   "src": "lauxlib.c:178",
+   "loc": 5,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_isnumber",
+    "lua_tointeger",
+    "tag_error"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_checklstring": {
+   "tier": "B",
+   "src": "lauxlib.c:147",
+   "loc": 4,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_tolstring",
+    "tag_error"
+   ],
+   "called_by": [
+    "luaL_optlstring"
+   ],
+   "own_strings": []
+  },
+  "luaL_checknumber": {
+   "tier": "B",
+   "src": "lauxlib.c:165",
+   "loc": 5,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_isnumber",
+    "lua_tonumber",
+    "tag_error"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_checkoption": {
+   "tier": "B",
+   "src": "lauxlib.c:88",
+   "loc": 9,
+   "landmarks": [],
+   "route": [
+    "calls luaL_argerror ('bad argument #%d (%s)')"
+   ],
+   "pivot_calls": [],
+   "calls": [
+    "luaL_argerror",
+    "lua_pushfstring"
+   ],
+   "called_by": [],
+   "own_strings": [
+    "invalid option "
+   ]
+  },
+  "luaL_checkstack": {
+   "tier": "A",
+   "src": "lauxlib.c:129",
+   "loc": 3,
+   "landmarks": [
+    "stack overflow (%s)"
+   ],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaL_error",
+    "lua_checkstack"
+   ],
+   "called_by": [],
+   "own_strings": [
+    "stack overflow (%s)"
+   ]
+  },
+  "luaL_checktype": {
+   "tier": "B",
+   "src": "lauxlib.c:135",
+   "loc": 3,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_type",
+    "tag_error"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_checkudata": {
+   "tier": "B",
+   "src": "lauxlib.c:113",
+   "loc": 13,
+   "landmarks": [],
+   "route": [
+    "calls luaL_typerror ('%s expected, got %s')"
+   ],
+   "pivot_calls": [],
+   "calls": [
+    "luaL_typerror",
+    "lua_getfield",
+    "lua_getmetatable",
+    "lua_rawequal",
+    "lua_touserdata"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_error": {
+   "tier": "B",
+   "src": "lauxlib.c:75",
+   "loc": 8,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaL_where",
+    "lua_concat",
+    "lua_error",
+    "lua_pushvfstring"
+   ],
+   "called_by": [
+    "luaL_argerror",
+    "luaL_checkstack"
+   ],
+   "own_strings": []
+  },
+  "luaL_findtable": {
+   "tier": "B",
+   "src": "lauxlib.c:353",
+   "loc": 23,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_createtable",
+    "lua_pushlstring",
+    "lua_pushvalue",
+    "lua_rawget",
+    "lua_remove",
+    "lua_settable"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_getmetafield": {
+   "tier": "C2",
+   "src": "lauxlib.c:203",
+   "loc": 13,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_getmetatable",
+    "lua_pushstring",
+    "lua_rawget",
+    "lua_remove"
+   ],
+   "called_by": [
+    "luaL_callmeta"
+   ],
+   "own_strings": []
+  },
+  "luaL_gsub": {
+   "tier": "B",
+   "src": "lauxlib.c:336",
+   "loc": 13,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaL_addlstring",
+    "luaL_addstring",
+    "luaL_buffinit",
+    "luaL_pushresult"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_loadbuffer": {
+   "tier": "C2",
+   "src": "lauxlib.c:597",
+   "loc": 5,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_load"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_loadstring": {
+   "tier": "M",
+   "note": "PUC 5.1 源码无独立函数（宏/内联）；lua_getfuncchunkname/lua_setfuncchunkname 为 Klei 扩展，需反编译确认"
+  },
+  "luaL_newmetatable": {
+   "tier": "B",
+   "src": "lauxlib.c:101",
+   "loc": 9,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_getfield",
+    "lua_pushvalue",
+    "lua_setfield"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_openlib": {
+   "tier": "M",
+   "note": "PUC 5.1 源码无独立函数（宏/内联）；lua_getfuncchunkname/lua_setfuncchunkname 为 Klei 扩展，需反编译确认"
+  },
+  "luaL_openlibs": {
+   "tier": "B",
+   "src": "linit.c:25",
+   "loc": 7,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_call",
+    "lua_pushstring"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_optboolean": {
+   "tier": "C2",
+   "src": "lauxlib.c:193",
+   "loc": 2,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_optinteger": {
+   "tier": "C2",
+   "src": "lauxlib.c:197",
+   "loc": 2,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_optlstring": {
+   "tier": "B",
+   "src": "lauxlib.c:154",
+   "loc": 7,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaL_checklstring"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_optnumber": {
+   "tier": "C2",
+   "src": "lauxlib.c:173",
+   "loc": 2,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_prepbuffer": {
+   "tier": "B",
+   "src": "lauxlib.c:421",
+   "loc": 4,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "adjuststack",
+    "emptybuffer"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_pushresult": {
+   "tier": "B",
+   "src": "lauxlib.c:439",
+   "loc": 4,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "emptybuffer",
+    "lua_concat"
+   ],
+   "called_by": [
+    "luaL_gsub"
+   ],
+   "own_strings": []
+  },
+  "luaL_ref": {
+   "tier": "C2",
+   "src": "lauxlib.c:473",
+   "loc": 20,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_objlen",
+    "lua_rawgeti",
+    "lua_rawseti",
+    "lua_tointeger"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_unref": {
+   "tier": "C2",
+   "src": "lauxlib.c:496",
+   "loc": 8,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_pushinteger",
+    "lua_rawgeti",
+    "lua_rawseti"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "luaL_where": {
+   "tier": "B",
+   "src": "lauxlib.c:62",
+   "loc": 10,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_getinfo",
+    "lua_getstack",
+    "lua_pushfstring"
+   ],
+   "called_by": [
+    "luaL_error"
+   ],
+   "own_strings": [
+    "Sl",
+    "%s:%d: ",
+    ""
+   ]
+  },
+  "lua_atpanic": {
+   "tier": "C2",
+   "src": "lapi.c:125",
+   "loc": 7,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_call": {
+   "tier": "B",
+   "src": "lapi.c:759",
+   "loc": 9,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaD_call"
+   ],
+   "called_by": [
+    "luaL_callmeta",
+    "luaL_openlibs"
+   ],
+   "own_strings": []
+  },
+  "lua_checkstack": {
+   "tier": "C2",
+   "src": "lapi.c:90",
+   "loc": 12,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [
+    "luaL_checkstack"
+   ],
+   "own_strings": []
+  },
+  "lua_close": {
+   "tier": "C2",
+   "src": "lstate.c:190",
+   "loc": 14,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "close_state",
+    "luaC_separateudata",
+    "luaD_rawrunprotected",
+    "luaF_close"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_concat": {
+   "tier": "B",
+   "src": "lapi.c:982",
+   "loc": 14,
+   "landmarks": [],
+   "route": [
+    "calls luaV_concat ('string length overflow')"
+   ],
+   "pivot_calls": [],
+   "calls": [
+    "luaS_newlstr",
+    "luaV_concat"
+   ],
+   "called_by": [
+    "luaL_error",
+    "luaL_pushresult"
+   ],
+   "own_strings": [
+    ""
+   ]
+  },
+  "lua_createtable": {
+   "tier": "B",
+   "src": "lapi.c:565",
+   "loc": 6,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaH_new"
+   ],
+   "called_by": [
+    "luaL_findtable"
+   ],
+   "own_strings": []
+  },
+  "lua_dump": {
+   "tier": "C2",
+   "src": "lapi.c:854",
+   "loc": 12,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaU_dump"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_equal": {
+   "tier": "C1",
+   "src": "lapi.c:278",
+   "loc": 9,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_error": {
+   "tier": "B",
+   "src": "lapi.c:956",
+   "loc": 6,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaG_errormsg"
+   ],
+   "called_by": [
+    "luaL_error"
+   ],
+   "own_strings": []
+  },
+  "lua_gc": {
+   "tier": "C2",
+   "src": "lapi.c:893",
+   "loc": 56,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaC_fullgc",
+    "luaC_step"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_getfenv": {
+   "tier": "C1",
+   "src": "lapi.c:603",
+   "loc": 21,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_getfield": {
+   "tier": "B",
+   "src": "lapi.c:531",
+   "loc": 10,
+   "landmarks": [],
+   "route": [
+    "calls luaV_gettable ('loop in gettable')"
+   ],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaV_gettable"
+   ],
+   "called_by": [
+    "luaL_checkudata",
+    "luaL_newmetatable",
+    "luaopen_io"
+   ],
+   "own_strings": []
+  },
+  "lua_getfuncchunkname": {
+   "tier": "M",
+   "note": "PUC 5.1 源码无独立函数（宏/内联）；lua_getfuncchunkname/lua_setfuncchunkname 为 Klei 扩展，需反编译确认"
+  },
+  "lua_getinfo": {
+   "tier": "B",
+   "src": "ldebug.c:225",
+   "loc": 27,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "auxgetinfo",
+    "collectvalidlines"
+   ],
+   "called_by": [
+    "luaL_argerror",
+    "luaL_where"
+   ],
+   "own_strings": []
+  },
+  "lua_getmetatable": {
+   "tier": "C1",
+   "src": "lapi.c:574",
+   "loc": 26,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [
+    "luaL_checkudata",
+    "luaL_getmetafield"
+   ],
+   "own_strings": []
+  },
+  "lua_getstack": {
+   "tier": "C2",
+   "src": "ldebug.c:77",
+   "loc": 20,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [
+    "luaL_argerror",
+    "luaL_where"
+   ],
+   "own_strings": []
+  },
+  "lua_gettable": {
+   "tier": "B",
+   "src": "lapi.c:521",
+   "loc": 7,
+   "landmarks": [],
+   "route": [
+    "calls luaV_gettable ('loop in gettable')"
+   ],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaV_gettable"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_gettop": {
+   "tier": "C2",
+   "src": "lapi.c:152",
+   "loc": 2,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_getupvalue": {
+   "tier": "C1",
+   "src": "lapi.c:1049",
+   "loc": 11,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "aux_upvalue",
+    "index2adr"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_insert": {
+   "tier": "C1",
+   "src": "lapi.c:184",
+   "loc": 9,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [
+    "luaL_addvalue"
+   ],
+   "own_strings": []
+  },
+  "lua_iscfunction": {
+   "tier": "C1",
+   "src": "lapi.c:245",
+   "loc": 3,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_isnumber": {
+   "tier": "C1",
+   "src": "lapi.c:251",
+   "loc": 4,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [
+    "luaL_checkinteger",
+    "luaL_checknumber"
+   ],
+   "own_strings": []
+  },
+  "lua_isstring": {
+   "tier": "C2",
+   "src": "lapi.c:258",
+   "loc": 3,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_type"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_lessthan": {
+   "tier": "B",
+   "src": "lapi.c:290",
+   "loc": 10,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaV_lessthan"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_load": {
+   "tier": "B",
+   "src": "lapi.c:841",
+   "loc": 9,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaD_protectedparser",
+    "luaZ_init"
+   ],
+   "called_by": [
+    "luaL_loadbuffer"
+   ],
+   "own_strings": [
+    "?"
+   ]
+  },
+  "lua_newstate": {
+   "tier": "C2",
+   "src": "lstate.c:134",
+   "loc": 47,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "close_state",
+    "luaD_rawrunprotected",
+    "preinit_state"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_newthread": {
+   "tier": "C2",
+   "src": "lapi.c:135",
+   "loc": 10,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaE_newthread"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_newuserdata": {
+   "tier": "B",
+   "src": "lapi.c:1017",
+   "loc": 9,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "getcurrenv",
+    "luaS_newudata"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_next": {
+   "tier": "B",
+   "src": "lapi.c:965",
+   "loc": 14,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaH_next"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_objlen": {
+   "tier": "C1",
+   "src": "lapi.c:352",
+   "loc": 15,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaH_getn",
+    "luaV_tostring"
+   ],
+   "called_by": [
+    "luaL_ref"
+   ],
+   "own_strings": []
+  },
+  "lua_pcall": {
+   "tier": "B",
+   "src": "lapi.c:786",
+   "loc": 20,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaD_pcall"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_pushboolean": {
+   "tier": "C2",
+   "src": "lapi.c:492",
+   "loc": 5,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_pushcclosure": {
+   "tier": "C2",
+   "src": "lapi.c:475",
+   "loc": 14,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "getcurrenv",
+    "luaF_newCclosure"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_pushfstring": {
+   "tier": "B",
+   "src": "lapi.c:462",
+   "loc": 10,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaO_pushvfstring"
+   ],
+   "called_by": [
+    "luaL_checkoption",
+    "luaL_where"
+   ],
+   "own_strings": []
+  },
+  "lua_pushinteger": {
+   "tier": "C2",
+   "src": "lapi.c:426",
+   "loc": 5,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [
+    "luaL_unref"
+   ],
+   "own_strings": []
+  },
+  "lua_pushlightuserdata": {
+   "tier": "C2",
+   "src": "lapi.c:500",
+   "loc": 5,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_pushlstring": {
+   "tier": "B",
+   "src": "lapi.c:434",
+   "loc": 6,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaS_newlstr"
+   ],
+   "called_by": [
+    "luaL_findtable",
+    "lua_pushstring"
+   ],
+   "own_strings": []
+  },
+  "lua_pushnil": {
+   "tier": "C2",
+   "src": "lapi.c:410",
+   "loc": 5,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [
+    "lua_pushstring"
+   ],
+   "own_strings": []
+  },
+  "lua_pushnumber": {
+   "tier": "C2",
+   "src": "lapi.c:418",
+   "loc": 5,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_pushstring": {
+   "tier": "C2",
+   "src": "lapi.c:443",
+   "loc": 5,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "lua_pushlstring",
+    "lua_pushnil"
+   ],
+   "called_by": [
+    "luaL_getmetafield",
+    "luaL_openlibs"
+   ],
+   "own_strings": []
+  },
+  "lua_pushthread": {
+   "tier": "C2",
+   "src": "lapi.c:508",
+   "loc": 6,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_pushvalue": {
+   "tier": "C1",
+   "src": "lapi.c:221",
+   "loc": 5,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [
+    "luaL_callmeta",
+    "luaL_findtable",
+    "luaL_newmetatable"
+   ],
+   "own_strings": []
+  },
+  "lua_pushvfstring": {
+   "tier": "B",
+   "src": "lapi.c:451",
+   "loc": 7,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaO_pushvfstring"
+   ],
+   "called_by": [
+    "luaL_error"
+   ],
+   "own_strings": []
+  },
+  "lua_rawequal": {
+   "tier": "C1",
+   "src": "lapi.c:270",
+   "loc": 5,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaO_rawequalObj"
+   ],
+   "called_by": [
+    "luaL_checkudata"
+   ],
+   "own_strings": []
+  },
+  "lua_rawget": {
+   "tier": "C1",
+   "src": "lapi.c:544",
+   "loc": 7,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaH_get"
+   ],
+   "called_by": [
+    "luaL_findtable",
+    "luaL_getmetafield"
+   ],
+   "own_strings": []
+  },
+  "lua_rawgeti": {
+   "tier": "C1",
+   "src": "lapi.c:554",
+   "loc": 8,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaH_getnum"
+   ],
+   "called_by": [
+    "luaL_ref",
+    "luaL_unref"
+   ],
+   "own_strings": []
+  },
+  "lua_rawset": {
+   "tier": "B",
+   "src": "lapi.c:656",
+   "loc": 10,
+   "landmarks": [],
+   "route": [
+    "calls luaH_set ('table index is nil')"
+   ],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaH_set"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_rawseti": {
+   "tier": "B",
+   "src": "lapi.c:669",
+   "loc": 10,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaH_setnum"
+   ],
+   "called_by": [
+    "luaL_ref",
+    "luaL_unref"
+   ],
+   "own_strings": []
+  },
+  "lua_remove": {
+   "tier": "C1",
+   "src": "lapi.c:173",
+   "loc": 8,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [
+    "luaL_findtable",
+    "luaL_getmetafield"
+   ],
+   "own_strings": []
+  },
+  "lua_replace": {
+   "tier": "A",
+   "src": "lapi.c:196",
+   "loc": 22,
+   "landmarks": [
+    "no calling environment"
+   ],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaG_runerror"
+   ],
+   "called_by": [
+    "luaopen_io"
+   ],
+   "own_strings": [
+    "no calling environment"
+   ]
+  },
+  "lua_resume": {
+   "tier": "A",
+   "src": "ldo.c:404",
+   "loc": 23,
+   "landmarks": [
+    "cannot resume non-suspended coroutine"
+   ],
+   "route": [
+    "calls luaD_seterrorobj ('error in error handling')"
+   ],
+   "pivot_calls": [],
+   "calls": [
+    "luaD_rawrunprotected",
+    "luaD_seterrorobj",
+    "resume_error"
+   ],
+   "called_by": [],
+   "own_strings": [
+    "cannot resume non-suspended coroutine",
+    "C stack overflow"
+   ]
+  },
+  "lua_setfenv": {
+   "tier": "C1",
+   "src": "lapi.c:719",
+   "loc": 26,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [
+    "luaopen_io"
+   ],
+   "own_strings": []
+  },
+  "lua_setfield": {
+   "tier": "B",
+   "src": "lapi.c:642",
+   "loc": 11,
+   "landmarks": [],
+   "route": [
+    "calls luaV_settable ('loop in settable')"
+   ],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaV_settable"
+   ],
+   "called_by": [
+    "luaL_newmetatable"
+   ],
+   "own_strings": []
+  },
+  "lua_setfuncchunkname": {
+   "tier": "M",
+   "note": "PUC 5.1 源码无独立函数（宏/内联）；lua_getfuncchunkname/lua_setfuncchunkname 为 Klei 扩展，需反编译确认"
+  },
+  "lua_setmetatable": {
+   "tier": "C1",
+   "src": "lapi.c:682",
+   "loc": 34,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_settable": {
+   "tier": "B",
+   "src": "lapi.c:630",
+   "loc": 9,
+   "landmarks": [],
+   "route": [
+    "calls luaV_settable ('loop in settable')"
+   ],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaV_settable"
+   ],
+   "called_by": [
+    "luaL_findtable"
+   ],
+   "own_strings": []
+  },
+  "lua_settop": {
+   "tier": "C2",
+   "src": "lapi.c:157",
+   "loc": 13,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_setupvalue": {
+   "tier": "C1",
+   "src": "lapi.c:1063",
+   "loc": 15,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "aux_upvalue",
+    "index2adr"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_status": {
+   "tier": "C2",
+   "src": "lapi.c:886",
+   "loc": 2,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_toboolean": {
+   "tier": "C1",
+   "src": "lapi.c:328",
+   "loc": 3,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [
+    "luaL_checkboolean"
+   ],
+   "own_strings": []
+  },
+  "lua_tocfunction": {
+   "tier": "C1",
+   "src": "lapi.c:370",
+   "loc": 3,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_tointeger": {
+   "tier": "C1",
+   "src": "lapi.c:314",
+   "loc": 11,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [
+    "luaL_checkinteger",
+    "luaL_ref"
+   ],
+   "own_strings": []
+  },
+  "lua_tolstring": {
+   "tier": "C1",
+   "src": "lapi.c:334",
+   "loc": 15,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "luaV_tostring"
+   ],
+   "called_by": [
+    "luaL_addvalue",
+    "luaL_checklstring"
+   ],
+   "own_strings": []
+  },
+  "lua_tonumber": {
+   "tier": "C1",
+   "src": "lapi.c:304",
+   "loc": 7,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [
+    "luaL_checknumber"
+   ],
+   "own_strings": []
+  },
+  "lua_topointer": {
+   "tier": "C1",
+   "src": "lapi.c:392",
+   "loc": 11,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr",
+    "lua_touserdata"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_tothread": {
+   "tier": "C1",
+   "src": "lapi.c:386",
+   "loc": 3,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_touserdata": {
+   "tier": "C1",
+   "src": "lapi.c:376",
+   "loc": 7,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [
+    "luaL_checkudata",
+    "lua_topointer"
+   ],
+   "own_strings": []
+  },
+  "lua_type": {
+   "tier": "C1",
+   "src": "lapi.c:233",
+   "loc": 3,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [
+    "index2adr"
+   ],
+   "calls": [
+    "index2adr"
+   ],
+   "called_by": [
+    "luaL_checkany",
+    "luaL_checkboolean",
+    "luaL_checktype",
+    "lua_isstring"
+   ],
+   "own_strings": []
+  },
+  "lua_typename": {
+   "tier": "C2",
+   "src": "lapi.c:239",
+   "loc": 3,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": [
+    "no value"
+   ]
+  },
+  "lua_xmove": {
+   "tier": "C2",
+   "src": "lapi.c:105",
+   "loc": 12,
+   "landmarks": [],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [],
+   "called_by": [],
+   "own_strings": []
+  },
+  "lua_yield": {
+   "tier": "A",
+   "src": "ldo.c:430",
+   "loc": 9,
+   "landmarks": [
+    "attempt to yield across metamethod/C-call boundary"
+   ],
+   "route": [],
+   "pivot_calls": [],
+   "calls": [
+    "luaG_runerror"
+   ],
+   "called_by": [],
+   "own_strings": [
+    "attempt to yield across metamethod/C-call boundary"
+   ]
+  },
+  "luaopen_io": {
+   "tier": "B",
+   "src": "liolib.c:515",
+   "loc": 18,
+   "landmarks": [],
+   "route": [
+    "calls lua_replace ('no calling environment')"
+   ],
+   "pivot_calls": [],
+   "calls": [
+    "createmeta",
+    "createstdfile",
+    "lua_getfield",
+    "lua_replace",
+    "lua_setfenv",
+    "newfenv"
+   ],
+   "called_by": [],
+   "own_strings": [
+    "stdin",
+    "stdout",
+    "stderr",
+    "popen"
+   ]
+  }
+ }
+}
