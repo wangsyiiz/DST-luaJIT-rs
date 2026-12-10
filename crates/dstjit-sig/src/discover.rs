@@ -62,14 +62,14 @@ pub struct Analysis {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum How {
+pub(crate) enum How {
     Landmark,
     Pattern,
     Callgraph,
 }
 
 impl How {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             How::Landmark => "landmark",
             How::Pattern => "pattern",
@@ -78,16 +78,14 @@ impl How {
     }
 }
 
-struct Found {
+pub(crate) struct Found {
     name: &'static str,
     rva: u64,
     how: How,
-    hits: usize,
-    confidence: &'static str,
 }
 
 #[derive(Clone, Debug)]
-struct Sec {
+pub(crate) struct Sec {
     name: String,
     addr: u64,
     off: u64,
@@ -101,7 +99,7 @@ struct IpRef {
     target: u64,
 }
 
-struct Ctx<'a> {
+pub(crate) struct Ctx<'a> {
     bytes: &'a [u8],
     secs: Vec<Sec>,
     text: Sec,
@@ -138,10 +136,10 @@ impl<'a> Ctx<'a> {
                 .collect(),
         )
     }
-    fn fn_range(&self, entry: u64) -> Option<(u64, u64)> {
+    pub(crate) fn fn_range(&self, entry: u64) -> Option<(u64, u64)> {
         self.ranges.range_of(entry)
     }
-    fn decode_fn(&self, entry: u64) -> Vec<InsnRow> {
+    pub(crate) fn decode_fn(&self, entry: u64) -> Vec<InsnRow> {
         match self.fn_range(entry) {
             Some((s, e)) => decode_range(self, s, e),
             None => Vec::new(),
@@ -150,8 +148,8 @@ impl<'a> Ctx<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct InsnRow {
-    insn: Instruction,
+pub(crate) struct InsnRow {
+    pub(crate) insn: Instruction,
 }
 
 fn decode_range(ctx: &Ctx, start: u64, end: u64) -> Vec<InsnRow> {
@@ -209,7 +207,7 @@ fn decode_text(ctx: &Ctx) -> (Vec<IpRef>, Vec<(u64, u64)>) {
     (refs, calls)
 }
 
-fn build_ctx<'a>(path: &Path, bytes: &'a [u8], elf: &Elf<'a>) -> Result<Ctx<'a>, Error> {
+pub(crate) fn build_ctx<'a>(path: &Path, bytes: &'a [u8], elf: &Elf<'a>) -> Result<Ctx<'a>, Error> {
     let mut secs = Vec::new();
     for sh in &elf.section_headers {
         let name = elf.shdr_strtab.get_at(sh.sh_name).unwrap_or("").to_string();
@@ -443,8 +441,6 @@ fn resolve_landmarks(ctx: &Ctx) -> Result<(BTreeMap<&'static str, Found>, String
                             name: symbol,
                             rva: entry,
                             how: How::Landmark,
-                            hits: 1,
-                            confidence: "high",
                         },
                     );
                 }
@@ -1012,7 +1008,7 @@ fn find_pcall(ctx: &Ctx) -> Result<u64, Error> {
 // 额外 13 条 API 的结构识别
 // ---------------------------------------------------------------------------
 
-fn is_entry(ctx: &Ctx, addr: u64) -> bool {
+pub(crate) fn is_entry(ctx: &Ctx, addr: u64) -> bool {
     ctx.ranges.range_of(addr).map(|r| r.0) == Some(addr)
 }
 
@@ -1021,7 +1017,7 @@ fn entry_before(ctx: &Ctx, addr: u64) -> Option<u64> {
     (i > 0).then(|| ctx.ranges.ranges()[i - 1].0)
 }
 
-fn direct_calls(ctx: &Ctx, entry: u64) -> Vec<(u64, u64)> {
+pub(crate) fn direct_calls(ctx: &Ctx, entry: u64) -> Vec<(u64, u64)> {
     let Some((s, e)) = ctx.fn_range(entry) else {
         return Vec::new();
     };
@@ -1612,6 +1608,89 @@ fn find_pushstring(ctx: &Ctx, openlibs: u64, lua_call: u64) -> Result<u64, Error
 }
 
 // ---------------------------------------------------------------------------
+// 供 clues 引擎复用的只读查询
+// ---------------------------------------------------------------------------
+
+pub(crate) fn clue_landmark_entry_set(ctx: &Ctx, needle: &str) -> BTreeSet<u64> {
+    let (exact, prefix) = exact_or_prefix(ctx, needle);
+    let mut entries = entries_for_targets(ctx, &exact);
+    if entries.is_empty() {
+        entries = entries_for_targets(ctx, &prefix);
+    }
+    entries.keys().copied().collect()
+}
+
+pub(crate) fn clue_callers_of(ctx: &Ctx, target: u64) -> BTreeSet<u64> {
+    let mut out: BTreeSet<u64> = ctx
+        .calls
+        .iter()
+        .filter(|&&(_, t)| t == target)
+        .filter_map(|&(ip, _)| ctx.ranges.entry_of(ip))
+        .collect();
+    // tail jmp 也视为调用边（Lua 5.1 的薄包装常用 jmp 尾跳）。
+    for &(s, _) in ctx.ranges.ranges() {
+        let insns = ctx.decode_fn(s);
+        if insns.iter().any(|row| {
+            row.insn.mnemonic() == Mnemonic::Jmp
+                && row.insn.op_count() == 1
+                && row.insn.op_kind(0) == OpKind::NearBranch64
+                && row.insn.near_branch64() == target
+        }) {
+            out.insert(s);
+        }
+    }
+    out
+}
+
+pub(crate) fn clue_callees_of(ctx: &Ctx, caller: u64) -> BTreeSet<u64> {
+    let Some((s, e)) = ctx.fn_range(caller) else {
+        return BTreeSet::new();
+    };
+    ctx.calls
+        .iter()
+        .filter(|&&(ip, _)| ip >= s && ip < e)
+        .filter_map(|&(_, t)| {
+            let (ts, _) = ctx.ranges.range_of(t)?;
+            (ts == t).then_some(t)
+        })
+        .collect()
+}
+
+pub(crate) fn clue_all_entries(ctx: &Ctx) -> BTreeSet<u64> {
+    ctx.ranges
+        .ranges()
+        .iter()
+        .filter(|r| r.0 >= ctx.text.addr && r.0 < ctx.text.addr + ctx.text.size)
+        .map(|r| r.0)
+        .collect()
+}
+
+pub(crate) fn clue_imm_values(ctx: &Ctx, entry: u64) -> BTreeSet<i64> {
+    let mut out = BTreeSet::new();
+    for row in ctx.decode_fn(entry) {
+        let insn = &row.insn;
+        for i in 0..insn.op_count() {
+            let v = match insn.op_kind(i) {
+                OpKind::Immediate8 => insn.immediate8() as i8 as i64,
+                OpKind::Immediate8to16 => insn.immediate8to16() as i64,
+                OpKind::Immediate8to32 => insn.immediate8to32() as i64,
+                OpKind::Immediate8to64 => insn.immediate8to64(),
+                OpKind::Immediate16 => insn.immediate16() as i16 as i64,
+                OpKind::Immediate32 => insn.immediate32() as i32 as i64,
+                OpKind::Immediate32to64 => insn.immediate32to64(),
+                OpKind::Immediate64 => insn.immediate64() as i64,
+                OpKind::Memory if insn.memory_base() != Register::None => {
+                    insn.memory_displacement64() as i64
+                }
+                _ => continue,
+            };
+            out.insert(v);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 // 唯一 pattern 生成
 // ---------------------------------------------------------------------------
 
@@ -1708,7 +1787,7 @@ fn mask_instruction(
     out
 }
 
-fn count_pattern_matches(ctx: &Ctx, pattern: &[(u8, bool)]) -> (usize, Option<u64>) {
+pub(crate) fn count_pattern_matches(ctx: &Ctx, pattern: &[(u8, bool)]) -> (usize, Option<u64>) {
     if pattern.is_empty() {
         return (0, None);
     }
@@ -1777,7 +1856,7 @@ fn count_pattern_matches(ctx: &Ctx, pattern: &[(u8, bool)]) -> (usize, Option<u6
     (count, first)
 }
 
-fn generate_pattern(ctx: &Ctx, entry: u64) -> Result<Vec<(u8, bool)>, Error> {
+pub(crate) fn generate_pattern(ctx: &Ctx, entry: u64) -> Result<Vec<(u8, bool)>, Error> {
     let (s, e) = ctx
         .fn_range(entry)
         .ok_or_else(|| Error::Signature(format!("pattern: {entry:#x} 不在 FDE 内")))?;
@@ -1955,16 +2034,7 @@ pub fn sign(path: &Path) -> Result<Analysis, Error> {
     let newthread = find_newthread(&ctx)?;
 
     let mut add = |name: &'static str, rva: u64, how: How| {
-        found.insert(
-            name,
-            Found {
-                name,
-                rva,
-                how,
-                hits: 1,
-                confidence: "high",
-            },
-        );
+        found.insert(name, Found { name, rva, how });
     };
     add("lua_settop", settop, How::Pattern);
     add("lua_pcall", pcall, How::Pattern);
@@ -1983,88 +2053,126 @@ pub fn sign(path: &Path) -> Result<Analysis, Error> {
     add("lua_close", close, How::Pattern);
     add("lua_newthread", newthread, How::Pattern);
 
+    let mut syms: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    for f in found.values() {
+        syms.insert(f.name.to_string(), (f.rva, f.how.as_str().to_string()));
+    }
+    let extra = format!(
+        "# gettop={gettop:#x} top_off={top_off:#x} base_off={base_off:#x}\n# lualibs_table={table:#x} entries={} luaL_openlibs={openlibs:#x} refs={openlibs_hits} luaopen_base_collectgarbage_refs={openbase_refs}\n# index2adr={index2adr:#x} lua_call={lua_call:#x}\n# aliases: lua_tostring=lua_tolstring({tolstring:#x}), lua_newindex=lua_settable({settable:#x})\n# landmark evidence:\n{landmark_evidence}",
+        table_names.len()
+    );
+    let mut patterns = BTreeMap::new();
+    finish_sign(&ctx, bid, syms, &mut patterns, extra)
+}
+
+/// 线索驱动入口：rva/how 来自 `clues::resolve_full`，pattern 复用同一生成器。
+pub fn sign_with_clues(path: &Path, clues: &crate::clues::CluesFile) -> Result<Analysis, Error> {
+    let bytes = std::fs::read(path)?;
+    let elf = Elf::parse(&bytes)
+        .map_err(|e| Error::Other(format!("不是有效的 ELF 文件 {}: {e}", path.display())))?;
+    let ctx = build_ctx(path, &bytes, &elf)?;
+    let bid = build_id(&bytes, &elf);
+    let (resolved, mut patterns) = crate::clues::resolve_full(clues, &ctx.ranges, &ctx)
+        .map_err(|e| Error::Signature(format!("clues 解析失败: {e}")))?;
+    let mut syms: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    for r in &resolved {
+        syms.insert(r.name.clone(), (r.rva, r.how.clone()));
+    }
+    let extra = format!(
+        "# clues: entries={} resolved={}\n# aliases: {}",
+        clues.entries.len(),
+        resolved.len(),
+        syms.keys()
+            .filter(|n| n.as_str() == "lua_tostring" || n.as_str() == "lua_newindex")
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    finish_sign(&ctx, bid, syms, &mut patterns, extra)
+}
+
+fn finish_sign(
+    ctx: &Ctx<'_>,
+    bid: String,
+    syms: BTreeMap<String, (u64, String)>,
+    patterns: &mut BTreeMap<u64, Vec<(u8, bool)>>,
+    extra: String,
+) -> Result<Analysis, Error> {
     let anchor_name = "lua_newstate";
     let backup_name = "lua_pcall";
-    let anchor_rva = found
+    let anchor_rva = syms
         .get(anchor_name)
         .ok_or_else(|| Error::Signature("anchor lua_newstate 缺失".into()))?
-        .rva;
-    let backup_rva = found
+        .0;
+    let backup_rva = syms
         .get(backup_name)
         .ok_or_else(|| Error::Signature("backup anchor lua_pcall 缺失".into()))?
-        .rva;
+        .0;
 
-    let mut pattern_cache: BTreeMap<u64, Vec<(u8, bool)>> = BTreeMap::new();
     let mut symbols = BTreeMap::new();
     let mut report = String::new();
     let _ = writeln!(
         report,
-        "# dstjit sign-report\n# definition_revision={DEFINITION_REVISION} format_version={FORMAT_VERSION}\n# build_id={bid}\n# anchor={anchor_name} rva={anchor_rva:#x} backup={backup_name} rva={backup_rva:#x} distance={}\n# fde: count={} cie={} hdr={:?}\n# text: {:#x}..{:#x}\n# gettop={gettop:#x} top_off={top_off:#x} base_off={base_off:#x}\n# lualibs_table={table:#x} entries={} luaL_openlibs={openlibs:#x} refs={openlibs_hits} luaopen_base_collectgarbage_refs={openbase_refs}\n# index2adr={index2adr:#x} lua_call={lua_call:#x}\n# aliases: lua_tostring=lua_tolstring({tolstring:#x}), lua_newindex=lua_settable({settable:#x})",
+        "# dstjit sign-report\n# definition_revision={DEFINITION_REVISION} format_version={FORMAT_VERSION}\n# build_id={bid}\n# anchor={anchor_name} rva={anchor_rva:#x} backup={backup_name} rva={backup_rva:#x} distance={}\n# fde: count={} cie={} hdr={:?}\n# text: {:#x}..{:#x}\n{extra}",
         (backup_rva as i64 - anchor_rva as i64).abs(),
         ctx.ranges.fde_count(),
         ctx.ranges.cie_count(),
         ctx.ranges.hdr_count(),
         ctx.text.addr,
         ctx.text.addr + ctx.text.size,
-        table_names.len(),
     );
-    let _ = writeln!(report, "# landmark evidence:\n{landmark_evidence}");
     let _ = writeln!(
         report,
         "# name\thow\trva\toffset\tfde_entry\thits\tconfidence\tpattern_len\tpattern_matches\tmethod"
     );
-    for f in found.values() {
-        let rva = f.rva;
-        let pattern = match pattern_cache.get(&rva) {
+    for (name, (rva, how)) in &syms {
+        let pattern = match patterns.get(rva) {
             Some(p) => p.clone(),
             None => {
-                let p = generate_pattern(&ctx, rva)
-                    .map_err(|e| Error::Signature(format!("{}: {e}", f.name)))?;
-                pattern_cache.insert(rva, p.clone());
+                let p = generate_pattern(ctx, *rva)
+                    .map_err(|e| Error::Signature(format!("{name}: {e}")))?;
+                patterns.insert(*rva, p.clone());
                 p
             }
         };
-        let (count, first) = count_pattern_matches(&ctx, &pattern);
-        if count != 1 || first.and_then(|a| ctx.ranges.entry_of(a)) != Some(rva) {
+        let (count, first) = count_pattern_matches(ctx, &pattern);
+        if count != 1 || first.and_then(|a| ctx.ranges.entry_of(a)) != Some(*rva) {
             return Err(Error::Signature(format!(
-                "{}: pattern 复核失败（matches={count}, first={:?}, expected={rva:#x}）",
-                f.name,
+                "{name}: pattern 复核失败（matches={count}, first={:?}, expected={rva:#x}）",
                 first.map(|a| format!("{a:#x}"))
             )));
         }
-        let offset = rva as i64 - anchor_rva as i64;
-        let fde_entry = ctx.ranges.entry_of(rva).unwrap_or(rva);
+        let offset = *rva as i64 - anchor_rva as i64;
+        let fde_entry = ctx.ranges.entry_of(*rva).unwrap_or(*rva);
         let _ = writeln!(
             report,
-            "{}\t{}\t0x{:x}\t{}\t0x{:x}\t{}\t{}\t{}\t{}\t{}",
-            f.name,
-            f.how.as_str(),
+            "{}\t{}\t0x{:x}\t{}\t0x{:x}\t1\thigh\t{}\t{}\t{}",
+            name,
+            how,
             rva,
             offset,
             fde_entry,
-            f.hits,
-            f.confidence,
             pattern.len(),
             count,
-            method_note(f.name)
+            method_note(name)
         );
         symbols.insert(
-            f.name.to_string(),
+            name.clone(),
             SymbolSig {
                 offset,
                 rva: format!("0x{rva:x}"),
-                how: f.how.as_str().to_string(),
+                how: how.clone(),
                 pattern,
                 pattern_offset: 0,
             },
         );
     }
 
-    let anchor_pattern = pattern_cache
+    let anchor_pattern = patterns
         .get(&anchor_rva)
         .cloned()
         .ok_or_else(|| Error::Signature("anchor pattern 缺失".into()))?;
-    let backup_pattern = pattern_cache
+    let backup_pattern = patterns
         .get(&backup_rva)
         .cloned()
         .ok_or_else(|| Error::Signature("backup anchor pattern 缺失".into()))?;

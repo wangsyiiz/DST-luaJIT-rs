@@ -32,6 +32,9 @@ enum Cmd {
             default_value = "signatures_server.json"
         )]
         output: PathBuf,
+        /// 线索文件（名字 → 地标/调用关系/尺寸/立即数）
+        #[arg(long, default_value = "clues_server.json")]
+        clues: PathBuf,
         /// 把逐条发现报告写到文件（stdout 也会打印）
         #[arg(long)]
         report: Option<PathBuf>,
@@ -64,9 +67,16 @@ fn main() -> anyhow::Result<()> {
         Cmd::Sign {
             bin,
             output,
+            clues,
             report,
         } => {
-            let analysis = dstjit_sig::discover::sign(&bin)?;
+            let analysis = if clues.exists() {
+                let clues = dstjit_sig::clues::CluesFile::load(&clues)?;
+                dstjit_sig::discover::sign_with_clues(&bin, &clues)?
+            } else {
+                eprintln!("clues 文件 {} 不存在，回退到结构性发现", clues.display());
+                dstjit_sig::discover::sign(&bin)?
+            };
             let json = serde_json::to_string_pretty(&analysis.signature)?;
             std::fs::write(&output, format!("{json}\n"))?;
             if let Some(report_path) = report {

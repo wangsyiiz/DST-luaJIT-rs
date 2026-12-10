@@ -1,0 +1,279 @@
+{
+  "format_version": 1,
+  "entries": [
+    {
+      "name": "luaH_next",
+      "landmarks": [
+        "invalid key to 'next'"
+      ],
+      "hint": "landmark"
+    },
+    {
+      "name": "luaL_argerror",
+      "landmarks": [
+        "bad argument #%d"
+      ],
+      "hint": "landmark"
+    },
+    {
+      "name": "luaG_typeerror",
+      "landmarks": [
+        "attempt to %s"
+      ],
+      "hint": "landmark"
+    },
+    {
+      "name": "luaopen_base",
+      "landmarks": [
+        "Lua 5.1"
+      ],
+      "hint": "landmark"
+    },
+    {
+      "name": "lua_next",
+      "must_call": [
+        "luaH_next"
+      ],
+      "size": {
+        "min": 54,
+        "max": 54
+      }
+    },
+    {
+      "name": "lua_gettop",
+      "size": {
+        "min": 17,
+        "max": 17
+      },
+      "imm": [
+        "0x10",
+        "0x18",
+        "0x4"
+      ]
+    },
+    {
+      "name": "lua_settop",
+      "size": {
+        "min": 88,
+        "max": 88
+      },
+      "imm": [
+        "0x10",
+        "0x18",
+        "0x4",
+        "0x1"
+      ]
+    },
+    {
+      "name": "lua_pcall",
+      "size": {
+        "min": 176,
+        "max": 176
+      },
+      "imm": [
+        "-1",
+        "0x10",
+        "-16",
+        "0x28",
+        "0x40"
+      ]
+    },
+    {
+      "name": "lua_newstate",
+      "size": {
+        "min": 595,
+        "max": 595
+      },
+      "imm": [
+        "0x278",
+        "0x100",
+        "0x8"
+      ],
+      "hint": "callgraph"
+    },
+    {
+      "name": "lua_pushstring",
+      "size": {
+        "min": 80,
+        "max": 80
+      },
+      "imm": [
+        "0x8",
+        "0x10"
+      ],
+      "hint": "callgraph",
+      "must_call": [
+        "pushlstring_internal"
+      ]
+    },
+    {
+      "name": "lua_type",
+      "size": {
+        "min": 31,
+        "max": 31
+      },
+      "imm": [
+        "-1",
+        "0x8"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "hint": "pattern"
+    },
+    {
+      "name": "lua_gettable",
+      "size": {
+        "min": 42,
+        "max": 42
+      },
+      "imm": [
+        "0x10",
+        "-16"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "hint": "pattern"
+    },
+    {
+      "name": "lua_settable",
+      "size": {
+        "min": 43,
+        "max": 43
+      },
+      "imm": [
+        "0x20",
+        "0x10",
+        "-16"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "hint": "pattern"
+    },
+    {
+      "name": "lua_newindex",
+      "size": {
+        "min": 43,
+        "max": 43
+      },
+      "imm": [
+        "0x20",
+        "0x10",
+        "-16"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "hint": "pattern"
+    },
+    {
+      "name": "lua_pushvalue",
+      "size": {
+        "min": 34,
+        "max": 34
+      },
+      "imm": [
+        "0x10",
+        "0x8",
+        "0x0"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "hint": "pattern"
+    },
+    {
+      "name": "lua_tostring",
+      "size": {
+        "min": 152,
+        "max": 152
+      },
+      "imm": [
+        "0x4",
+        "0x8"
+      ],
+      "must_call": [
+        "index2adr_internal"
+      ],
+      "hint": "pattern"
+    },
+    {
+      "name": "lua_createtable",
+      "size": {
+        "min": 103,
+        "max": 103
+      },
+      "imm": [
+        "0x5",
+        "0x10"
+      ]
+    },
+    {
+      "name": "lua_gc",
+      "size": {
+        "min": 330,
+        "max": 330
+      },
+      "imm": [
+        "0x8",
+        "0x90",
+        "0x94"
+      ]
+    },
+    {
+      "name": "lua_close",
+      "size": {
+        "min": 137,
+        "max": 137
+      },
+      "imm": [
+        "0x20",
+        "0xb0"
+      ]
+    },
+    {
+      "name": "lua_newthread",
+      "size": {
+        "min": 71,
+        "max": 71
+      },
+      "imm": [
+        "0x8",
+        "0x10",
+        "0x20",
+        "0x70",
+        "0x78",
+        "0xc0"
+      ]
+    },
+    {
+      "name": "index2adr_internal",
+      "size": {
+        "min": 216,
+        "max": 216
+      },
+      "imm": [
+        "-9999",
+        "-10001",
+        "-10002"
+      ],
+      "hint": "internal"
+    },
+    {
+      "name": "pushlstring_internal",
+      "size": {
+        "min": 105,
+        "max": 105
+      },
+      "imm": [
+        "0xc0",
+        "0x78",
+        "0x70",
+        "0x18"
+      ],
+      "hint": "internal"
+    }
+  ]
+}
