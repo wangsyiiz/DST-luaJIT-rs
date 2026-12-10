@@ -26,6 +26,8 @@ pub struct JitWire {
     pub installed: usize,
     pub skipped: usize,
     pub skipped_names: Vec<String>,
+    pub hotfix_installed: usize,
+    pub hotfix_names: Vec<String>,
     pub fingerprint: usize,
     pub symbols: usize,
     pub lib_path: PathBuf,
@@ -44,6 +46,65 @@ pub fn enable_jit(db_path: &Path) -> Result<JitWire, String> {
     })?;
     MODULE_BASE.store(base as usize, Ordering::Release);
     sanity_check_anchor(&db, &exe, base)?;
+
+    // hotfix 必须在装任何 API 钩之前完成"识别"：pattern 缺失、landmark
+    // 不成立都直接 Err，调用方保持 game，绝不半装。
+    let located = dstjit_sig::locate_hotfixes(&db, base, &exe)
+        .map_err(|e| format!("locate hotfixes: {e}"))?;
+    for hotfix in &located {
+        let landmarks = hotfix
+            .landmarks
+            .as_ref()
+            .map(|l| {
+                format!(
+                    " debug@0x{:x} getsize@0x{:x} globals+0x{:x} pushcclosure+0x{:x} setfield+0x{:x}",
+                    l.debug_string_rva,
+                    l.getsize_string_rva,
+                    l.globals_index_offset,
+                    l.pushcclosure_call_offset,
+                    l.setfield_call_offset
+                )
+            })
+            .unwrap_or_default();
+        crate::logging::append_line(
+            "INFO",
+            &format!(
+                "hotfix: located name={} rva=0x{:x} stored_rva=0x{:x} site=0x{:x}{landmarks}",
+                hotfix.name, hotfix.rva, hotfix.stored_rva, hotfix.site
+            ),
+        );
+    }
+
+    // core.vm.execution_error：只解码引擎的两个数据槽；失败只 warn，
+    // 不阻止 mode=jit（写穿保持关闭，绝不猜地址）。
+    let exec_error = match dstjit_sig::locate_execution_error(&db, base, &exe) {
+        Ok(Some(located_err)) => {
+            let flag_va = base.saturating_add(located_err.storage.flag);
+            let buffer_va = base.saturating_add(located_err.storage.buffer);
+            crate::logging::append_line(
+                "INFO",
+                &format!(
+                    "execution-error: located helper=0x{:x} flag=0x{:x} buffer=0x{:x}",
+                    located_err.site, flag_va, buffer_va
+                ),
+            );
+            Some(located_err)
+        }
+        Ok(None) => {
+            crate::logging::append_line(
+                "WARN",
+                "execution-error: signature core.vm.execution_error absent; write-through disabled",
+            );
+            None
+        }
+        Err(e) => {
+            crate::logging::append_line(
+                "WARN",
+                &format!("execution-error: signature not resolved ({e}); write-through disabled"),
+            );
+            None
+        }
+    };
 
     let api_names: Vec<String> = db
         .symbols
@@ -68,6 +129,44 @@ pub fn enable_jit(db_path: &Path) -> Result<JitWire, String> {
         return Err(outcome
             .fallback
             .unwrap_or_else(|| "jit init selected game".into()));
+    }
+
+    if let Some(exec_error) = exec_error {
+        let flag = usize::try_from(base.saturating_add(exec_error.storage.flag));
+        let buffer = usize::try_from(base.saturating_add(exec_error.storage.buffer));
+        match (flag, buffer) {
+            (Ok(flag), Ok(buffer)) => {
+                match dstjit_vm::publish_execution_error_storage(flag, buffer) {
+                    Ok(dstjit_vm::ExecErrorSlotStatus::Published { flag, buffer }) => {
+                        crate::logging::append_line(
+                            "INFO",
+                            &format!(
+                                "execution-error: published to VM slots flag=0x{flag:x} buffer=0x{buffer:x}"
+                            ),
+                        );
+                    }
+                    Ok(dstjit_vm::ExecErrorSlotStatus::MissingExports) => {
+                        crate::logging::append_line(
+                            "WARN",
+                            "execution-error: VM has no extern_error_message_buffer / \
+                         extern_had_execution_error exports (stock LuaJIT); write-through disabled",
+                        );
+                    }
+                    Err(e) => {
+                        crate::logging::append_line(
+                            "WARN",
+                            &format!(
+                                "execution-error: publish failed ({e}); write-through disabled"
+                            ),
+                        );
+                    }
+                }
+            }
+            _ => crate::logging::append_line(
+                "WARN",
+                "execution-error: engine slot VA 超出 usize; write-through disabled",
+            ),
+        }
     }
 
     let total = db.symbols.len();
@@ -106,15 +205,70 @@ pub fn enable_jit(db_path: &Path) -> Result<JitWire, String> {
         dstjit_vm::set_native_lua_close(trampoline);
     }
 
+    let mut hotfix_installed = 0usize;
+    let mut hotfix_names = Vec::new();
+    if !located.is_empty() {
+        if let Err(e) = dstjit_vm::prime_hotfix_api() {
+            degrade_to_game(installer, &replaced, format!("hotfix API prime: {e}"));
+            return Err(format!("hotfix API prime: {e}"));
+        }
+        match dstjit_vm::install_hotfixes(&located, installer) {
+            Ok(outcome) => {
+                hotfix_names = outcome
+                    .installed
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                hotfix_installed = outcome.installed.len();
+            }
+            Err(e) => {
+                let reason = format!("install hotfixes: {e}");
+                degrade_to_game(installer, &replaced, reason.clone());
+                return Err(reason);
+            }
+        }
+    }
+
     Ok(JitWire {
         installed: replaced.replaced.len(),
         skipped,
         skipped_names,
+        hotfix_installed,
+        hotfix_names,
         fingerprint: outcome.fingerprint.unwrap_or(0),
         symbols: outcome.jit_symbols,
         lib_path,
         module_base: base,
     })
+}
+
+/// hotfix 失败时降级：撤销所有非 anchor API 钩（anchor 留给
+/// `CreateStateForCurrentVm` 的 game 分支），清掉 `lua_close` trampoline
+/// 缓存，然后强制回 game。这样 PUC state 不会拿到 LuaJIT 的 API 入口。
+fn degrade_to_game(installer: &HookAdapter, replaced: &dstjit_vm::ReplaceOutcome, reason: String) {
+    let mut failed = Vec::new();
+    for (name, site) in &replaced.replaced {
+        if Some(*site) == replaced.anchor {
+            continue;
+        }
+        if installer.revert_target(*site).is_err() {
+            failed.push(name.clone());
+        }
+    }
+    dstjit_vm::set_native_lua_close(0);
+    dstjit_vm::force_game(reason.clone());
+    crate::logging::append_line(
+        "ERROR",
+        &format!(
+            "hotfix: {reason}; degraded to game (reverted api hooks={}{})",
+            replaced.replaced.len().saturating_sub(1),
+            if failed.is_empty() {
+                String::new()
+            } else {
+                format!(" unreverted={}", failed.join(","))
+            }
+        ),
+    );
 }
 
 fn hooks() -> &'static HookAdapter {

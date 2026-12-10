@@ -22,6 +22,7 @@ type ChdirFn = unsafe extern "C" fn(*const c_char) -> c_int;
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
 static INSTALLED: OnceLock<dstjit_hook::Installed> = OnceLock::new();
+static FUNC_RANGES: OnceLock<Vec<(u64, u64)>> = OnceLock::new();
 static HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
 static INJECTED: AtomicBool = AtomicBool::new(false);
 
@@ -73,7 +74,9 @@ pub fn install_startup_hook() -> bool {
 /// 调试用：`DSTJIT_CRASH_TRACE=1` 时把 SIGSEGV/SIGABRT 的 RIP/RSP 写到 stderr，
 /// 方便在没有 gdb 的机器上定位“第一个被接管的 API 崩在哪”。
 fn install_crash_trace() {
-    if std::env::var_os("DSTJIT_CRASH_TRACE").is_none() {
+    if std::env::var_os("DSTJIT_CRASH_TRACE").is_none()
+        && std::env::var_os("DSTJIT_ABI_SENTINEL").is_none()
+    {
         return;
     }
     unsafe {
@@ -85,25 +88,60 @@ fn install_crash_trace() {
     }
 }
 
-unsafe extern "C" fn crash_trace_handler(
-    sig: c_int,
-    _info: *mut libc::siginfo_t,
-    ctx: *mut c_void,
-) {
+unsafe extern "C" fn crash_trace_handler(sig: c_int, info: *mut libc::siginfo_t, ctx: *mut c_void) {
     #[cfg(target_arch = "x86_64")]
     {
         let uc = ctx as *mut libc::ucontext_t;
         let rip = unsafe { (*uc).uc_mcontext.gregs[libc::REG_RIP as usize] } as usize;
         let rsp = unsafe { (*uc).uc_mcontext.gregs[libc::REG_RSP as usize] } as usize;
+        let rdi = unsafe { (*uc).uc_mcontext.gregs[libc::REG_RDI as usize] } as usize;
+        let rsi = unsafe { (*uc).uc_mcontext.gregs[libc::REG_RSI as usize] } as usize;
+        let rdx = unsafe { (*uc).uc_mcontext.gregs[libc::REG_RDX as usize] } as usize;
+        let rcx = unsafe { (*uc).uc_mcontext.gregs[libc::REG_RCX as usize] } as usize;
+        let r8 = unsafe { (*uc).uc_mcontext.gregs[libc::REG_R8 as usize] } as usize;
+        let r9 = unsafe { (*uc).uc_mcontext.gregs[libc::REG_R9 as usize] } as usize;
+        let rax = unsafe { (*uc).uc_mcontext.gregs[libc::REG_RAX as usize] } as usize;
+        let rbx = unsafe { (*uc).uc_mcontext.gregs[libc::REG_RBX as usize] } as usize;
+        let rbp = unsafe { (*uc).uc_mcontext.gregs[libc::REG_RBP as usize] } as usize;
+        let r10 = unsafe { (*uc).uc_mcontext.gregs[libc::REG_R10 as usize] } as usize;
+        let r11 = unsafe { (*uc).uc_mcontext.gregs[libc::REG_R11 as usize] } as usize;
+        let r12 = unsafe { (*uc).uc_mcontext.gregs[libc::REG_R12 as usize] } as usize;
+        let r13 = unsafe { (*uc).uc_mcontext.gregs[libc::REG_R13 as usize] } as usize;
+        let r14 = unsafe { (*uc).uc_mcontext.gregs[libc::REG_R14 as usize] } as usize;
+        let r15 = unsafe { (*uc).uc_mcontext.gregs[libc::REG_R15 as usize] } as usize;
+        let addr = if info.is_null() {
+            0
+        } else {
+            (unsafe { (*info).si_addr() }) as usize
+        };
         let base = crate::vm_wire::MODULE_BASE.load(Ordering::Acquire);
-        let mut msg =
-            format!("[dstjit] crash signal={sig} rip=0x{rip:x} rsp=0x{rsp:x} base=0x{base:x}\n");
+        let rva = rip.checked_sub(base).map(|v| v as u64);
+        let func_rva = rva.and_then(func_rva_of);
+        let rva_text = rva
+            .map(|v| format!("0x{v:x}"))
+            .unwrap_or_else(|| "?".into());
+        let func_text = func_rva
+            .map(|v| format!("0x{v:x}"))
+            .unwrap_or_else(|| "?".into());
+        let mut msg = format!(
+            "[dstjit] crash signal={sig} addr=0x{addr:x} rip=0x{rip:x} rsp=0x{rsp:x} \
+             base=0x{base:x} rva={rva_text} func_rva={func_text}\n\
+             [dstjit] regs rax=0x{rax:x} rbx=0x{rbx:x} rcx=0x{rcx:x} rdx=0x{rdx:x} \
+             rsi=0x{rsi:x} rdi=0x{rdi:x} rbp=0x{rbp:x} r8=0x{r8:x} r9=0x{r9:x} \
+             r10=0x{r10:x} r11=0x{r11:x} r12=0x{r12:x} r13=0x{r13:x} \
+             r14=0x{r14:x} r15=0x{r15:x}\n"
+        );
         let in_module = |addr: usize| base != 0 && addr >= base && addr < base + 0x80_0000;
         let mut sp = (rsp + 0xf) & !0xf;
-        for i in 0..64 {
+        for i in 0..32 {
             let val = unsafe { *(sp as *const usize) };
             if in_module(val) {
-                msg.push_str(&format!("[dstjit] stk[{i}] rva=0x{:x}\n", val - base));
+                msg.push_str(&format!(
+                    "[dstjit] stk[{i}] 0x{val:x} rva=0x{:x}\n",
+                    val - base
+                ));
+            } else {
+                msg.push_str(&format!("[dstjit] stk[{i}] 0x{val:x}\n"));
             }
             sp += 8;
         }
@@ -115,6 +153,26 @@ unsafe extern "C" fn crash_trace_handler(
         }
     }
     unsafe { libc::_exit(128 + sig) };
+}
+
+/// 注入点缓存 FDE 函数表，崩溃 handler 里只做二分查找（无分配/加锁）。
+fn cache_func_ranges(exe: &std::path::Path) {
+    if FUNC_RANGES.get().is_some() {
+        return;
+    }
+    if let Ok(ranges) = dstjit_sig::FuncRanges::parse_elf(exe) {
+        let _ = FUNC_RANGES.set(ranges.ranges().to_vec());
+    }
+}
+
+fn func_rva_of(rva: u64) -> Option<u64> {
+    let ranges = FUNC_RANGES.get()?;
+    let i = ranges.partition_point(|(start, _)| *start <= rva);
+    if i == 0 {
+        return None;
+    }
+    let (start, end) = ranges[i - 1];
+    (rva < end).then_some(start)
 }
 
 unsafe extern "C" {
@@ -174,6 +232,7 @@ pub fn inject_once() -> bool {
     logging::append_line("INFO", "inject: triggered by ../data");
     let exe = exe_info();
     logging::append_line("INFO", &exe.line);
+    cache_func_ranges(&exe.path);
 
     // 4. 免费能力自检：build_id + pattern 唯一 + FDE 入口 + 双锚距离。
     //    纯源码内联调用（不 fork/exec 子进程）。
@@ -211,6 +270,14 @@ pub fn inject_once() -> bool {
                                 &format!("vm: skipped names={}", wire.skipped_names.join(",")),
                             );
                         }
+                        logging::append_line(
+                            "INFO",
+                            &format!(
+                                "hotfix: installed={} names={}",
+                                wire.hotfix_installed,
+                                wire.hotfix_names.join(",")
+                            ),
+                        );
                     }
                     Err(e) => {
                         dstjit_vm::force_game(format!("jit wire failed: {e}"));
