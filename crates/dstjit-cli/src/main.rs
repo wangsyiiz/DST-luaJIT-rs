@@ -9,7 +9,11 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser, Debug)]
-#[command(name = "dstjit", version, about = "DST LuaJIT injector tooling (server only)")]
+#[command(
+    name = "dstjit",
+    version,
+    about = "DST LuaJIT injector tooling (server only)"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -21,8 +25,16 @@ enum Cmd {
     Sign {
         #[arg(long)]
         bin: PathBuf,
-        #[arg(short, long, default_value = "signatures_server.json")]
+        #[arg(
+            short,
+            long = "out",
+            alias = "output",
+            default_value = "signatures_server.json"
+        )]
         output: PathBuf,
+        /// 把逐条发现报告写到文件（stdout 也会打印）
+        #[arg(long)]
+        report: Option<PathBuf>,
     },
     /// 校验现有签名库能否全部解析
     Verify {
@@ -42,27 +54,49 @@ fn main() -> anyhow::Result<()> {
     env_logger::init();
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Sign { bin, output } => {
-            let exports = dstjit_sig::elf::list_exports(&bin)?;
-            println!("{} 个导出 → {}", exports.len(), output.display());
+        Cmd::Sign {
+            bin,
+            output,
+            report,
+        } => {
+            let analysis = dstjit_sig::discover::sign(&bin)?;
+            let json = serde_json::to_string_pretty(&analysis.signature)?;
+            std::fs::write(&output, format!("{json}\n"))?;
+            if let Some(report_path) = report {
+                std::fs::write(&report_path, &analysis.report)?;
+            }
+            print!("{}", analysis.report);
+            println!("signatures → {}", output.display());
             Ok(())
         }
         Cmd::Verify { db, bin } => {
-            let db = dstjit_sig::SignatureDb::load(&db)?;
+            let text = std::fs::read_to_string(&db)?;
+            let expected: dstjit_sig::SignatureV1 = serde_json::from_str(&text)?;
+            let analysis = dstjit_sig::discover::verify(&bin, &expected)?;
             println!(
-                "db={} platform={} role={} build={} symbols={} → 校验 {}",
-                db.module, db.platform, db.role, db.build_id, db.symbols.len(), bin.display()
+                "verify OK: build_id={} anchor={} symbols={} → {}",
+                analysis.signature.build_id,
+                analysis.signature.anchor,
+                analysis.signature.symbols.len(),
+                bin.display()
             );
             Ok(())
         }
         Cmd::Exports { bin } => {
             let info = dstjit_sig::elf::inspect_exports(&bin)?;
-            let lua_exports: Vec<_> =
-                info.exports.iter().filter(|e| dstjit_vm_api_filter(&e.name)).collect();
+            let lua_exports: Vec<_> = info
+                .exports
+                .iter()
+                .filter(|e| dstjit_vm_api_filter(&e.name))
+                .collect();
             for e in &lua_exports {
                 println!("{:#x}  {}", e.addr, e.name);
             }
-            println!("total_exports={} lua_exports={}", info.exports.len(), lua_exports.len());
+            println!(
+                "total_exports={} lua_exports={}",
+                info.exports.len(),
+                lua_exports.len()
+            );
             println!("bind={}", info.bind);
             Ok(())
         }

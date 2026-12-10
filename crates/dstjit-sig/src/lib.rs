@@ -1,9 +1,13 @@
 //! 签名：ELF 解析 → 导出枚举 → 模式扫描 → 签名库(JSON) → 运行时地址。
 //! 对应上游 `SignatureProvider/` + `FunctionRelocation/`（`docs/02-modules.md`）。
 pub mod db;
+pub mod discover;
 pub mod elf;
+pub mod fde;
 pub mod pattern;
 pub mod reloc;
 
 pub use db::{SignatureDb, SymbolEntry};
+pub use discover::{Analysis, SignatureV1, SymbolSig, verify};
+pub use fde::FuncRanges;
 pub use pattern::Pattern;
