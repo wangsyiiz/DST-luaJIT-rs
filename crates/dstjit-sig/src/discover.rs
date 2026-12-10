@@ -23,6 +23,29 @@ pub const FORMAT_VERSION: u32 = 2;
 pub const PLATFORM: &str = "linux-x64";
 pub const ROLE: &str = "server";
 
+pub const EXISTING_V2_SYMBOLS: &[&str] = &[
+    "lua_settop",
+    "lua_pcall",
+    "lua_newstate",
+    "luaH_next",
+    "luaL_argerror",
+    "luaG_typeerror",
+    "luaopen_base",
+    "lua_gettop",
+    "lua_type",
+    "lua_pushstring",
+    "lua_tostring",
+    "lua_gettable",
+    "lua_settable",
+    "lua_newindex",
+    "lua_pushvalue",
+    "lua_createtable",
+    "lua_next",
+    "lua_gc",
+    "lua_close",
+    "lua_newthread",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SignatureV2 {
     pub definition_revision: u32,
@@ -2072,22 +2095,112 @@ pub fn sign_with_clues(path: &Path, clues: &crate::clues::CluesFile) -> Result<A
         .map_err(|e| Error::Other(format!("不是有效的 ELF 文件 {}: {e}", path.display())))?;
     let ctx = build_ctx(path, &bytes, &elf)?;
     let bid = build_id(&bytes, &elf);
-    let (resolved, mut patterns) = crate::clues::resolve_full(clues, &ctx.ranges, &ctx)
-        .map_err(|e| Error::Signature(format!("clues 解析失败: {e}")))?;
+    let run = crate::clues::run(clues, &ctx.ranges, &ctx)?;
     let mut syms: BTreeMap<String, (u64, String)> = BTreeMap::new();
-    for r in &resolved {
+    for r in &run.resolved {
         syms.insert(r.name.clone(), (r.rva, r.how.clone()));
     }
+    let missing: Vec<&str> = EXISTING_V2_SYMBOLS
+        .iter()
+        .copied()
+        .filter(|n| !syms.contains_key(*n))
+        .collect();
+    if !missing.is_empty() {
+        return Err(Error::Signature(format!(
+            "clues: 原有 v2 符号未 resolved: {}",
+            missing.join(", ")
+        )));
+    }
+
+    let tier_of = |name: &str| -> String {
+        clues
+            .entries
+            .iter()
+            .find(|e| e.name == name)
+            .and_then(|e| e.tier.clone())
+            .unwrap_or_else(|| "existing".to_string())
+    };
+    let is_target = |name: &str| matches!(tier_of(name).as_str(), "A" | "B" | "C1");
+    let target_total = clues
+        .entries
+        .iter()
+        .filter(|e| matches!(e.tier.as_deref(), Some("A" | "B" | "C1")))
+        .count();
+    let resolved_analyst = run.resolved.iter().filter(|r| is_target(&r.name)).count();
+    let failed_analyst = run
+        .failures
+        .iter()
+        .filter(|f| matches!(f.tier.as_str(), "A" | "B" | "C1"))
+        .count();
+    let skipped_c2 = run.skipped.iter().filter(|s| s.tier == "C2").count();
+    let skipped_m = run.skipped.iter().filter(|s| s.tier == "M").count();
+    let overridden_c2 = clues
+        .entries
+        .iter()
+        .filter(|e| e.tier.as_deref() == Some("C2") && e.hint.as_deref() != Some("needs_reference_impl"))
+        .count();
+    let overridden_m = clues
+        .entries
+        .iter()
+        .filter(|e| e.tier.as_deref() == Some("M") && e.hint.as_deref() != Some("needs_reference_impl"))
+        .count();
+    let active_total = clues
+        .entries
+        .iter()
+        .filter(|e| e.hint.as_deref() != Some("needs_reference_impl"))
+        .count();
+
+    let mut rows: Vec<(String, String, String, String, String, String)> = Vec::new();
+    for r in &run.resolved {
+        rows.push((
+            r.name.clone(),
+            tier_of(&r.name),
+            format!("0x{:x}", r.rva),
+            r.how.clone(),
+            r.matches.to_string(),
+            "-".to_string(),
+        ));
+    }
+    for f in &run.failures {
+        rows.push((
+            f.name.clone(),
+            f.tier.clone(),
+            "-".to_string(),
+            "-".to_string(),
+            "0".to_string(),
+            f.reason.clone(),
+        ));
+    }
+    for s in &run.skipped {
+        rows.push((
+            s.name.clone(),
+            s.tier.clone(),
+            "-".to_string(),
+            "-".to_string(),
+            "-".to_string(),
+            "needs_reference_impl".to_string(),
+        ));
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut coverage = format!(
+        "# resolved={resolved_analyst}/{target_total} failed={failed_analyst} skipped_C2={skipped_c2} skipped_M={skipped_m}\n# existing20={}/20 overridden_C2={overridden_c2} overridden_M={overridden_m} active_total={active_total} failures_total={}\n# name | tier | rva | how | hits | reason\n",
+        EXISTING_V2_SYMBOLS.iter().filter(|n| syms.contains_key(**n)).count(),
+        run.failures.len(),
+    );
+    for (name, tier, rva, how, hits, reason) in rows {
+        let _ = writeln!(coverage, "{name} | {tier} | {rva} | {how} | {hits} | {reason}");
+    }
     let extra = format!(
-        "# clues: entries={} resolved={}\n# aliases: {}",
+        "# clues: entries={} resolved={}\n{coverage}# aliases: {}",
         clues.entries.len(),
-        resolved.len(),
+        run.resolved.len(),
         syms.keys()
             .filter(|n| n.as_str() == "lua_tostring" || n.as_str() == "lua_newindex")
             .cloned()
             .collect::<Vec<_>>()
             .join(", ")
     );
+    let mut patterns = run.patterns;
     finish_sign(&ctx, bid, syms, &mut patterns, extra)
 }
 

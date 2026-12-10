@@ -30,6 +30,8 @@ pub struct CluesFile {
 pub struct ClueEntry {
     pub name: String,
     #[serde(default)]
+    pub tier: Option<String>,
+    #[serde(default)]
     pub landmarks: Vec<String>,
     #[serde(default)]
     pub must_call: Vec<String>,
@@ -95,11 +97,28 @@ pub fn resolve(
     resolve_full(clues, ranges, &text.ctx).map(|(resolved, _)| resolved)
 }
 
-pub(crate) fn resolve_full(
-    clues: &CluesFile,
-    ranges: &FuncRanges,
-    ctx: &Ctx<'_>,
-) -> Result<ClueResolution, Error> {
+#[derive(Debug, Clone)]
+pub(crate) struct ClueFailure {
+    pub name: String,
+    pub tier: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ClueSkipped {
+    pub name: String,
+    pub tier: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClueRun {
+    pub resolved: Vec<Resolved>,
+    pub patterns: BTreeMap<u64, Pattern>,
+    pub failures: Vec<ClueFailure>,
+    pub skipped: Vec<ClueSkipped>,
+}
+
+pub(crate) fn run(clues: &CluesFile, ranges: &FuncRanges, ctx: &Ctx<'_>) -> Result<ClueRun, Error> {
     let mut seen = BTreeSet::new();
     for e in &clues.entries {
         if e.name.is_empty() {
@@ -110,61 +129,108 @@ pub(crate) fn resolve_full(
         }
     }
 
+    let mut out = ClueRun::default();
     let mut resolved_by_name: BTreeMap<String, u64> = BTreeMap::new();
-    let mut resolved: Vec<Resolved> = Vec::new();
-    let mut patterns: BTreeMap<u64, Vec<(u8, bool)>> = BTreeMap::new();
-    let mut pending: Vec<&ClueEntry> = clues.entries.iter().collect();
+    let mut failed_names: BTreeSet<String> = BTreeSet::new();
+    let mut skipped_names: BTreeSet<String> = BTreeSet::new();
+    let mut pending: Vec<&ClueEntry> = Vec::new();
+    for entry in &clues.entries {
+        if entry.hint.as_deref() == Some("needs_reference_impl") {
+            out.skipped.push(ClueSkipped {
+                name: entry.name.clone(),
+                tier: entry.tier.clone().unwrap_or_default(),
+            });
+            skipped_names.insert(entry.name.clone());
+        } else {
+            pending.push(entry);
+        }
+    }
 
     loop {
         let mut next_pending = Vec::new();
         let mut progress = false;
         for entry in pending {
-            let needs_deps = entry.landmarks.is_empty()
-                && (!entry.must_call.is_empty() || !entry.must_be_called_by.is_empty());
-            if needs_deps {
-                let deps_ready = entry
-                    .must_call
-                    .iter()
-                    .chain(entry.must_be_called_by.iter())
-                    .all(|n| resolved_by_name.contains_key(n));
-                if !deps_ready {
-                    next_pending.push(entry);
-                    continue;
+            let deps: Vec<&str> = entry
+                .must_call
+                .iter()
+                .chain(entry.must_be_called_by.iter())
+                .map(String::as_str)
+                .collect();
+            let needs_deps = entry.landmarks.is_empty() && !deps.is_empty();
+            if let Some(bad) = deps
+                .iter()
+                .find(|d| failed_names.contains(**d) || skipped_names.contains(**d))
+            {
+                out.failures.push(ClueFailure {
+                    name: entry.name.clone(),
+                    tier: entry.tier.clone().unwrap_or_default(),
+                    reason: format!("依赖 {bad} 未解析（failed/skipped）"),
+                });
+                failed_names.insert(entry.name.clone());
+                progress = true;
+                continue;
+            }
+            if needs_deps && !deps.iter().all(|d| resolved_by_name.contains_key(*d)) {
+                next_pending.push(entry);
+                continue;
+            }
+            match resolve_entry(entry, ranges, ctx, &resolved_by_name) {
+                Ok((rva, pattern, how)) => {
+                    resolved_by_name.insert(entry.name.clone(), rva);
+                    out.patterns.entry(rva).or_insert(pattern);
+                    if entry.hint.as_deref() != Some("internal") {
+                        out.resolved.push(Resolved {
+                            name: entry.name.clone(),
+                            rva,
+                            how,
+                            matches: 1,
+                        });
+                    }
+                    progress = true;
+                }
+                Err(e) => {
+                    out.failures.push(ClueFailure {
+                        name: entry.name.clone(),
+                        tier: entry.tier.clone().unwrap_or_default(),
+                        reason: format!("{e}"),
+                    });
+                    failed_names.insert(entry.name.clone());
+                    progress = true;
                 }
             }
-            let (rva, pattern, how) = resolve_entry(entry, ranges, ctx, &resolved_by_name)?;
-            if resolved_by_name.insert(entry.name.clone(), rva).is_some() {
-                return Err(Error::Signature(format!("clues: 重复解析 {}", entry.name)));
-            }
-            patterns.entry(rva).or_insert(pattern);
-            if entry.hint.as_deref() != Some("internal") {
-                resolved.push(Resolved {
-                    name: entry.name.clone(),
-                    rva,
-                    how,
-                    matches: 1,
-                });
-            }
-            progress = true;
         }
         if next_pending.is_empty() {
             break;
         }
         if !progress {
-            let names = next_pending
-                .iter()
-                .map(|e| e.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(Error::Signature(format!(
-                "clues: 依赖无法解析（names={names}）"
-            )));
+            for entry in next_pending {
+                out.failures.push(ClueFailure {
+                    name: entry.name.clone(),
+                    tier: entry.tier.clone().unwrap_or_default(),
+                    reason: "依赖无法解析（存在 failed/skipped 依赖）".into(),
+                });
+            }
+            break;
         }
         pending = next_pending;
     }
 
-    resolved.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok((resolved, patterns))
+    out.resolved.sort_by(|a, b| a.name.cmp(&b.name));
+    out.failures.sort_by(|a, b| a.name.cmp(&b.name));
+    out.skipped.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+pub(crate) fn resolve_full(
+    clues: &CluesFile,
+    ranges: &FuncRanges,
+    ctx: &Ctx<'_>,
+) -> Result<ClueResolution, Error> {
+    let run = run(clues, ranges, ctx)?;
+    if let Some(f) = run.failures.first() {
+        return Err(Error::Signature(f.reason.clone()));
+    }
+    Ok((run.resolved, run.patterns))
 }
 
 fn resolve_entry(
@@ -347,8 +413,25 @@ mod tests {
         p.exists().then_some(p)
     }
 
+    fn clean_clues(base: &CluesFile) -> CluesFile {
+        let keep: std::collections::BTreeSet<&str> = discover::EXISTING_V2_SYMBOLS
+            .iter()
+            .copied()
+            .chain(["index2adr_internal", "pushlstring_internal"])
+            .collect();
+        CluesFile {
+            format_version: 1,
+            entries: base
+                .entries
+                .iter()
+                .filter(|e| keep.contains(e.name.as_str()))
+                .cloned()
+                .collect(),
+        }
+    }
+
     #[test]
-    fn resolve_20_matches_structural_sign() {
+    fn merged_clues_keep_existing_20_and_report_coverage() {
         let Some(path) = fixture() else { return };
         let clues_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clues_server.json");
         let clues = CluesFile::load(&clues_path).unwrap();
@@ -356,31 +439,64 @@ mod tests {
         let elf = Elf::parse(&bytes).unwrap();
         let ranges = FuncRanges::parse_elf(&path).unwrap();
         let text = TextIndex::new(&path, &bytes, &elf).unwrap();
-        let resolved = resolve(&clues, &ranges, &text).unwrap();
-        assert_eq!(resolved.len(), 20);
+
+        let run = run(&clues, &ranges, &text.ctx).unwrap();
         let structural = discover::sign(&path).unwrap();
-        for r in &resolved {
-            let s = structural
-                .signature
-                .symbols
-                .get(&r.name)
-                .unwrap_or_else(|| panic!("structural 缺少 {}", r.name));
-            assert_eq!(format!("0x{:x}", r.rva), s.rva, "{} rva 不一致", r.name);
-            assert_eq!(r.how, s.how, "{} how 不一致", r.name);
+        let by_name: BTreeMap<&str, &Resolved> =
+            run.resolved.iter().map(|r| (r.name.as_str(), r)).collect();
+        for name in discover::EXISTING_V2_SYMBOLS {
+            let r = by_name
+                .get(name)
+                .unwrap_or_else(|| panic!("clues 未 resolved 原有符号 {name}"));
+            let s = structural.signature.symbols.get(*name).unwrap();
+            assert_eq!(format!("0x{:x}", r.rva), s.rva, "{name} rva 不一致");
+            assert_eq!(r.how, s.how, "{name} how 不一致");
         }
+
         let via_clues = discover::sign_with_clues(&path, &clues).unwrap();
+        for name in discover::EXISTING_V2_SYMBOLS {
+            assert_eq!(
+                via_clues.signature.symbols.get(*name),
+                structural.signature.symbols.get(*name),
+                "{name} JSON 不一致"
+            );
+        }
+        discover::verify(&path, &via_clues.signature).expect("check/verify 复核必须通过");
+        let again = discover::sign_with_clues(&path, &clues).unwrap();
         assert_eq!(
-            serde_json::to_string_pretty(&structural.signature).unwrap(),
             serde_json::to_string_pretty(&via_clues.signature).unwrap(),
-            "clues sign JSON 必须与结构性 sign 逐字节一致"
+            serde_json::to_string_pretty(&again.signature).unwrap(),
+            "clues sign 必须幂等"
         );
+
+        let targets = clues
+            .entries
+            .iter()
+            .filter(|e| matches!(e.tier.as_deref(), Some("A" | "B" | "C1")))
+            .count();
+        let skipped_c2 = run.skipped.iter().filter(|s| s.tier == "C2").count();
+        let skipped_m = run.skipped.iter().filter(|s| s.tier == "M").count();
+        let overridden_c2 = clues
+            .entries
+            .iter()
+            .filter(|e| e.tier.as_deref() == Some("C2") && e.hint.as_deref() != Some("needs_reference_impl"))
+            .count();
+        let overridden_m = clues
+            .entries
+            .iter()
+            .filter(|e| e.tier.as_deref() == Some("M") && e.hint.as_deref() != Some("needs_reference_impl"))
+            .count();
+        assert_eq!(targets, 69);
+        assert_eq!(skipped_c2 + overridden_c2, 31);
+        assert_eq!(skipped_m + overridden_m, 4);
+        assert!(!run.failures.is_empty(), "本单应报告未覆盖条目");
     }
 
     #[test]
     fn negative_cases() {
         let Some(path) = fixture() else { return };
         let clues_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clues_server.json");
-        let base = CluesFile::load(&clues_path).unwrap();
+        let base = clean_clues(&CluesFile::load(&clues_path).unwrap());
         let bytes = std::fs::read(&path).unwrap();
         let elf = Elf::parse(&bytes).unwrap();
         let ranges = FuncRanges::parse_elf(&path).unwrap();
