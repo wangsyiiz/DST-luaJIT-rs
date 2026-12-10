@@ -1,49 +1,289 @@
-//! 配置：先只支持环境变量 + 一个 JSON（后续再补 modinfo / 存档级联）。
+//! `dstjit.json` 配置：读取顺序写死为
+//! `DSTJIT_CONFIG` > 可执行同目录 `dstjit.json` > 内置默认。
 //!
-//! 与上游键名兼容：`LuaVmType` / `DisableJITWhenServer` / `EnabledGenGC`。
+//! 坏 JSON / 缺字段 / 非法值一律回退默认并返回原因；调用方写一行 ERROR 日志，
+//! 但不阻止启动。`sentinel_dir` 在这里解析成绝对路径，避免进程随后 chdir 后漂移。
 
-use dstjit_common::{GameLuaType, keys};
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone)]
+use dstjit_common::{FailSafePolicy, GameLuaType};
+use serde_json::Value;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub lua_vm_type: GameLuaType,
-    /// 专服上强制回退 PUC（等价上游 DisableJITWhenServer 的反向开关）
-    pub disable_vm: bool,
+    pub disable_jit_when_server: bool,
+    pub fail_safe: FailSafePolicy,
     pub log_level: String,
-    /// 签名库路径；空 = 在 mod 目录旁找 `signatures_server.json`
-    pub signature_db: Option<String>,
+    pub signatures: Option<PathBuf>,
+    pub sentinel_dir: PathBuf,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             lua_vm_type: GameLuaType::Jit,
-            disable_vm: false,
+            disable_jit_when_server: true,
+            fail_safe: FailSafePolicy::RunGameAndLogError,
             log_level: "info".into(),
-            signature_db: None,
+            signatures: None,
+            sentinel_dir: PathBuf::from("./unsafedata"),
         }
     }
 }
 
 impl Config {
-    pub fn from_env() -> Self {
-        let mut c = Self::default();
-        if let Ok(v) = std::env::var(keys::LUA_VM_TYPE) {
-            if let Some(t) = GameLuaType::parse(&v) {
-                c.lua_vm_type = t;
-            } else {
-                log::warn!("{}=`{v}` 非法，按 jit 处理", keys::LUA_VM_TYPE);
+    /// 最终生效值回显（日志用）。
+    pub fn effective_line(&self) -> String {
+        let signatures = self
+            .signatures
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "-".into());
+        format!(
+            "config: lua_vm_type={} disable_jit_when_server={} fail_safe={} sentinel_dir={} log_level={} signatures={signatures}",
+            self.lua_vm_type.as_str(),
+            self.disable_jit_when_server,
+            fail_safe_str(self.fail_safe),
+            self.sentinel_dir.display(),
+            self.log_level,
+        )
+    }
+
+    pub fn sentinel_path(&self) -> PathBuf {
+        self.sentinel_dir.join("dstjit.alive")
+    }
+}
+
+pub struct Loaded {
+    pub config: Config,
+    pub errors: Vec<String>,
+}
+
+/// 按固定顺序加载配置；不会因为配置问题失败。
+pub fn load() -> Loaded {
+    match config_source() {
+        Some(path) => match std::fs::read_to_string(&path) {
+            Ok(text) => parse_text(&text, &path),
+            Err(e) => {
+                let mut loaded = Loaded {
+                    config: Config::default(),
+                    errors: Vec::new(),
+                };
+                loaded
+                    .errors
+                    .push(format!("cannot read {}: {e}", path.display()));
+                resolve(&mut loaded.config);
+                loaded
+            }
+        },
+        None => {
+            let mut config = Config::default();
+            resolve(&mut config);
+            Loaded {
+                config,
+                errors: Vec::new(),
             }
         }
-        if std::env::var("DSTJIT_DISABLE_VM").is_ok_and(|v| v == "1") {
-            c.disable_vm = true;
+    }
+}
+
+fn config_source() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("DSTJIT_CONFIG") {
+        return Some(absolutize(PathBuf::from(path)));
+    }
+    let exe = std::fs::read_link("/proc/self/exe")
+        .or_else(|_| std::env::current_exe())
+        .ok()?;
+    let path = exe.parent()?.join("dstjit.json");
+    path.exists().then_some(path)
+}
+
+fn parse_text(text: &str, path: &Path) -> Loaded {
+    let value: Value = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(e) => {
+            let mut loaded = Loaded {
+                config: Config::default(),
+                errors: vec![format!("invalid JSON {}: {e}", path.display())],
+            };
+            resolve(&mut loaded.config);
+            return loaded;
         }
-        if let Ok(v) = std::env::var(keys::LOG_LEVEL) {
-            c.log_level = v;
+    };
+    let Some(object) = value.as_object() else {
+        let mut loaded = Loaded {
+            config: Config::default(),
+            errors: vec![format!("top-level is not an object: {}", path.display())],
+        };
+        resolve(&mut loaded.config);
+        return loaded;
+    };
+
+    let mut config = Config::default();
+    let mut errors = Vec::new();
+
+    match object.get("lua_vm_type") {
+        None => errors.push("missing lua_vm_type".into()),
+        Some(Value::String(s)) => match GameLuaType::parse(s) {
+            Some(vm) => config.lua_vm_type = vm,
+            None => errors.push(format!("invalid lua_vm_type={s:?} (expected jit|game)")),
+        },
+        Some(other) => errors.push(format!(
+            "invalid lua_vm_type={other} (expected string jit|game)"
+        )),
+    }
+
+    match object.get("disable_jit_when_server") {
+        None => errors.push("missing disable_jit_when_server".into()),
+        Some(Value::Bool(value)) => config.disable_jit_when_server = *value,
+        Some(other) => errors.push(format!(
+            "invalid disable_jit_when_server={other} (expected bool)"
+        )),
+    }
+
+    match object.get("fail_safe") {
+        None => errors.push("missing fail_safe".into()),
+        Some(Value::String(s)) if s == "run_game_and_log_error" || s == "RunGameAndLogError" => {}
+        Some(Value::String(s)) => errors.push(format!(
+            "invalid fail_safe={s:?} (expected run_game_and_log_error)"
+        )),
+        Some(other) => errors.push(format!(
+            "invalid fail_safe={other} (expected string run_game_and_log_error)"
+        )),
+    }
+
+    match object.get("log_level") {
+        None => errors.push("missing log_level".into()),
+        Some(Value::String(s)) if !s.trim().is_empty() => config.log_level = s.clone(),
+        Some(other) => errors.push(format!(
+            "invalid log_level={other} (expected non-empty string)"
+        )),
+    }
+
+    match object.get("signatures") {
+        None => errors.push("missing signatures".into()),
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            config.signatures = Some(PathBuf::from(s));
         }
-        if let Ok(v) = std::env::var("DSTJIT_SIGNATURE_DB") {
-            c.signature_db = Some(v);
+        Some(other) => errors.push(format!("invalid signatures={other} (expected path string)")),
+    }
+
+    match object.get("sentinel_dir") {
+        None => errors.push("missing sentinel_dir".into()),
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            config.sentinel_dir = PathBuf::from(s);
         }
-        c
+        Some(other) => errors.push(format!(
+            "invalid sentinel_dir={other} (expected non-empty path string)"
+        )),
+    }
+
+    resolve(&mut config);
+    Loaded { config, errors }
+}
+
+fn resolve(config: &mut Config) {
+    config.sentinel_dir = absolutize(config.sentinel_dir.clone());
+    if let Some(signatures) = config.signatures.take() {
+        config.signatures = Some(absolutize(signatures));
+    }
+}
+
+fn absolutize(path: PathBuf) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    joined.components().collect()
+}
+
+fn fail_safe_str(policy: FailSafePolicy) -> &'static str {
+    match policy {
+        FailSafePolicy::RunGameAndLogError => "run_game_and_log_error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: &str = r#"{
+        "lua_vm_type": "game",
+        "disable_jit_when_server": false,
+        "fail_safe": "run_game_and_log_error",
+        "log_level": "debug",
+        "signatures": "sig.json",
+        "sentinel_dir": "/tmp/dstjit-test-sentinel"
+    }"#;
+
+    #[test]
+    fn parses_all_fields() {
+        let loaded = parse_text(FULL, Path::new("test.json"));
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert_eq!(loaded.config.lua_vm_type, GameLuaType::Game);
+        assert!(!loaded.config.disable_jit_when_server);
+        assert_eq!(loaded.config.fail_safe, FailSafePolicy::RunGameAndLogError);
+        assert_eq!(loaded.config.log_level, "debug");
+        assert_eq!(
+            loaded.config.signatures.as_deref().and_then(|p| p.file_name()),
+            Some(std::ffi::OsStr::new("sig.json"))
+        );
+        assert_eq!(
+            loaded.config.sentinel_dir,
+            PathBuf::from("/tmp/dstjit-test-sentinel")
+        );
+    }
+
+    #[test]
+    fn bad_json_falls_back_with_reason() {
+        let loaded = parse_text("{ not json", Path::new("bad.json"));
+        assert!(!loaded.errors.is_empty());
+        assert_eq!(loaded.config, resolved_default());
+    }
+
+    #[test]
+    fn missing_and_invalid_fields_fall_back_with_reason() {
+        let loaded = parse_text(
+            r#"{"lua_vm_type":"bogus","disable_jit_when_server":"no"}"#,
+            Path::new("partial.json"),
+        );
+        let reasons = loaded.errors.join("; ");
+        assert!(reasons.contains("invalid lua_vm_type"));
+        assert!(reasons.contains("invalid disable_jit_when_server"));
+        assert!(reasons.contains("missing fail_safe"));
+        assert!(reasons.contains("missing log_level"));
+        assert!(reasons.contains("missing signatures"));
+        assert!(reasons.contains("missing sentinel_dir"));
+        assert_eq!(loaded.config, resolved_default());
+    }
+
+    #[test]
+    fn disable_jit_false_is_echoed() {
+        let loaded = parse_text(FULL, Path::new("test.json"));
+        let line = loaded.config.effective_line();
+        assert!(line.starts_with("config: lua_vm_type=game"));
+        assert!(line.contains("disable_jit_when_server=false"));
+        assert!(line.contains("fail_safe=run_game_and_log_error"));
+        assert!(line.contains("sentinel_dir=/tmp/dstjit-test-sentinel"));
+    }
+
+    #[test]
+    fn relative_sentinel_dir_is_absolutized() {
+        let loaded = parse_text(
+            r#"{"sentinel_dir":"./unsafedata","lua_vm_type":"jit","disable_jit_when_server":true,"fail_safe":"run_game_and_log_error","log_level":"info","signatures":"sig.json"}"#,
+            Path::new("test.json"),
+        );
+        assert!(loaded.config.sentinel_dir.is_absolute());
+        assert!(loaded.config.sentinel_dir.ends_with("unsafedata"));
+    }
+
+    fn resolved_default() -> Config {
+        let mut config = Config::default();
+        resolve(&mut config);
+        config
     }
 }

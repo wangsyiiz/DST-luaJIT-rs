@@ -7,6 +7,8 @@
 
 use std::sync::OnceLock;
 
+use dstjit_common::Error;
+
 /// dump 出来的字节（Lua 5.1 头 `\x1bLua` + 原型）。
 pub struct DumpedChunk {
     pub bytes: Vec<u8>,
@@ -31,6 +33,8 @@ pub fn available() -> bool {
 
 /// TODO: 真正实现 = 把 LuaJIT 的原型树转写成 5.1 的 `Proto` 二进制格式
 /// （上游在 luajit fork 里做了这件事，见 `docs/05-anchors.md`）。
-pub fn dump_not_implemented() -> ! {
-    panic!("puc51_dump 尚未实现")
+///
+/// 契约：未实现必须返回 `Err(todo)`，绝不 panic（panic 跨 FFI 是 UB）。
+pub fn dump_not_implemented() -> Result<DumpedChunk, Error> {
+    Err(Error::todo("puc51_dump::dump"))
 }
