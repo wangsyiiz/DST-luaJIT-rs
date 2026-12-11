@@ -6,7 +6,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-LIB = os.path.join(ROOT, "artifacts", "libluajit-p1a.so")
+LIB = os.environ.get("LUAJIT_TEST_LIB") or os.path.join(
+    ROOT, "artifacts", "libluajit-p1a.so")
 
 
 class Req(ctypes.Structure):

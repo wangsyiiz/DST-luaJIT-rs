@@ -7,11 +7,11 @@
 # Steps (in order, stop at the first failure):
 #   1. tools/fetch-vendor.sh            pinned PUC Lua + LuaJIT sources
 #   2. tools/build-ref.sh               artifacts/liblua51ref-gcc9.so + JSON
-#   3. tools/build-luajit.sh (x4)       base / p1a / p3 / p1a+p4
+#   3. tools/build-luajit.sh (x5)       base / p1a / p3 / p1a+p4 / p1a+p4+p6a
 #   4. cargo build --workspace
 #   5. cargo test --workspace
 #   6. python3 tools/authz-test.py
-#   7. python3 tools/{p1a,p3,p4}-test.py
+#   7. python3 tools/{p1a,p3,p4,p6a}-test.py (+ p1a/p4 on the combined build)
 #   8. python3 tools/luajit-smoke.py
 #
 # --skip-build reuses the existing vendor/ and artifacts/ trees and only runs
@@ -120,6 +120,7 @@ build_luajit_all() {
   "$TOOLS/build-luajit.sh" --with-patches p1a || return
   "$TOOLS/build-luajit.sh" --with-patches p3 || return
   "$TOOLS/build-luajit.sh" --with-patches p1a,p4 || return
+  "$TOOLS/build-luajit.sh" --with-patches p1a,p4,p6a || return
 }
 
 cargo_build() {
@@ -134,6 +135,12 @@ python_patch_tests() {
   python3 "$TOOLS/p1a-test.py" || return
   python3 "$TOOLS/p3-test.py" || return
   python3 "$TOOLS/p4-test.py" || return
+  # P1a and P4 must still hold on the combined P1a+P4+P6a library.
+  LUAJIT_TEST_LIB="$ARTIFACTS/libluajit-p1a-p4-p6a.so" \
+    python3 "$TOOLS/p1a-test.py" || return
+  LUAJIT_TEST_LIB="$ARTIFACTS/libluajit-p1a-p4-p6a.so" \
+    python3 "$TOOLS/p4-test.py" || return
+  python3 "$TOOLS/p6a-test.py" || return
 }
 
 check_artifacts_for_skip_build() {
@@ -145,6 +152,7 @@ check_artifacts_for_skip_build() {
     libluajit-p1a.so
     libluajit-p3.so
     libluajit-p1a-p4.so
+    libluajit-p1a-p4-p6a.so
   )
   for f in "${needed[@]}"; do
     if [ ! -s "$ARTIFACTS/$f" ]; then
@@ -168,7 +176,7 @@ else
     run_step "build PUC Lua 5.1.5 reference" "$TOOLS/build-ref.sh" || true
   fi
   if [ -z "$FAILED_STEP" ]; then
-    run_step "build LuaJIT artifacts (base,p1a,p3,p1a+p4)" build_luajit_all || true
+    run_step "build LuaJIT artifacts (base,p1a,p3,p1a+p4,p1a+p4+p6a)" build_luajit_all || true
   fi
 fi
 
@@ -182,7 +190,7 @@ if [ -z "$FAILED_STEP" ]; then
   run_step "python3 tools/authz-test.py" python3 "$TOOLS/authz-test.py" || true
 fi
 if [ -z "$FAILED_STEP" ]; then
-  run_step "python3 tools/{p1a,p3,p4}-test.py" python_patch_tests || true
+  run_step "python3 tools/{p1a,p3,p4,p6a}-test.py" python_patch_tests || true
 fi
 if [ -z "$FAILED_STEP" ]; then
   run_step "python3 tools/luajit-smoke.py" python3 "$TOOLS/luajit-smoke.py" || true
