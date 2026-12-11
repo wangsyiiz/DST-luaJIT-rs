@@ -1,0 +1,552 @@
+import type {
+  DoctorItem,
+  FieldSchema,
+  JsonValue,
+  LogsResponse,
+  MetricsResponse,
+  ModRecord,
+  SaveEntry,
+  SchemaResponse,
+  ValuesResponse,
+  WriteResponse,
+} from '../lib/api/types'
+
+const nowSec = () => Math.floor(Date.now() / 1000)
+
+function field(input: Partial<FieldSchema> & Pick<FieldSchema, 'key' | 'section' | 'type' | 'label'>): FieldSchema {
+  return {
+    default: '',
+    help: '',
+    edit: 'editable',
+    restart: true,
+    danger: false,
+    ...input,
+  }
+}
+
+/* ── 存档与 shard ───────────────────────────────────────────────────── */
+
+export const CLUSTERS = ['Cluster_Alpha', 'Cluster_Beta', 'Cluster_Winter'] as const
+export type ClusterName = (typeof CLUSTERS)[number]
+
+export const SHARDS = [
+  { name: 'Master', is_master: true },
+  { name: 'Caves', is_master: false },
+]
+
+const SAVE_META: Record<ClusterName, { size_mb: number; mtime: number }> = {
+  Cluster_Alpha: { size_mb: 182.44, mtime: nowSec() - 3600 * 5 },
+  Cluster_Beta: { size_mb: 96.12, mtime: nowSec() - 3600 * 26 },
+  Cluster_Winter: { size_mb: 244.03, mtime: nowSec() - 3600 * 72 },
+}
+
+export type MockServer = {
+  running: boolean
+  pids: Record<string, number>
+  vm: string
+  cluster: string | null
+  uptimeStart: number
+  metricsEnd: number
+  lastExit: {
+    shard: string
+    code: number | null
+    signal: number | null
+    at: number
+    reason: string
+  } | null
+  activeCluster: string | null
+  mods: ModRecord[]
+}
+
+export const server: MockServer = {
+  running: true,
+  pids: { Master: 42117, Caves: 42118 },
+  vm: 'jit',
+  cluster: 'Cluster_Alpha',
+  uptimeStart: nowSec() - 3 * 3600 - 42 * 60,
+  metricsEnd: nowSec(),
+  lastExit: {
+    shard: 'Caves',
+    code: 1,
+    signal: null,
+    at: nowSec() - 3600 * 4,
+    reason: 'exited',
+  },
+  activeCluster: 'Cluster_Alpha',
+  mods: [
+    {
+      id: '378160973',
+      name: 'Global Positions',
+      size_kb: 842,
+      enabled: { Master: true, Caves: true },
+      installed: true,
+    },
+    {
+      id: '351325790',
+      name: 'Combined Status',
+      size_kb: 316,
+      enabled: { Master: true, Caves: false },
+      installed: true,
+    },
+    {
+      id: '378160974',
+      name: 'Show Me',
+      size_kb: 1204,
+      enabled: { Master: false, Caves: true },
+      installed: true,
+    },
+    {
+      id: '1595631294',
+      name: 'Insight',
+      size_kb: 2280,
+      enabled: { Master: true, Caves: true },
+      installed: false,
+    },
+  ],
+}
+
+export function saves(): SaveEntry[] {
+  return CLUSTERS.map((cluster) => ({
+    cluster,
+    shards: SHARDS,
+    active: server.activeCluster === cluster,
+    size_mb: SAVE_META[cluster].size_mb,
+    mtime: SAVE_META[cluster].mtime,
+    running: server.running && server.cluster === cluster,
+  }))
+}
+
+/* ── 指标与日志 ─────────────────────────────────────────────────────── */
+
+export function metrics(window: number): MetricsResponse {
+  const end = server.running ? nowSec() : server.metricsEnd
+  const count = Math.max(1, Math.min(600, Math.floor(window) || 600))
+  const samples = []
+  for (let i = 0; i < count; i += 1) {
+    const phase = i - (count - 1)
+    const cpu =
+      46 +
+      17 * Math.sin(i / 37) +
+      8 * Math.sin(i / 11 + 1.3) +
+      5 * Math.sin(i / 5.3) +
+      (i > count - 90 ? 6 : 0)
+    const rssKb =
+      548 * 1024 +
+      18 * 1024 * Math.sin(i / 83) +
+      7 * 1024 * Math.sin(i / 19 + 0.8) +
+      (i > count - 120 ? 9 * 1024 : 0)
+    samples.push({
+      t: end + phase,
+      cpu_pct: Math.max(2, Math.round(cpu * 10) / 10),
+      rss_kb: Math.max(64 * 1024, Math.round(rssKb)),
+    })
+  }
+  return { samples, interval_s: 1 }
+}
+
+const LOG_TEMPLATES: Array<[level: string, text: string]> = [
+  ['INFO', 'dstjit-host: config: lua_vm_type=jit disable_jit_when_server=true fail_safe=run_game_and_log_error'],
+  ['INFO', 'dstjit-host: injector startup hook armed at chdir("../data")'],
+  ['INFO', 'dstjit-host: Inject start, anchor lua_newstate resolved'],
+  ['INFO', 'dstjit-vm: CreateLuaStateForCurrentVm(vm=jit) -> LuaJIT state'],
+  ['INFO', 'dstjit-compat: string.dump PUC 5.1 bytecode bridge active'],
+  ['INFO', 'dstjit-compat: require hooked, relocations=1'],
+  ['INFO', 'world: World generated with seed 1697842113'],
+  ['INFO', 'sim: 44 entities simulated, 0 errors'],
+  ['INFO', 'net: client connected (1/8)'],
+  ['WARN', 'dstjit-sig: signature build_id differs from binary; fallback to PUC for this start'],
+  ['WARN', 'net: heartbeat latency 182ms above soft threshold'],
+  ['ERROR', 'mod: protected mod tried to call luaL_loadbuffer directly; masked by compat layer'],
+  ['DEBUG', 'dstjit-vm: lua_pcall trap=0 stack=6'],
+  ['INFO', 'shard: autosave complete in 82ms'],
+]
+
+export function logs(shard: string, lines: number): LogsResponse {
+  const count = Math.max(1, Math.min(10000, lines))
+  const end = nowSec()
+  const seed = shard === 'Caves' ? 5 : 0
+  const result: string[] = []
+  for (let i = 0; i < count; i += 1) {
+    const [level, text] = LOG_TEMPLATES[(i * 3 + seed) % LOG_TEMPLATES.length]
+    const at = new Date((end - (count - i)) * 1000)
+    const stamp = at.toTimeString().slice(0, 8)
+    const shardText = shard === 'Caves' && i % 42 === 0 ? ' caves: cave worldgen chunk 0x3f ready' : ''
+    const masterText = shard === 'Master' && i % 57 === 0 ? ' world: The Constant loaded' : ''
+    result.push(`${stamp} ${level.padEnd(5)} [${shard}] ${text}${shardText}${masterText}`)
+  }
+  return { lines: result }
+}
+
+/* ── cluster.ini ────────────────────────────────────────────────────── */
+
+export const CLUSTER_SCHEMA: FieldSchema[] = [
+  field({ key: 'max_players', section: 'GAMEPLAY', type: 'int', default: 6, range: { min: 1, max: 64 }, label: '最大玩家数', help: '1–64；0 会被后端拒绝' }),
+  field({ key: 'game_mode', section: 'GAMEPLAY', type: 'enum', default: 'survival', options: ['survival', 'endless', 'wilderness'], label: '游戏模式', help: 'survival / endless / wilderness' }),
+  field({ key: 'pvp', section: 'GAMEPLAY', type: 'bool', default: false, label: 'PvP' }),
+  field({ key: 'pause_when_empty', section: 'GAMEPLAY', type: 'bool', default: true, label: '无人时暂停' }),
+  field({ key: 'vote_kick_enabled', section: 'GAMEPLAY', type: 'bool', default: true, label: '允许投票踢人' }),
+  field({ key: 'autosave_interval', section: 'GAMEPLAY', type: 'int', default: 300, range: { min: 60, max: 3600 }, label: '自动存档间隔（秒）' }),
+
+  field({ key: 'cluster_name', section: 'NETWORK', type: 'string', default: 'DSTJIT Server', label: '存档名' }),
+  field({ key: 'cluster_description', section: 'NETWORK', type: 'string', default: '', label: '存档描述' }),
+  field({ key: 'cluster_password', section: 'NETWORK', type: 'string', default: '', label: '存档密码', danger: true, help: '改动后需要二次确认' }),
+  field({ key: 'cluster_intention', section: 'NETWORK', type: 'enum', default: 'cooperative', options: ['cooperative', 'competitive', 'social', 'madness'], label: '游玩意图' }),
+  field({ key: 'cluster_language', section: 'NETWORK', type: 'enum', default: 'zh', options: ['zh', 'en', 'de', 'fr', 'ru'], label: '语言' }),
+  field({ key: 'tick_rate', section: 'NETWORK', type: 'int', default: 30, range: { min: 15, max: 60 }, label: 'Tick Rate' }),
+  field({ key: 'offline_cluster', section: 'NETWORK', type: 'bool', default: false, label: '离线模式' }),
+  field({ key: 'lan_only_cluster', section: 'NETWORK', type: 'bool', default: false, label: '仅局域网' }),
+  field({ key: 'max_snapshots', section: 'NETWORK', type: 'int', default: 5, range: { min: 1, max: 50 }, label: '最大快照数' }),
+  field({ key: 'console_enabled', section: 'NETWORK', type: 'bool', default: true, label: '启用控制台' }),
+
+  field({ key: 'shard_enabled', section: 'SHARD', type: 'bool', default: true, label: '启用 shard', edit: 'readonly', restart: false }),
+  field({ key: 'master_ip', section: 'SHARD', type: 'string', default: '127.0.0.1', label: 'Master IP', edit: 'readonly', restart: false }),
+  field({ key: 'master_port', section: 'SHARD', type: 'int', default: 10888, label: 'Master 端口', edit: 'readonly', restart: false }),
+  field({ key: 'cluster_key', section: 'SHARD', type: 'string', default: '', label: 'Cluster Key', edit: 'readonly', restart: false }),
+
+  field({ key: 'steam_group_only', section: 'STEAM', type: 'bool', default: false, label: '仅 Steam 组' }),
+  field({ key: 'steam_group_id', section: 'STEAM', type: 'string', default: '', label: 'Steam 组 ID' }),
+  field({ key: 'steam_group_admins', section: 'STEAM', type: 'bool', default: false, label: 'Steam 组管理员' }),
+]
+
+const CLUSTER_VALUES: Record<ClusterName, Record<string, JsonValue>> = {
+  Cluster_Alpha: {
+    max_players: 8,
+    game_mode: 'survival',
+    pvp: false,
+    pause_when_empty: true,
+    vote_kick_enabled: true,
+    autosave_interval: 300,
+    cluster_name: 'Alpha · 冬季长档',
+    cluster_description: '主服，长期开荒',
+    cluster_password: '',
+    cluster_intention: 'cooperative',
+    cluster_language: 'zh',
+    tick_rate: 30,
+    offline_cluster: false,
+    lan_only_cluster: false,
+    max_snapshots: 5,
+    console_enabled: true,
+    shard_enabled: true,
+    master_ip: '127.0.0.1',
+    master_port: 10888,
+    cluster_key: 'alpha-key',
+    steam_group_only: false,
+    steam_group_id: '',
+    steam_group_admins: false,
+  },
+  Cluster_Beta: {
+    max_players: 4,
+    game_mode: 'endless',
+    pvp: true,
+    pause_when_empty: false,
+    vote_kick_enabled: false,
+    autosave_interval: 600,
+    cluster_name: 'Beta · 测试档',
+    cluster_description: '用于验证 mod 兼容性',
+    cluster_password: 'beta',
+    cluster_intention: 'competitive',
+    cluster_language: 'en',
+    tick_rate: 45,
+    offline_cluster: false,
+    lan_only_cluster: true,
+    max_snapshots: 3,
+    console_enabled: true,
+    shard_enabled: true,
+    master_ip: '127.0.0.1',
+    master_port: 10889,
+    cluster_key: 'beta-key',
+    steam_group_only: false,
+    steam_group_id: '',
+    steam_group_admins: true,
+  },
+  Cluster_Winter: {
+    max_players: 6,
+    game_mode: 'wilderness',
+    pvp: false,
+    pause_when_empty: true,
+    vote_kick_enabled: true,
+    autosave_interval: 120,
+    cluster_name: 'Winter · 公共档',
+    cluster_description: '公共冬季服',
+    cluster_password: '',
+    cluster_intention: 'social',
+    cluster_language: 'zh',
+    tick_rate: 30,
+    offline_cluster: false,
+    lan_only_cluster: false,
+    max_snapshots: 10,
+    console_enabled: false,
+    shard_enabled: true,
+    master_ip: '127.0.0.1',
+    master_port: 10890,
+    cluster_key: 'winter-key',
+    steam_group_only: true,
+    steam_group_id: '11223344',
+    steam_group_admins: false,
+  },
+}
+
+export function clusterSchema(cluster: string): SchemaResponse {
+  return {
+    cluster,
+    kind: 'cluster',
+    file: 'cluster.ini',
+    path: `/home/dst/.klei/DoNotStarveTogether/${cluster}/cluster.ini`,
+    fields: CLUSTER_SCHEMA,
+  }
+}
+
+export function clusterValues(cluster: ClusterName): { values: Record<string, JsonValue>; path: string } {
+  return {
+    path: `/home/dst/.klei/DoNotStarveTogether/${cluster}/cluster.ini`,
+    values: { ...CLUSTER_VALUES[cluster] },
+  }
+}
+
+/* ── server.ini ─────────────────────────────────────────────────────── */
+
+function baseShardSchema(cluster: ClusterName, shard: string): FieldSchema[] {
+  const clusterPort = CLUSTER_VALUES[cluster].master_port as number
+  return [
+    field({ key: 'is_master', section: 'SHARD', type: 'bool', default: shard === 'Master', label: '是否 Master', edit: 'readonly', restart: false }),
+    field({ key: 'name', section: 'SHARD', type: 'string', default: shard, label: 'Shard 名称', edit: 'readonly', restart: false }),
+    field({ key: 'id', section: 'SHARD', type: 'string', default: shard === 'Master' ? '1' : '2', label: 'Shard ID', edit: 'readonly', restart: false }),
+    field({ key: 'shard_enabled', section: 'SHARD', type: 'bool', default: true, label: '启用 shard', edit: 'readonly', restart: false }),
+    field({ key: 'bind_ip', section: 'SHARD', type: 'string', default: '0.0.0.0', label: '绑定 IP' }),
+    field({ key: 'master_ip', section: 'SHARD', type: 'string', default: '127.0.0.1', label: 'Master IP', edit: 'readonly', restart: false }),
+    field({ key: 'master_port', section: 'SHARD', type: 'int', default: clusterPort, label: 'Master 端口', edit: 'readonly', restart: false }),
+    field({ key: 'cluster_key', section: 'SHARD', type: 'string', default: `${cluster}-key`, label: 'Cluster Key', edit: 'readonly', restart: false }),
+
+    field({ key: 'encode_user_path', section: 'ACCOUNT', type: 'bool', default: false, label: '编码用户路径' }),
+
+    field({ key: 'authentication_port', section: 'STEAM', type: 'int', default: 8768, label: '认证端口', edit: 'readonly', restart: false }),
+    field({ key: 'master_server_port', section: 'STEAM', type: 'int', default: 27018, label: 'Master Server 端口', edit: 'readonly', restart: false }),
+    ...server.mods.map((mod) =>
+      field({
+        key: `mod:${mod.id}:enabled`,
+        section: 'MODS',
+        type: 'bool',
+        default: false,
+        label: mod.name || mod.id,
+        help: `Workshop ${mod.id} · 只写 modoverrides.lua 的 enabled`,
+      }),
+    ),
+  ]
+}
+
+export function shardSchema(cluster: string, shard: string): SchemaResponse {
+  return {
+    cluster,
+    shard,
+    kind: 'shard',
+    file: 'server.ini',
+    path: `/home/dst/.klei/DoNotStarveTogether/${cluster}/${shard}/server.ini`,
+    fields: baseShardSchema(cluster as ClusterName, shard),
+  }
+}
+
+export function shardValues(cluster: ClusterName, shard: string): ValuesResponse {
+  const key = `${cluster}/${shard}`
+  const stored = SHARD_VALUES[key]
+  if (stored) {
+    return {
+      cluster,
+      shard,
+      file: 'server.ini',
+      path: `/home/dst/.klei/DoNotStarveTogether/${cluster}/${shard}/server.ini`,
+      values: { ...stored },
+    }
+  }
+  const values = baseShardValues(cluster, shard)
+  SHARD_VALUES[key] = values
+  return {
+    cluster,
+    shard,
+    file: 'server.ini',
+    path: `/home/dst/.klei/DoNotStarveTogether/${cluster}/${shard}/server.ini`,
+    values: { ...values },
+  }
+}
+
+const SHARD_VALUES: Record<string, Record<string, JsonValue>> = {}
+
+function baseShardValues(cluster: ClusterName, shard: string): Record<string, JsonValue> {
+  const port = CLUSTER_VALUES[cluster].master_port as number
+  const mods: Record<string, JsonValue> = {}
+  for (const mod of server.mods) {
+    mods[`mod:${mod.id}:enabled`] = Boolean(mod.enabled[shard])
+  }
+  return {
+    is_master: shard === 'Master',
+    name: shard,
+    id: shard === 'Master' ? '1' : '2',
+    shard_enabled: true,
+    bind_ip: '0.0.0.0',
+    master_ip: '127.0.0.1',
+    master_port: port,
+    cluster_key: `${cluster}-key`,
+    encode_user_path: false,
+    authentication_port: 8768,
+    master_server_port: 27018,
+    ...mods,
+  }
+}
+
+/* ── dstjit.json ────────────────────────────────────────────────────── */
+
+export const CONFIG_SCHEMA: FieldSchema[] = [
+  field({ key: 'steamcmd', section: 'CONFIG', type: 'string', default: '', label: 'steamcmd 路径', help: 'steamcmd 可执行文件', path: true }),
+  field({ key: 'server_dir', section: 'CONFIG', type: 'string', default: '', label: '服务器目录', help: 'DST 专服安装根目录', path: true }),
+  field({ key: 'saves_root', section: 'CONFIG', type: 'string', default: '', label: '存档根目录', help: '包含 Cluster_* 的目录', path: true }),
+  field({ key: 'lua_vm_type', section: 'CONFIG', type: 'enum', default: 'jit', options: ['jit', 'puc', 'game'], label: 'Lua VM', help: 'jit（LuaJIT）或 puc（游戏自带 Lua 5.1）' }),
+  field({ key: 'disable_jit_when_server', section: 'CONFIG', type: 'bool', default: false, label: '专服禁用 JIT', help: '按上游语义在专服模式下关闭 JIT' }),
+  field({ key: 'disable_game_scripts_zip', section: 'CONFIG', type: 'bool', default: false, label: '禁用游戏 scripts.zip', help: '把 databundles/scripts.zip 原地重定向' }),
+  field({ key: 'fail_safe', section: 'CONFIG', type: 'enum', default: 'run_game_and_log_error', options: ['run_game_and_log_error'], label: '失败策略', help: '签名/接管失败时记录 Error 并按 PUC 继续' }),
+  field({ key: 'log_level', section: 'CONFIG', type: 'enum', default: 'info', options: ['error', 'warn', 'info', 'debug', 'trace'], label: '日志级别' }),
+  field({ key: 'signatures', section: 'CONFIG', type: 'string', default: '', label: '签名库', help: 'signatures_server.json 路径', path: true }),
+  field({ key: 'sentinel_dir', section: 'CONFIG', type: 'string', default: '', label: '哨兵目录', help: 'dstjit.alive 所在目录', path: true }),
+  field({ key: 'relocations', section: 'CONFIG', type: 'map', default: {}, label: '重定位表', help: '一层 文件名 → 文件名 的 Lua 重定向' }),
+]
+
+export const configValues: Record<string, JsonValue> = {
+  steamcmd: '/usr/bin/steamcmd',
+  server_dir: '/srv/dst',
+  saves_root: '/home/dst/.klei/DoNotStarveTogether',
+  lua_vm_type: 'jit',
+  disable_jit_when_server: true,
+  disable_game_scripts_zip: false,
+  fail_safe: 'run_game_and_log_error',
+  log_level: 'info',
+  signatures: '/srv/dst/bin64/lib64/dstjit/signatures_server.json',
+  sentinel_dir: '/srv/dst/bin64/unsafedata',
+  relocations: {
+    'klei/scripts/require.lua': 'scripts/require.lua',
+  },
+}
+
+export const CONFIG_PATH = '/srv/dst/bin64/lib64/dstjit/dstjit.json'
+
+export const DOCTOR: DoctorItem[] = [
+  { name: 'steamcmd', status: 'PASS', detail: '/usr/bin/steamcmd' },
+  { name: 'platform', status: 'PASS', detail: 'x86_64 glibc (Fedora 44)' },
+  { name: 'ports', status: 'WARN', detail: '10999 可能被运行中的服务器占用' },
+  { name: 'writable', status: 'PASS', detail: '/srv/dst 与 dstjit 目录可写' },
+  { name: 'signature', status: 'FAIL', detail: 'build_id 不匹配：db=7f3a… vs bin=91c2…；先跑 dstjit update 重签' },
+  { name: 'wrapper', status: 'PASS', detail: '入口是 wrapper，_1 备份存在' },
+  { name: 'disk', status: 'PASS', detail: '可用 18.4 GiB' },
+]
+
+/* ── 写盘模拟 ───────────────────────────────────────────────────────── */
+
+function backupPaths(path: string): { backup: string; backups: string[] } {
+  const stamp = new Date().toISOString().replace(/[-:.]/g, '').replace('T', 'T').slice(0, 15)
+  const first = `${path}.bak.${stamp}Z`
+  return { backup: first, backups: [first] }
+}
+
+function validateWrite(
+  fields: FieldSchema[],
+  values: Record<string, JsonValue>,
+  confirm: boolean,
+): string | null {
+  for (const [key, value] of Object.entries(values)) {
+    const schema = fields.find((item) => item.key === key)
+    if (!schema) return `未知配置键: ${key}`
+    if (schema.edit === 'readonly') return `只读字段不可写: ${key}`
+    if (schema.danger && !confirm) return `危险字段 ${key} 需要 confirm=true`
+    if (schema.type === 'int' || schema.type === 'float') {
+      const number = typeof value === 'number' ? value : Number(value)
+      if (!Number.isFinite(number)) return `${key} 需要数字`
+      if (schema.type === 'int' && !Number.isInteger(number)) return `${key} 需要整数`
+      if (schema.range && (number < schema.range.min || number > schema.range.max)) {
+        return `${key} 超出范围 ${schema.range.min}–${schema.range.max}`
+      }
+      if (key === 'max_players' && number < 1) return 'max_players 必须在 1–64 之间'
+    }
+    if (schema.type === 'enum' && Array.isArray(schema.options)) {
+      const allowed = schema.options.map((option) =>
+        typeof option === 'object' ? String(option.value) : String(option),
+      )
+      if (!allowed.includes(String(value))) return `${key} 不在可选项内`
+    }
+    if (schema.type === 'bool' && typeof value !== 'boolean') return `${key} 需要 bool`
+    if (schema.type === 'map') {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return `${key} 需要对象`
+    }
+  }
+  return null
+}
+
+export type WriteResult = { result?: WriteResponse; error?: { status: number; message: string } }
+
+export function putClusterValues(
+  cluster: string,
+  values: Record<string, JsonValue>,
+  confirm: boolean,
+): WriteResult {
+  const error = validateWrite(CLUSTER_SCHEMA, values, confirm)
+  if (error) return { error: { status: 400, message: error } }
+  const name = cluster as ClusterName
+  const existing = CLUSTER_VALUES[name]
+  if (!existing) return { error: { status: 404, message: `存档不存在: ${cluster}` } }
+  Object.assign(existing, values)
+  const restart = CLUSTER_SCHEMA.some((fieldDef) => fieldDef.key in values && fieldDef.restart)
+  return {
+    result: {
+      written: Object.keys(values),
+      restart_required: restart,
+      ...backupPaths(`/home/dst/.klei/DoNotStarveTogether/${cluster}/cluster.ini`),
+    },
+  }
+}
+
+export function putShardValues(
+  cluster: string,
+  shard: string,
+  values: Record<string, JsonValue>,
+  confirm: boolean,
+): WriteResult {
+  const schema = baseShardSchema(cluster as ClusterName, shard)
+  const error = validateWrite(schema, values, confirm)
+  if (error) return { error: { status: 400, message: error } }
+  const key = `${cluster}/${shard}`
+  const current = shardValues(cluster as ClusterName, shard).values
+  const modEdits = Object.entries(values).filter(([key]) => key.startsWith('mod:'))
+  for (const [key, value] of Object.entries(values)) {
+    if (!key.startsWith('mod:')) continue
+    const id = key.slice(4, -':enabled'.length)
+    const mod = server.mods.find((item) => item.id === id)
+    if (!mod) return { error: { status: 400, message: `未知 mod key: ${key}` } }
+    mod.enabled[shard] = Boolean(value)
+  }
+  Object.assign(current, Object.fromEntries(Object.entries(values).filter(([key]) => !key.startsWith('mod:'))))
+  SHARD_VALUES[key] = current
+  const restart = schema.some((fieldDef) => fieldDef.key in values && fieldDef.restart)
+  return {
+    result: {
+      written: Object.keys(values),
+      restart_required: restart || modEdits.length > 0,
+      ...backupPaths(`/home/dst/.klei/DoNotStarveTogether/${cluster}/${shard}/server.ini`),
+    },
+  }
+}
+
+export function putConfigValues(values: Record<string, JsonValue>): WriteResult {
+  const error = validateWrite(CONFIG_SCHEMA, values, true)
+  if (error) return { error: { status: 400, message: error } }
+  for (const [key, value] of Object.entries(values)) {
+    const schema = CONFIG_SCHEMA.find((item) => item.key === key)
+    if (schema?.path && (typeof value !== 'string' || value.trim() === '')) {
+      return { error: { status: 400, message: `路径类字段不能为空: ${key}` } }
+    }
+  }
+  Object.assign(configValues, values)
+  const restart = CONFIG_SCHEMA.some((fieldDef) => fieldDef.key in values && fieldDef.restart)
+  return {
+    result: {
+      written: Object.keys(values),
+      restart_required: restart,
+      ...backupPaths(CONFIG_PATH),
+    },
+  }
+}

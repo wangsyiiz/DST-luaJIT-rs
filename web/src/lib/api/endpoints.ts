@@ -1,0 +1,133 @@
+import { request } from './client'
+import type {
+  ActiveSaveResponse,
+  ApplySaveResponse,
+  ConfigValuesResponse,
+  DeleteModResponse,
+  HealthResponse,
+  JsonValue,
+  LogsResponse,
+  MetricsResponse,
+  ModRecord,
+  ModsResponse,
+  PluginsResponse,
+  SaveEntry,
+  SchemaResponse,
+  ServerState,
+  StartRequest,
+  StartResponse,
+  StopResponse,
+  ValuesResponse,
+  WriteResponse,
+} from './types'
+
+export const api = {
+  health(signal?: AbortSignal) {
+    return request<HealthResponse>('GET', '/api/health', { signal })
+  },
+
+  state(signal?: AbortSignal) {
+    return request<ServerState>('GET', '/api/state', { signal })
+  },
+
+  metrics(window = 600, signal?: AbortSignal) {
+    return request<MetricsResponse>('GET', '/api/metrics', {
+      query: { window },
+      signal,
+    })
+  },
+
+  logs(shard: string, lines = 200, signal?: AbortSignal) {
+    return request<LogsResponse>('GET', '/api/logs', {
+      query: { shard, lines },
+      signal,
+    })
+  },
+
+  start(body: StartRequest) {
+    return request<StartResponse>('POST', '/api/server/start', { body })
+  },
+
+  stop(body: { graceful?: boolean; timeout_s?: number } = {}) {
+    return request<StopResponse>('POST', '/api/server/stop', { body })
+  },
+
+  mods(signal?: AbortSignal) {
+    return request<ModsResponse>('GET', '/api/mods', { signal })
+  },
+
+  addMod(body: { id: string; enable?: boolean; shard?: string }) {
+    return request<ModRecord>('POST', '/api/mods/add', { body })
+  },
+
+  deleteMod(id: string, purgeOverrides: boolean, shard: string) {
+    return request<DeleteModResponse>('DELETE', `/api/mods/${encodeURIComponent(id)}`, {
+      query: { purge_overrides: purgeOverrides, shard },
+    })
+  },
+
+  /** `GET /api/saves` 直接返回数组。 */
+  saves(signal?: AbortSignal) {
+    return request<SaveEntry[]>('GET', '/api/saves', { signal })
+  },
+
+  /** 未应用存档时后端返回 404；调用方（useActiveSave）把它转成 null。 */
+  activeSave(signal?: AbortSignal) {
+    return request<ActiveSaveResponse>('GET', '/api/saves/active', { signal })
+  },
+
+  applySave(cluster: string) {
+    return request<ApplySaveResponse>('POST', `/api/saves/${encodeURIComponent(cluster)}/apply`, {
+      body: {},
+    })
+  },
+
+  saveSchema(cluster: string, shard: string | null, signal?: AbortSignal) {
+    const path =
+      shard === null
+        ? `/api/saves/${encodeURIComponent(cluster)}/schema`
+        : `/api/saves/${encodeURIComponent(cluster)}/${encodeURIComponent(shard)}/schema`
+    return request<SchemaResponse>('GET', path, { signal })
+  },
+
+  saveValues(cluster: string, shard: string | null, signal?: AbortSignal) {
+    const path =
+      shard === null
+        ? `/api/saves/${encodeURIComponent(cluster)}/values`
+        : `/api/saves/${encodeURIComponent(cluster)}/${encodeURIComponent(shard)}/values`
+    return request<ValuesResponse>('GET', path, { signal })
+  },
+
+  putSaveValues(
+    cluster: string,
+    shard: string | null,
+    values: Record<string, JsonValue>,
+    confirm: boolean,
+  ) {
+    const path =
+      shard === null
+        ? `/api/saves/${encodeURIComponent(cluster)}/values`
+        : `/api/saves/${encodeURIComponent(cluster)}/${encodeURIComponent(shard)}/values`
+    return request<WriteResponse>('PUT', path, {
+      body: confirm ? { values, confirm: true } : { values },
+    })
+  },
+
+  configSchema(signal?: AbortSignal) {
+    return request<SchemaResponse>('GET', '/api/config/schema', { signal })
+  },
+
+  config(signal?: AbortSignal) {
+    return request<ConfigValuesResponse>('GET', '/api/config', { signal })
+  },
+
+  putConfig(values: Record<string, JsonValue>) {
+    return request<WriteResponse>('PUT', '/api/config', { body: { values } })
+  },
+
+  plugins(signal?: AbortSignal) {
+    return request<PluginsResponse>('GET', '/api/plugins', { signal })
+  },
+}
+
+export type { SaveEntry }

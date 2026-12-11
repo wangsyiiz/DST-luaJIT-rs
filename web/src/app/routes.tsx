@@ -1,0 +1,28 @@
+import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { AppShell } from './AppShell'
+import { MonitorPage } from '../pages/MonitorPage'
+import { ControlPage } from '../pages/ControlPage'
+import { ModsPage } from '../pages/ModsPage'
+import { SavesPage } from '../pages/SavesPage'
+import { SettingsPage } from '../pages/SettingsPage'
+
+/**
+ * HashRouter：`dstjit serve --static-dir` 只托管静态文件、没有 SPA fallback，
+ * 深链接（/mods）若用 BrowserRouter 刷新会 404。`#/mods` 始终回到 index.html。
+ */
+export function AppRouter() {
+  return (
+    <HashRouter>
+      <Routes>
+        <Route element={<AppShell />}>
+          <Route index element={<MonitorPage />} />
+          <Route path="control" element={<ControlPage />} />
+          <Route path="mods" element={<ModsPage />} />
+          <Route path="saves" element={<SavesPage />} />
+          <Route path="settings" element={<SettingsPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
+    </HashRouter>
+  )
+}

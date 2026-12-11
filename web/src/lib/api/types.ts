@@ -1,0 +1,196 @@
+/** 与 `dstjit serve` 17a/17c 的最终 JSON 形状对齐（docs/19、docs/20）。 */
+
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | JsonValue[]
+  | { [key: string]: JsonValue }
+
+export type HealthResponse = {
+  ok: boolean
+  version: string
+  uptime_s: number
+}
+
+export type LastExit = {
+  shard: string
+  code: number | null
+  signal: number | null
+  at: number
+  reason: string
+}
+
+export type ServerState = {
+  running: boolean
+  pids: Record<string, number>
+  vm: string | null
+  cluster: string | null
+  dir: string
+  uptime_s: number
+  last_exit: LastExit | null
+}
+
+export type MetricSample = {
+  /** Unix 秒；图表上换算成相对秒。 */
+  t: number
+  cpu_pct: number
+  rss_kb: number
+}
+
+export type MetricsResponse = {
+  samples: MetricSample[]
+  interval_s: number
+}
+
+export type LogsResponse = {
+  lines: string[]
+}
+
+export type ModRecord = {
+  id: string
+  name: string
+  size_kb: number
+  /** shard 名 → 是否启用。 */
+  enabled: Record<string, boolean>
+  installed: boolean
+  /** `POST /api/mods/add` 的响应会带本次实际写入的 shard。 */
+  enabled_now?: string[]
+}
+
+export type ModsResponse = {
+  mods: ModRecord[]
+}
+
+export type SaveShard = {
+  name: string
+  is_master: boolean
+}
+
+/** `GET /api/saves` 直接返回数组。 */
+export type SaveEntry = {
+  cluster: string
+  shards: SaveShard[]
+  active: boolean
+  size_mb: number
+  /** Unix 秒。 */
+  mtime: number
+  running: boolean
+}
+
+/** `GET /api/saves/active`；未应用存档时后端返回 404。 */
+export type ActiveSaveResponse = {
+  cluster: string
+}
+
+export type ApplySaveResponse = {
+  active_cluster: string
+  restart_required: boolean
+  message?: string
+}
+
+/**
+ * 17c 的字段元数据（cluster.ini / server.ini / dstjit.json 共用）。
+ *
+ * `range` 只用于 int/float；`options` 只用于 enum（后端当前给字符串数组）。
+ * `danger` 字段提交时必须带 `confirm: true`。
+ */
+export type FieldType = 'bool' | 'int' | 'enum' | 'string' | 'float' | 'map'
+
+export type FieldSchema = {
+  key: string
+  section: string
+  type: FieldType
+  default?: JsonValue
+  range?: { min: number; max: number }
+  options?: Array<string | number | { value: string | number; label: string }>
+  label: string
+  help?: string
+  edit: 'editable' | 'readonly'
+  restart: boolean
+  danger: boolean
+  /** `dstjit.json` 的路径类字段：后端会做存在性校验。 */
+  path?: boolean
+}
+
+export type SchemaResponse = {
+  kind?: string
+  file?: string
+  path?: string
+  cluster?: string
+  shard?: string
+  fields: FieldSchema[]
+}
+
+export type ValuesResponse = {
+  kind?: string
+  file?: string
+  path?: string
+  cluster?: string
+  shard?: string
+  exists?: boolean
+  values: Record<string, JsonValue>
+}
+
+export type ConfigValuesResponse = {
+  path: string
+  exists: boolean
+  values: Record<string, JsonValue>
+  /**
+   * 17c 的 HTTP API 未定义 doctor 端点；若部署版本在 config 响应里附带
+   * doctor 结果，Settings 会按 PASS/WARN/FAIL 渲染。Mock 提供这份数据。
+   */
+  doctor?: DoctorItem[]
+}
+
+export type WriteResponse = {
+  written: string[]
+  restart_required: boolean
+  backup: string | null
+  backups: string[]
+}
+
+export type PluginsResponse = {
+  plugins: string[]
+}
+
+export type StartRequest = {
+  vm?: 'jit' | 'puc'
+  shard?: string
+  cluster?: string
+  skip_sign?: boolean
+}
+
+export type StartResponse = {
+  ok: boolean
+  running: boolean
+  pids: Record<string, number>
+  vm: string
+  cluster: string
+}
+
+export type StopResponse = {
+  ok: boolean
+  last_exit: LastExit | null
+}
+
+export type DeleteModResponse = {
+  ok: boolean
+  id: string
+  removed: boolean
+  purged: string[]
+}
+
+/**
+ * doctor 结果：17c 的 HTTP API 没有单独的 doctor 端点。
+ * 若 `GET /api/config` 响应里带 `doctor`，Settings 会按 PASS/WARN/FAIL 渲染；
+ * 否则明确显示「后端未提供 doctor 结果」。Mock 会带上这份数据用于验收。
+ */
+export type DoctorStatus = 'PASS' | 'WARN' | 'FAIL'
+
+export type DoctorItem = {
+  name: string
+  status: DoctorStatus
+  detail: string
+}

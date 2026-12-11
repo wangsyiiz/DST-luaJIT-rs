@@ -1,0 +1,120 @@
+/*
+ * DSTJIT Console 设计令牌。
+ *
+ * 取值体系参考 sincecloud-web（src/styles/tokens.css）：
+ *   阶梯面色、三档文字、单色主色、8px 控件圆角 / 12px 卡片圆角、
+ *   11–20px 字号、4–32px 间距、卡片只用 1px 边框分隔、不使用投影。
+ * 但这里全部交给 Tailwind v4 的 @theme 暴露成工具类，不复制它的 CSS 文件结构。
+ *
+ * 主题：颜色用 light-dark()，靠 color-scheme 切换（system / light / dark 三档）。
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* ── 阶梯面色（编号 = 层高，越大越靠外） ───────────────────────────── */
+  --n-0: light-dark(#eeeeee, #292d3e);
+  --n-1: light-dark(#f6f6f6, #2c3043);
+  --n-2: light-dark(#fafafa, #2f3347);
+  --n-3: light-dark(#ffffff, #33384c);
+  --n-4: light-dark(#ededed, #3c425a);
+  --n-5: light-dark(#dedede, #525a7d);
+  --n-6: light-dark(#c4c4c4, #66709b);
+
+  --bg: var(--n-0);
+  --panel: var(--n-2);
+  --surface: var(--n-3);
+  --raised: var(--n-1);
+  --hover: var(--n-4);
+  --border: var(--n-5);
+  --border-strong: var(--n-6);
+
+  /* ── 文字三档 ─────────────────────────────────────────────────────── */
+  --text: light-dark(#060606, #f6f6f6);
+  --text-muted: light-dark(#4a4a4a, #c0c0c0);
+  --text-faint: light-dark(#6e6e6e, #b2b2b2);
+
+  /* ── 单色主色 ─────────────────────────────────────────────────────── */
+  --accent: light-dark(#171717, #dedede);
+  --accent-contrast: light-dark(#ffffff, #080808);
+  --focus-ring: light-dark(#0a0a0a, #f6f6f6);
+
+  /* ── 语义色（只做小面积标记） ───────────────────────────────────────── */
+  --danger: #f85149;
+  --danger-text: light-dark(#c0242c, #ff9e9e);
+  --success: #3fb950;
+  --success-text: light-dark(#1a7f37, #56d364);
+  --warn: #d29922;
+  --warn-text: light-dark(#9a6700, #e3b341);
+  --info: #a371f7;
+  --info-text: light-dark(#7c4dcc, #c4a7ff);
+
+  /* ── 字体 ─────────────────────────────────────────────────────────── */
+  --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans SC', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Consolas, 'Liberation Mono', monospace;
+  --font-brand: Georgia, 'Songti SC', 'Noto Serif SC', serif;
+
+  /* ── 动效 ─────────────────────────────────────────────────────────── */
+  --ease-out: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+[data-theme='system'] {
+  color-scheme: light dark;
+}
+
+/*
+ * Tailwind v4 工具类别名。`inline` 让生成的选择器直接引用上面的 var，
+ * 而不是在 :root 里再抄一份值 —— 主题切换（light-dark / color-scheme）才能生效。
+ */
+@theme inline {
+  --color-canvas: var(--bg);
+  --color-panel: var(--panel);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-hover: var(--hover);
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+
+  --color-ink: var(--text);
+  --color-muted: var(--text-muted);
+  --color-faint: var(--text-faint);
+
+  --color-accent: var(--accent);
+  --color-on-accent: var(--accent-contrast);
+  --color-focus: var(--focus-ring);
+
+  --color-danger: var(--danger);
+  --color-danger-text: var(--danger-text);
+  --color-success: var(--success);
+  --color-success-text: var(--success-text);
+  --color-warn: var(--warn);
+  --color-warn-text: var(--warn-text);
+  --color-info: var(--info);
+  --color-info-text: var(--info-text);
+
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-mono);
+  --font-brand: var(--font-brand);
+
+  --text-xs: 11px;
+  --text-xs--line-height: 1.5;
+  --text-sm: 12px;
+  --text-sm--line-height: 1.55;
+  --text-base: 13px;
+  --text-base--line-height: 1.55;
+  --text-md: 14px;
+  --text-md--line-height: 1.5;
+  --text-lg: 16px;
+  --text-lg--line-height: 1.4;
+  --text-xl: 20px;
+  --text-xl--line-height: 1.3;
+}
