@@ -25,6 +25,20 @@ GlideSelect、SquishSwitch、SpringCheck、RubberSegment、SwipeToast。源码�
 来源注释；交互逻辑不改，`src/components/ui/` 负责 token/图标适配，图标换成本仓内联 SVG，
 因此没有引入 hugeicons。
 
+布局 pilot 的五个组件（LineSidebar / MagicBento / ScrollStack / Stepper / SwipeRow）
+由 `tools/rb-add.mjs` 安装：
+
+```sh
+npm run rb:add -- <Name> --variant TS-TW [--install]
+npm run rb:list
+npm run rb:check      # 开发期工具，不接 lint/test-all/CI
+```
+
+`src/components/rb/manifest.json` 记录上游 JSON/文件的 sha256 与安装时间。MagicBento /
+Stepper / SwipeRow 的上游 hugeicons 依赖已换成本仓图标，因此实际只依赖 motion。
+Settings 的「动效」开关（`dstjit.effects`，默认开）与 `prefers-reduced-motion`
+会一起关闭入场/悬浮特效；两页分栏仍各自滚动、页面本身不出现整页滚动条。
+
 ## 开发
 
 ```sh

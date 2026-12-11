@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { QueryClientProvider } from '@tanstack/react-query'
 import './index.css'
 import { ErrorBoundary } from './app/ErrorBoundary'
+import { EffectsProvider } from './app/effects'
 import { queryClient } from './app/queryClient'
 import { AppRouter } from './app/routes'
 import { ThemeProvider } from './app/theme'
@@ -13,8 +14,10 @@ createRoot(document.getElementById('root')!).render(
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
-          <AppRouter />
-          <ToastHost />
+          <EffectsProvider>
+            <AppRouter />
+            <ToastHost />
+          </EffectsProvider>
         </ThemeProvider>
       </QueryClientProvider>
     </ErrorBoundary>

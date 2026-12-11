@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { NavLink, Outlet } from 'react-router-dom'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   ArchiveIcon,
@@ -10,8 +10,10 @@ import {
   SettingsIcon,
 } from '../components/icons'
 import { ThemeSwitch } from '../components/ui/ThemeSwitch'
+import LineSidebar from '../components/rb/LineSidebar/LineSidebar'
 import { cn } from '../lib/format'
 import { MOCK_ENABLED, MOCK_CHANGED_EVENT, isMockFailEnabled, setMockFailEnabled } from '../mocks/control'
+import { useEffects } from './effects'
 
 const NAV = [
   { to: '/', label: '监控', icon: MonitorIcon, end: true },
@@ -100,29 +102,32 @@ function MockChip() {
 }
 
 function Sidebar() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const effects = useEffects()
+  const activeIndex = NAV.findIndex((item) =>
+    item.end ? location.pathname === item.to : location.pathname.startsWith(item.to),
+  )
   return (
     <aside className="hidden min-h-0 flex-col gap-1 overflow-auto rounded-xl border border-line bg-transparent p-2 min-[901px]:flex">
-      <nav aria-label="主导航" className="flex flex-col gap-1">
-        {NAV.map(({ to, label, icon: Icon, end }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end={end}
-            className={({ isActive }) =>
-              cn(
-                'relative flex min-h-9 items-center gap-2.5 rounded-lg border px-3 text-base transition-[background,color] duration-150',
-                isActive &&
-                  "border-line bg-hover/70 font-semibold text-ink before:absolute before:top-2 before:bottom-2 before:left-0 before:w-[3px] before:rounded-full before:bg-accent before:content-['']",
-                !isActive &&
-                  'border-transparent text-muted hover:bg-hover/25 hover:text-ink',
-              )
-            }
-          >
-            <Icon size={15} />
-            {label}
-          </NavLink>
-        ))}
-      </nav>
+      <LineSidebar
+        key={activeIndex}
+        items={NAV.map((item) => item.label)}
+        defaultActive={activeIndex >= 0 ? activeIndex : 0}
+        onItemClick={(index) => navigate(NAV[index]?.to ?? '/')}
+        ariaLabel="主导航"
+        accentColor="var(--accent)"
+        textColor="var(--text-muted)"
+        markerColor="var(--border-strong)"
+        showIndex={false}
+        fontSize={0.8125}
+        itemGap={4}
+        markerLength={14}
+        proximityRadius={effects.motionEnabled ? 80 : 0}
+        maxShift={effects.motionEnabled ? 4 : 0}
+        smoothing={effects.motionEnabled ? 100 : 1}
+        className="w-full"
+      />
 
       <div className="mt-auto border-t border-line pt-2">
         <div className="flex items-center gap-2 px-1">

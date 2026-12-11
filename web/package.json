@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "rb:add": "node tools/rb-add.mjs",
+    "rb:list": "node tools/rb-add.mjs list",
+    "rb:check": "node tools/rb-add.mjs check"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.104.1",

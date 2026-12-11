@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useStateQuery } from '../../app/queries'
-import { AlertIcon, RefreshIcon, UsersIcon } from '../../components/icons'
+import { AlertIcon, PlayIcon, RefreshIcon, StopIcon, UsersIcon } from '../../components/icons'
+import { useTheme } from '../../app/theme-context'
+import { useMediaQuery } from '../../lib/useMediaQuery'
 import { Badge } from '../../components/ui/Badge'
 import { Button, IconButton } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
@@ -14,6 +16,7 @@ import { api } from '../../lib/api/endpoints'
 import type { GiveResponse, Item, Player } from '../../lib/api/types'
 import { cn } from '../../lib/format'
 import { iconUrl, itemInitial } from './itemIcon'
+import SwipeRow from '../../components/rb/SwipeRow/SwipeRow'
 
 /** 发物品的单一入口；以后命令模板变化只改这里。 */
 async function giveItem(userid: string, shard: string, prefab: string, count = 1) {
@@ -27,6 +30,8 @@ function statusMessage(error: unknown): string {
 
 export function RoleConsole() {
   const queryClient = useQueryClient()
+  const theme = useTheme()
+  const desktop = useMediaQuery('(min-width: 901px)')
   const state = useStateQuery()
   const running = state.data?.running ?? false
   const [autoRefresh, setAutoRefresh] = useState(true)
@@ -109,6 +114,8 @@ export function RoleConsole() {
         : playersQuery.error instanceof ApiError && playersQuery.error.status === 504
           ? '专服未在 3 秒内回执'
           : '玩家列表读取失败'
+  const accent = theme.mode === 'dark' ? '#dedede' : '#171717'
+  const danger = '#c0242c'
 
   return (
     <Card className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -179,47 +186,71 @@ export function RoleConsole() {
                   !player.onworld && 'opacity-55',
                 )}
               >
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold text-ink" title={player.name}>
-                    {player.name || player.userid}
-                  </span>
-                  {player.admin ? <Badge tone="warn">ADMIN</Badge> : null}
-                  <Badge tone="info" className="ml-auto shrink-0">
-                    {player.shard}
-                  </Badge>
-                </div>
-                <p className="mt-0.5 truncate font-mono text-[10px] text-faint" title={player.userid}>
-                  {player.userid}
-                </p>
-                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
-                  <span className="rounded border border-line px-1 text-muted">{player.prefab}</span>
-                  <span className={player.onworld ? 'text-success-text' : 'text-faint'}>
-                    {player.onworld ? 'onworld' : 'offworld'}
-                  </span>
-                </div>
-                <div className="mt-1.5 flex gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      setItemPlayer(player)
-                      setItemSearch('')
-                      setGiveError(null)
+                {desktop ? (
+                  <>
+                    <PlayerBody player={player} />
+                    <div className="mt-1.5 flex gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setItemPlayer(player)
+                          setItemSearch('')
+                          setGiveError(null)
+                        }}
+                      >
+                        操作
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => {
+                          setKickTarget(player)
+                          setKickError(null)
+                        }}
+                      >
+                        踢出
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <SwipeRow
+                    className="rb-swipe-row"
+                    actions={[
+                      {
+                        id: 'operate',
+                        label: '操作',
+                        icon: <PlayIcon size={16} />,
+                        color: accent,
+                      },
+                      {
+                        id: 'kick',
+                        label: '踢出',
+                        icon: <StopIcon size={16} />,
+                        color: danger,
+                      },
+                    ]}
+                    actionColor={accent}
+                    rowColor="transparent"
+                    drawerColor="var(--surface)"
+                    textColor="var(--text)"
+                    height={86}
+                    radius={10}
+                    fullSwipe={false}
+                    onAction={(action) => {
+                      if (action.id === 'operate') {
+                        setItemPlayer(player)
+                        setItemSearch('')
+                        setGiveError(null)
+                      } else {
+                        setKickTarget(player)
+                        setKickError(null)
+                      }
                     }}
                   >
-                    操作
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={() => {
-                      setKickTarget(player)
-                      setKickError(null)
-                    }}
-                  >
-                    踢出
-                  </Button>
-                </div>
+                    <PlayerBody player={player} />
+                  </SwipeRow>
+                )}
               </div>
             ))}
           </div>
@@ -314,6 +345,31 @@ export function RoleConsole() {
   )
 }
 
+function PlayerBody({ player }: { player: Player }) {
+  return (
+    <div className="min-w-0 flex-1">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span className="truncate text-sm font-semibold text-ink" title={player.name}>
+          {player.name || player.userid}
+        </span>
+        {player.admin ? <Badge tone="warn">ADMIN</Badge> : null}
+        <Badge tone="info" className="ml-auto shrink-0">
+          {player.shard}
+        </Badge>
+      </div>
+      <p className="mt-0.5 truncate font-mono text-[10px] text-faint" title={player.userid}>
+        {player.userid}
+      </p>
+      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+        <span className="rounded border border-line px-1 text-muted">{player.prefab}</span>
+        <span className={player.onworld ? 'text-success-text' : 'text-faint'}>
+          {player.onworld ? 'onworld' : 'offworld'}
+        </span>
+      </div>
+    </div>
+  )
+}
+
 function ItemTile({
   item,
   disabled,
@@ -331,7 +387,7 @@ function ItemTile({
       disabled={disabled}
       onClick={onClick}
       title={`${item.name_en} / ${item.prefab}`}
-      className="group flex min-w-0 flex-col items-center gap-1 rounded-lg border border-line p-1.5 text-center transition-colors hover:bg-hover/25 disabled:cursor-not-allowed disabled:opacity-50"
+      className="rb-item-tile group flex min-w-0 flex-col items-center gap-1 rounded-lg border border-line p-1.5 text-center transition-colors hover:bg-hover/25 disabled:cursor-not-allowed disabled:opacity-50"
     >
       {url && !broken ? (
         <img

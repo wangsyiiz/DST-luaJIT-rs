@@ -1,4 +1,5 @@
 import { useMemo, type ReactNode } from 'react'
+import { useMediaQuery } from '../lib/useMediaQuery'
 import {
   CartesianGrid,
   Legend,
@@ -10,6 +11,8 @@ import {
   YAxis,
 } from 'recharts'
 import { useMetricsQuery, useStateQuery } from '../app/queries'
+import { useEffects } from '../app/effects'
+import { useTheme } from '../app/theme-context'
 import { CpuIcon, MemoryIcon, RefreshIcon } from '../components/icons'
 import { Badge, StatusDot } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
@@ -17,6 +20,7 @@ import { Card, CardHeader } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
 import { ErrorBanner, ErrorState } from '../components/ui/State'
 import { ControlConsole } from '../features/control/ControlConsole'
+import MagicBento from '../components/rb/MagicBento/MagicBento'
 import { ShardSelectionProvider } from '../features/control/ShardSelection'
 import { LogsPanel } from '../features/monitor/LogsPanel'
 import { RoleConsole } from '../features/monitor/RoleConsole'
@@ -37,7 +41,15 @@ const CHART_COLORS = [
 export function MonitorPage() {
   const state = useStateQuery()
   const metrics = useMetricsQuery(WINDOW_SECONDS)
+  const wide = useMediaQuery('(min-width: 1400px)')
+  const theme = useTheme()
+  const effects = useEffects()
   const running = state.data?.running ?? false
+  const dark =
+    theme.mode === 'dark' ||
+    (theme.mode === 'system' &&
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches)
 
   if (state.error && !state.data) {
     return (
@@ -86,48 +98,89 @@ export function MonitorPage() {
               <ErrorBanner message={describeError(state.error)} onRetry={() => void state.refetch()} />
             ) : null}
 
-            <div className="grid min-h-[360px] flex-1 gap-3 lg:grid-cols-2">
-              <ChartCard
-                id="chart-cpu"
-                title="CPU"
-                subtitle="每个 shard 一条线；相对单核，100% = 一个核跑满"
-                icon={<CpuIcon size={15} />}
-                samples={metrics.data?.samples}
-                dataKey="cpu"
-                unit="%"
-                pending={metrics.isPending}
-                error={metrics.error ? describeError(metrics.error) : null}
-                onRetry={() => void metrics.refetch()}
-              />
-              <ChartCard
-                id="chart-rss"
-                title="RSS"
-                subtitle="每个 shard 一条线；常驻内存"
-                icon={<MemoryIcon size={15} />}
-                samples={metrics.data?.samples}
-                dataKey="rss"
-                unit="MB"
-                pending={metrics.isPending}
-                error={metrics.error ? describeError(metrics.error) : null}
-                onRetry={() => void metrics.refetch()}
-              />
-            </div>
-
-            <ControlConsole />
+            <MagicBento
+              items={[
+                {
+                  id: 'cpu',
+                  content: (
+                    <ChartCard
+                      id="chart-cpu"
+                      title="CPU"
+                      subtitle="每个 shard 一条线；相对单核，100% = 一个核跑满"
+                      icon={<CpuIcon size={15} />}
+                      samples={metrics.data?.samples}
+                      dataKey="cpu"
+                      unit="%"
+                      pending={metrics.isPending}
+                      error={metrics.error ? describeError(metrics.error) : null}
+                      onRetry={() => void metrics.refetch()}
+                    />
+                  ),
+                  colSpan: 1,
+                  rowSpan: 2,
+                },
+                {
+                  id: 'rss',
+                  content: (
+                    <ChartCard
+                      id="chart-rss"
+                      title="RSS"
+                      subtitle="每个 shard 一条线；常驻内存"
+                      icon={<MemoryIcon size={15} />}
+                      samples={metrics.data?.samples}
+                      dataKey="rss"
+                      unit="MB"
+                      pending={metrics.isPending}
+                      error={metrics.error ? describeError(metrics.error) : null}
+                      onRetry={() => void metrics.refetch()}
+                    />
+                  ),
+                  colSpan: 1,
+                  rowSpan: 2,
+                },
+                {
+                  id: 'control',
+                  content: <ControlConsole />,
+                  colSpan: 2,
+                  rowSpan: 1,
+                },
+              ]}
+              columns={2}
+              rowHeight={320}
+              gap={12}
+              radius={12}
+              theme={dark ? 'dark' : 'light'}
+              glowColor={dark ? '#dedede' : '#8f8f8f'}
+              enableBorderGlow={effects.motionEnabled}
+              enableSpotlight={effects.motionEnabled}
+              spotlightRadius={260}
+              enableStars={effects.motionEnabled}
+              particleCount={18}
+              enableTilt={false}
+              enableMagnetism={false}
+              clickEffect={false}
+              intro={effects.motionEnabled}
+              disableAnimations={!effects.motionEnabled}
+              className="rb-magic-bento"
+            />
           </div>
 
           <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-hidden">
             <div className="min-h-[560px] min-w-0 flex-1 min-[1200px]:min-h-0">
               <LogsPanel />
             </div>
-            <div className="min-h-[240px] min-[1400px]:hidden">
-              <RoleConsole />
-            </div>
+            {wide ? null : (
+              <div className="min-h-[240px]">
+                <RoleConsole />
+              </div>
+            )}
           </div>
 
-          <div className="hidden min-h-0 min-w-0 min-[1400px]:block">
-            <RoleConsole />
-          </div>
+          {wide ? (
+            <div className="min-h-0 min-w-0">
+              <RoleConsole />
+            </div>
+          ) : null}
         </div>
       </div>
       </div>

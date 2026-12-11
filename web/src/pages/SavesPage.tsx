@@ -1,12 +1,13 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useActiveSaveQuery, useSavesQuery } from '../app/queries'
+import { useEffects } from '../app/effects'
 import { ArchiveIcon, RefreshIcon } from '../components/icons'
 import { Badge, StatusDot } from '../components/ui/Badge'
 import { Button, IconButton } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
-import { SegmentedTabs } from '../components/ui/SegmentedTabs'
+import ScrollStack, { ScrollStackItem } from '../components/rb/ScrollStack/ScrollStack'
 import { EmptyState, ErrorBanner, ErrorState, SkeletonRows } from '../components/ui/State'
 import { toast } from '../components/ui/toast'
 import { SaveConfigPanel } from '../features/saves/SaveConfigPanel'
@@ -19,8 +20,8 @@ export function SavesPage() {
   const queryClient = useQueryClient()
   const saves = useSavesQuery()
   const active = useActiveSaveQuery()
+  const effects = useEffects()
   const [selected, setSelected] = useState<string | null>(null)
-  const [tab, setTab] = useState('cluster')
   const [notice, setNotice] = useState<{ tone: 'success' | 'warn'; text: string } | null>(null)
 
   const list = saves.data ?? []
@@ -31,8 +32,12 @@ export function SavesPage() {
         ? active.data
         : (list.find((save) => save.size_mb > 0)?.cluster ?? list[0]?.cluster ?? null)
   const selectedSave = list.find((save) => save.cluster === derived) ?? null
-  const activeTab =
-    tab === 'cluster' || selectedSave?.shards.some((shard) => shard.name === tab) ? tab : 'cluster'
+  const configPanels = selectedSave
+    ? [
+        { key: 'cluster', shard: null as string | null },
+        ...selectedSave.shards.map((shard) => ({ key: shard.name, shard: shard.name })),
+      ]
+    : []
 
   const apply = useMutation({
     mutationFn: (cluster: string) => api.applySave(cluster),
@@ -166,19 +171,6 @@ export function SavesPage() {
                       </span>
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <SegmentedTabs
-                        ariaLabel="选择配置文件"
-                        items={[
-                          { value: 'cluster', label: 'cluster.ini', badge: '集群' },
-                          ...selectedSave.shards.map((shard) => ({
-                            value: shard.name,
-                            label: `${shard.name} · server.ini`,
-                            badge: shard.is_master ? 'master' : 'shard',
-                          })),
-                        ]}
-                        value={activeTab}
-                        onChange={setTab}
-                      />
                       {!selectedSave.active ? (
                         <Button
                           size="sm"
@@ -196,11 +188,34 @@ export function SavesPage() {
                       )}
                     </div>
                   </div>
-                  <SaveConfigPanel
-                    key={`${selectedSave.cluster}:${activeTab}`}
-                    cluster={selectedSave.cluster}
-                    shard={activeTab === 'cluster' ? null : activeTab}
-                  />
+                  {effects.motionEnabled ? (
+                    <ScrollStack
+                      useWindowScroll={false}
+                      smoothScroll
+                      snap={false}
+                      className="min-h-0 flex-1 rb-save-stack"
+                      itemDistance={48}
+                      itemStackDistance={12}
+                      stackPosition="8%"
+                      itemScale={0.02}
+                      baseScale={0.96}
+                      dimAmount={0.08}
+                    >
+                      {configPanels.map((panel) => (
+                        <ScrollStackItem key={panel.key} itemClassName="rb-scroll-card">
+                          <SaveConfigPanel cluster={selectedSave.cluster} shard={panel.shard} />
+                        </ScrollStackItem>
+                      ))}
+                    </ScrollStack>
+                  ) : (
+                    <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2">
+                      {configPanels.map((panel) => (
+                        <div key={panel.key} className="rounded-xl border border-line bg-transparent">
+                          <SaveConfigPanel cluster={selectedSave.cluster} shard={panel.shard} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </Card>
               ) : (
                 <Card className="grid min-h-0 place-items-center overflow-hidden">

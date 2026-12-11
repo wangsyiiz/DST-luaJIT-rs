@@ -19,7 +19,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.theme = mode
     try {
-      localStorage.setItem(THEME_KEY, mode)
+      if (mode === 'system') localStorage.removeItem(THEME_KEY)
+      else localStorage.setItem(THEME_KEY, mode)
     } catch {
       // ignore
     }

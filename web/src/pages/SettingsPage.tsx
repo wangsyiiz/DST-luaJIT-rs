@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useConfigQuery } from '../app/queries'
-import { useTheme, type ThemeMode } from '../app/theme-context'
+import { useTheme } from '../app/theme-context'
+import { useEffects } from '../app/effects'
 import { PlugIcon, RefreshIcon, SettingsIcon } from '../components/icons'
 import {
   DangerConfirmDialog,
@@ -13,7 +14,8 @@ import { Badge, type Tone } from '../components/ui/Badge'
 import { Button, IconButton } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
-import { SegmentedTabs } from '../components/ui/SegmentedTabs'
+import { Toggle } from '../components/ui/Field'
+import Stepper, { Step } from '../components/rb/Stepper/Stepper'
 import { ErrorBanner, ErrorState, LoadingBlock } from '../components/ui/State'
 import { toast } from '../components/ui/toast'
 import { api } from '../lib/api/endpoints'
@@ -28,6 +30,7 @@ const DOCTOR_TONE: Record<DoctorStatus, Tone> = {
 
 export function SettingsPage() {
   const theme = useTheme()
+  const effects = useEffects()
   const queryClient = useQueryClient()
   const config = useConfigQuery()
   const schema = useQuery({
@@ -40,6 +43,13 @@ export function SettingsPage() {
   const [result, setResult] = useState<WriteResponse | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [step, setStep] = useState(1)
+  const basicFields = fields.filter((field) => !field.path && field.type !== 'map')
+  const pathFields = fields.filter((field) => field.path)
+  const advancedFields = fields.filter((field) => field.type === 'map')
+  const stepFields = step === 1 ? basicFields : step === 2 ? pathFields : advancedFields
+  const stepHasErrors = stepFields.some((field) => Boolean(draft.errors[field.key]))
+  const nextDisabled = stepHasErrors || (step === 3 && draft.changes.length === 0)
 
   const save = useMutation({
     mutationFn: () => api.putConfig(draft.valuesForSubmit),
@@ -96,18 +106,19 @@ export function SettingsPage() {
       <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4">
         <div className="mx-auto flex max-w-4xl flex-col gap-3">
           <Card className="overflow-hidden">
-            <CardHeader title="外观" subtitle="主题会立即生效并保存在本机" />
-            <div className="p-3.5">
-              <SegmentedTabs
-                ariaLabel="主题"
-                items={[
-                  { value: 'system', label: '跟随系统' },
-                  { value: 'light', label: '浅色' },
-                  { value: 'dark', label: '深色' },
-                ]}
-                value={theme.mode}
-                onChange={(next) => theme.setMode(next as ThemeMode)}
-              />
+            <CardHeader title="外观" subtitle="主题在右上角切换；动效开关即时生效" />
+            <div className="flex flex-wrap items-center gap-3 p-3.5">
+              <label className="flex items-center gap-2 text-sm text-muted">
+                <Toggle
+                  checked={effects.enabled}
+                  onChange={effects.setEnabled}
+                  label="UI 动效"
+                />
+                动效
+              </label>
+              <span className="text-sm text-faint">
+                关闭后 MagicBento / ScrollStack / Stepper 入场与悬浮特效退回静态；系统 reduced-motion 同样生效。
+              </span>
             </div>
           </Card>
 
@@ -148,30 +159,97 @@ export function SettingsPage() {
               ) : config.isPending || schema.isPending ? (
                 <LoadingBlock label="读取 /api/config 与 schema…" />
               ) : (
-                <div className="flex flex-col gap-3">
-                  {saveError ? <ErrorBanner message={saveError} /> : null}
-                  {result ? <WriteResultPanel result={result} /> : null}
-                  <SchemaForm
-                    fields={fields}
-                    current={draft.current}
-                    errors={draft.errors}
-                    onChange={draft.setValue}
-                    disabled={save.isPending}
-                  />
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-                    <p className="text-sm text-faint">
-                      只提交改动过的键；路径类字段由后端做存在性校验（不存在返回 400）。
-                    </p>
-                    <Button
-                      variant="primary"
-                      loading={save.isPending}
-                      disabled={draft.changes.length === 0 || Object.keys(draft.errors).length > 0}
-                      onClick={requestSave}
-                    >
-                      保存配置 {draft.changes.length > 0 ? `(${draft.changes.length})` : ''}
-                    </Button>
-                  </div>
-                </div>
+                <Stepper
+                  step={step}
+                  onStepChange={setStep}
+                  onFinalStepCompleted={() => {
+                    requestSave()
+                    setStep(4)
+                  }}
+                  indicator="numbers"
+                  orientation="horizontal"
+                  transition={effects.motionEnabled ? 'slide' : 'none'}
+                  linear
+                  frame={false}
+                  radius={12}
+                  width="100%"
+                  theme={theme.mode === 'dark' ? 'dark' : 'light'}
+                  backButtonText="上一步"
+                  nextButtonText="下一步"
+                  completeButtonText={save.isPending ? '保存中…' : '保存配置'}
+                  nextButtonProps={{ disabled: nextDisabled }}
+                  showFooter
+                  style={
+                    {
+                      '--stepper-frame': 'transparent',
+                      '--stepper-frame-edge': 'var(--border)',
+                      '--stepper-frame-highlight': 'transparent',
+                      '--stepper-frame-shadow': 'none',
+                      '--stepper-tile': 'transparent',
+                      '--stepper-tile-edge': 'var(--border)',
+                      '--stepper-tile-highlight': 'transparent',
+                      '--stepper-tile-shadow': 'none',
+                      '--stepper-well': 'transparent',
+                      '--stepper-track': 'var(--border)',
+                      '--stepper-ink': 'var(--text)',
+                      '--stepper-muted': 'var(--text-muted)',
+                      '--stepper-faint': 'var(--text-faint)',
+                      '--stepper-ring': 'var(--focus-ring)',
+                      '--stepper-solid': 'var(--accent)',
+                      '--stepper-solid-ink': 'var(--accent-contrast)',
+                      '--stepper-hover-fill': 'var(--hover)',
+                      '--stepper-hover': 'none',
+                      '--stepper-solid-hover': 'none',
+                      '--stepper-press': 'none',
+                    } as CSSProperties
+                  }
+                  completedContent={
+                    <div className="flex flex-col gap-3 p-3">
+                      {save.isPending ? (
+                        <LoadingBlock label="保存中…" />
+                      ) : saveError ? (
+                        <ErrorBanner message={saveError} />
+                      ) : result ? (
+                        <WriteResultPanel result={result} />
+                      ) : (
+                        <p className="text-sm text-muted">已保存。</p>
+                      )}
+                      <div>
+                        <Button variant="secondary" onClick={() => setStep(3)}>
+                          返回修改
+                        </Button>
+                      </div>
+                    </div>
+                  }
+                >
+                  <Step title="基础" description="VM 与行为">
+                    <SchemaForm
+                      fields={basicFields}
+                      current={draft.current}
+                      errors={draft.errors}
+                      onChange={draft.setValue}
+                      disabled={save.isPending}
+                    />
+                  </Step>
+                  <Step title="路径" description="安装与存档路径">
+                    <SchemaForm
+                      fields={pathFields}
+                      current={draft.current}
+                      errors={draft.errors}
+                      onChange={draft.setValue}
+                      disabled={save.isPending}
+                    />
+                  </Step>
+                  <Step title="高级" description="relocations">
+                    <SchemaForm
+                      fields={advancedFields}
+                      current={draft.current}
+                      errors={draft.errors}
+                      onChange={draft.setValue}
+                      disabled={save.isPending}
+                    />
+                  </Step>
+                </Stepper>
               )}
             </div>
           </Card>

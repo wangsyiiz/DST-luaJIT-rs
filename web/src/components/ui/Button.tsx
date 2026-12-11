@@ -44,8 +44,8 @@ export function Button({
       type={type}
       disabled={disabled || loading}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-lg border font-medium whitespace-nowrap transition-[background-color,border-color,opacity,transform] duration-150 select-none',
-        'disabled:cursor-not-allowed disabled:opacity-50 active:scale-[0.985]',
+        'inline-flex shrink-0 items-center justify-center rounded-lg border font-medium whitespace-nowrap transition-[background-color,border-color,opacity] duration-150 select-none',
+        'disabled:cursor-not-allowed disabled:opacity-50',
         VARIANTS[variant],
         SIZES[size],
         className,
@@ -70,7 +70,7 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cn(
-        'inline-flex size-8 items-center justify-center rounded-lg border border-line/70 bg-transparent text-muted transition-[background-color,border-color,color,transform] duration-150 hover:border-line-strong hover:bg-hover/35 hover:text-ink active:scale-[0.97] active:bg-hover/45 active:text-ink disabled:pointer-events-none disabled:opacity-40',
+        'inline-flex size-8 items-center justify-center rounded-lg border border-line/70 bg-transparent text-muted transition-[background-color,border-color,color] duration-150 hover:border-line-strong hover:bg-hover/35 hover:text-ink active:bg-hover/45 active:text-ink disabled:pointer-events-none disabled:opacity-40',
         className,
       )}
       {...rest}

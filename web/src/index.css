@@ -166,3 +166,39 @@ dialog[open] {
 .rb-theme-switch button > span:first-child {
   border: 1px solid var(--border-strong);
 }
+
+/* MagicBento is used as a layout grid; the inner panels keep our borders. */
+.rb-magic-bento .magic-bento__card {
+  border-radius: 12px;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.rb-magic-bento .magic-bento__content {
+  padding: 0 !important;
+  gap: 0 !important;
+}
+
+.rb-magic-bento .magic-bento__content > * {
+  height: 100%;
+}
+
+.rb-scroll-card {
+  height: auto !important;
+  padding: 0 !important;
+  border: 1px solid var(--border);
+  border-radius: 12px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  overflow: hidden;
+}
+
+/* Disabled still has to be readable (master is locked, not hidden). */
+.rb-spring-check:disabled {
+  opacity: 0.8;
+}
+
+.rb-item-tile {
+  content-visibility: auto;
+  contain-intrinsic-size: 64px;
+}

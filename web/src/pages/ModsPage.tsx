@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useActiveSaveQuery, useSavesQuery } from '../app/queries'
+import { useTheme } from '../app/theme-context'
+import { useMediaQuery } from '../lib/useMediaQuery'
 import { DownloadIcon, PuzzleIcon, RefreshIcon, TrashIcon } from '../components/icons'
 import { Badge } from '../components/ui/Badge'
 import { Button, IconButton } from '../components/ui/Button'
@@ -14,9 +16,12 @@ import { api } from '../lib/api/endpoints'
 import { describeError } from '../lib/api/client'
 import type { ModRecord } from '../lib/api/types'
 import { cn, formatKB } from '../lib/format'
+import SwipeRow from '../components/rb/SwipeRow/SwipeRow'
 
 export function ModsPage() {
   const queryClient = useQueryClient()
+  const theme = useTheme()
+  const desktop = useMediaQuery('(min-width: 901px)')
   const mods = useQuery({
     queryKey: ['mods'],
     queryFn: ({ signal }) => api.mods(signal),
@@ -45,6 +50,7 @@ export function ModsPage() {
 
   const effectivePicked = picked.filter((name) => shards.includes(name))
   const targets = enable ? (allShards ? ['all'] : effectivePicked) : []
+  const accent = theme.mode === 'dark' ? '#dedede' : '#171717'
 
   const add = useMutation({
     mutationFn: async () => {
@@ -220,7 +226,7 @@ export function ModsPage() {
                 title="还没有模组"
                 description="用上面的表单登记一个 modid。下载文件仍走 `dstjit mod add`；这里只管理登记与 enabled。"
               />
-            ) : (
+            ) : desktop ? (
               <div className="scroll-slim overflow-x-auto">
                 <table className="w-full min-w-[720px] text-sm">
                   <thead className="bg-transparent text-xs tracking-wide text-faint">
@@ -296,6 +302,77 @@ export function ModsPage() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+            ) : (
+              <div className="divide-y divide-line">
+                {mods.data?.mods.map((mod) => (
+                  <SwipeRow
+                    key={mod.id}
+                    className="rb-swipe-row"
+                    actions={[
+                      ...(mod.installed
+                        ? []
+                        : [
+                            {
+                              id: 'download',
+                              label: '下载',
+                              icon: <DownloadIcon size={16} />,
+                              color: accent,
+                            },
+                          ]),
+                      {
+                        id: 'delete',
+                        label: '删除',
+                        icon: <TrashIcon size={16} />,
+                        color: '#c0242c',
+                      },
+                    ]}
+                    actionColor={accent}
+                    rowColor="transparent"
+                    drawerColor="var(--surface)"
+                    textColor="var(--text)"
+                    height={106}
+                    radius={10}
+                    fullSwipe={false}
+                    onAction={(action) => {
+                      if (action.id === 'download') download.mutate(mod)
+                      else {
+                        setDeleting(mod)
+                        setPurge(false)
+                        setDeleteError(null)
+                      }
+                    }}
+                  >
+                    <div className="min-w-0 flex-1 py-1">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-semibold text-ink">
+                          {mod.name || '（无名字）'}
+                        </span>
+                        <Badge tone={mod.installed ? 'success' : 'warn'} className="ml-auto">
+                          {mod.installed ? '已下载' : '未下载'}
+                        </Badge>
+                      </div>
+                      <p className="mt-0.5 font-mono text-[10px] text-faint">
+                        {mod.id} · {formatKB(mod.size_kb)}
+                      </p>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {(shards.length > 0 ? shards : Object.keys(mod.enabled)).map((shard) => (
+                          <span
+                            key={shard}
+                            className={cn(
+                              'rounded border px-1.5 py-px text-xs',
+                              mod.enabled[shard]
+                                ? 'border-success/30 bg-success/10 text-success-text'
+                                : 'border-line bg-transparent text-faint',
+                            )}
+                          >
+                            {shard} {mod.enabled[shard] ? '开' : '关'}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </SwipeRow>
+                ))}
               </div>
             )}
           </Card>

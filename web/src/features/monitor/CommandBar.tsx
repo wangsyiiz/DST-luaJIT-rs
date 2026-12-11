@@ -293,7 +293,6 @@ export function CommandBar({ shard, shards }: { shard: string | null; shards: Co
             {shards.map((item) => (
               <option key={item.name} value={item.name}>
                 {item.name}
-                {item.is_master ? ' (master)' : ''}
               </option>
             ))}
           </Select>
