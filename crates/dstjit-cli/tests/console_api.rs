@@ -123,12 +123,18 @@ struct Serve {
     addr: SocketAddr,
 }
 
+/// 串行化「选空闲端口 → spawn serve → 绑定完成」，避免并行测试抢到同一端口。
+static SERVE_SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
 impl Serve {
     fn spawn(server: &Path, saves_root: &Path, extra: &[&str]) -> Self {
         Self::spawn_env(server, saves_root, extra, &[])
     }
 
     fn spawn_env(server: &Path, saves_root: &Path, extra: &[&str], envs: &[(&str, &str)]) -> Self {
+        let _spawn_guard = SERVE_SPAWN_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let addr = SocketAddr::from(([127, 0, 0, 1], free_port()));
         let mut command = Command::new(env!("CARGO_BIN_EXE_dstjit"));
         command
@@ -769,6 +775,9 @@ fn static_cache_headers_by_path() {
 #[test]
 fn non_loopback_bind_logs_warn() {
     let fixture = Fixture::new("bind");
+    let _spawn_guard = SERVE_SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
     let port = free_port();
     let server = Command::new(env!("CARGO_BIN_EXE_dstjit"))
         .arg("serve")
