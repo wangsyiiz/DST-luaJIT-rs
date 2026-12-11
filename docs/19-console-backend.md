@@ -189,6 +189,10 @@ register_plugin(Box::new(MyPlugin));
   **200** `text/plain` 的“前端未构建”，不会 500。
 - 其他非 `/api/` 路径按扩展名返回 `dist` 中的文件；拒绝 `..` 与绝对路径，
   找不到返回 404。`/api/` 下的未知路径始终 404。
+- 缓存头：`/` 与 `index.html`（含“前端未构建”文本）一律
+  `Cache-Control: no-store` + `Pragma: no-cache`；`/assets/*` 或文件名带
+  内容哈希的静态文件用 `public, max-age=31536000, immutable`；其余无哈希
+  静态文件用 `public, max-age=300`。JSON API 不加缓存头。
 
 ## 依赖与测试
 

@@ -1,5 +1,6 @@
 //! 17a：`dstjit serve` 后端 API 端到端用例（假可执行文件，不依赖真专服）。
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -175,6 +176,10 @@ impl Serve {
         http(self.addr, method, path, body)
     }
 
+    fn headers(&self, method: &str, path: &str) -> (u16, HashMap<String, String>) {
+        http_headers(self.addr, method, path)
+    }
+
     fn stop_capture(mut self) -> String {
         let Some(mut child) = self.child.take() else {
             return String::new();
@@ -220,6 +225,37 @@ fn try_http(
 
 fn http(addr: SocketAddr, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
     try_http(addr, method, path, body).unwrap_or_else(|e| panic!("HTTP {method} {path}: {e}"))
+}
+
+fn http_headers(addr: SocketAddr, method: &str, path: &str) -> (u16, HashMap<String, String>) {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("response header terminator");
+    let headers = String::from_utf8_lossy(&response[..split]).into_owned();
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .expect("status code");
+    let mut map = HashMap::new();
+    for line in headers.lines().skip(1) {
+        if let Some((key, value)) = line.split_once(':') {
+            map.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+    }
+    (status, map)
 }
 
 fn parse_response(bytes: &[u8]) -> (u16, String) {
@@ -659,6 +695,13 @@ fn static_root_without_index_is_200_text() {
     let (status, body) = serve.http("GET", "/", None);
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("前端未构建"), "{body}");
+    let (status, headers) = serve.headers("GET", "/");
+    assert_eq!(status, 200);
+    assert_eq!(
+        headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+    assert_eq!(headers.get("pragma").map(String::as_str), Some("no-cache"));
 }
 
 #[test]
@@ -675,6 +718,52 @@ fn static_root_serves_index_when_built() {
     let (status, body) = serve.http("GET", "/", None);
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("console"), "{body}");
+    let (status, headers) = serve.headers("GET", "/");
+    assert_eq!(status, 200);
+    assert_eq!(
+        headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+}
+
+#[test]
+fn static_cache_headers_by_path() {
+    let fixture = Fixture::new("cache");
+    let dist = fixture.root.join("dist");
+    fs::create_dir_all(dist.join("assets")).unwrap();
+    fs::write(dist.join("index.html"), "<h1>console</h1>\n").unwrap();
+    fs::write(dist.join("assets/app-1a2b3c4d.js"), "console.log(1)\n").unwrap();
+    fs::write(dist.join("icon.png"), b"png").unwrap();
+    fs::write(dist.join("app-1a2b3c4d.js"), "console.log(2)\n").unwrap();
+    let serve = Serve::spawn(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &["--static-dir", dist.to_str().unwrap()],
+    );
+
+    let (status, headers) = serve.headers("GET", "/assets/app-1a2b3c4d.js");
+    assert_eq!(status, 200);
+    let cache = headers
+        .get("cache-control")
+        .map(String::as_str)
+        .unwrap_or("");
+    assert!(cache.contains("immutable"), "{cache}");
+    assert!(cache.contains("max-age=31536000"), "{cache}");
+
+    let (status, headers) = serve.headers("GET", "/app-1a2b3c4d.js");
+    assert_eq!(status, 200);
+    let cache = headers
+        .get("cache-control")
+        .map(String::as_str)
+        .unwrap_or("");
+    assert!(cache.contains("immutable"), "{cache}");
+
+    let (status, headers) = serve.headers("GET", "/icon.png");
+    assert_eq!(status, 200);
+    assert_eq!(
+        headers.get("cache-control").map(String::as_str),
+        Some("public, max-age=300")
+    );
 }
 
 #[test]
