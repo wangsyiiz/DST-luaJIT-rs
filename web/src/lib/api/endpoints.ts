@@ -17,6 +17,11 @@ import type {
   PlayersResponse,
   PluginsResponse,
   SaveEntry,
+  Schedule,
+  SchedulePreviewResponse,
+  ScheduleRunResponse,
+  SchedulesResponse,
+  ScheduleWriteBody,
   SchemaResponse,
   ServerState,
   StartRequest,
@@ -159,6 +164,35 @@ export const api = {
 
   items(signal?: AbortSignal) {
     return request<ItemsResponse>('GET', '/api/items', { signal })
+  },
+
+  schedules(signal?: AbortSignal) {
+    return request<SchedulesResponse>('GET', '/api/schedules', { signal })
+  },
+
+  schedulePreview(cron: string, count = 3, signal?: AbortSignal) {
+    return request<SchedulePreviewResponse>('GET', '/api/schedules/preview', {
+      query: { cron, count },
+      signal,
+    })
+  },
+
+  createSchedule(body: ScheduleWriteBody) {
+    return request<Schedule>('POST', '/api/schedules', { body })
+  },
+
+  updateSchedule(id: string, body: Partial<ScheduleWriteBody>) {
+    return request<Schedule>('PUT', `/api/schedules/${encodeURIComponent(id)}`, { body })
+  },
+
+  deleteSchedule(id: string) {
+    return request<{ ok: boolean }>('DELETE', `/api/schedules/${encodeURIComponent(id)}`)
+  },
+
+  runSchedule(id: string) {
+    return request<ScheduleRunResponse>('POST', `/api/schedules/${encodeURIComponent(id)}/run`, {
+      body: {},
+    })
   },
 }
 

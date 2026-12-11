@@ -5,6 +5,7 @@ import {
   type InputHTMLAttributes,
   type ReactNode,
   type SelectHTMLAttributes,
+  type TextareaHTMLAttributes,
 } from 'react'
 import { cn } from '../../lib/format'
 import { AlertIcon } from '../icons'
@@ -71,6 +72,15 @@ export function TextInput({ className, ...props }: InputHTMLAttributes<HTMLInput
 
 export function NumberInput({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return <input type="number" className={cn(CONTROL, CONTROL_SIZE.md, 'tnum', className)} {...props} />
+}
+
+export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return (
+    <textarea
+      className={cn(CONTROL, 'min-h-[120px] resize-y py-2 leading-[1.6]', className)}
+      {...props}
+    />
+  )
 }
 
 export function Select({

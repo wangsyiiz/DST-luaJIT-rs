@@ -10,6 +10,10 @@ import type {
   ModRecord,
   Player,
   PlayersResponse,
+  Schedule,
+  SchedulePreviewResponse,
+  ScheduleRunResponse,
+  ScheduleWriteBody,
   SaveEntry,
   SchemaResponse,
   ValuesResponse,
@@ -583,6 +587,149 @@ export function playersResponse(): PlayersResponse {
     players: mockPlayers.map((player) => ({ ...player })),
     errors: PLAYERS_ERRORS.map((error) => ({ ...error })),
   }
+}
+
+/* ── 定时任务（17k） ─────────────────────────────────────────────── */
+
+export const mockSchedules: Schedule[] = [
+  {
+    id: 'sch_1a2b3c4d',
+    name: '每天凌晨存档',
+    type: 'lua',
+    cron: '0 4 * * *',
+    enabled: true,
+    target: { shard: 'master' },
+    script: 'c_save()',
+    created_at: nowSec() - 86400 * 7,
+    updated_at: nowSec() - 86400,
+    next_run: nowSec() + 3600,
+    last_run: { at: nowSec() - 7200, status: 'ok', error: null, output: '' },
+  },
+  {
+    id: 'sch_2b3c4d5e',
+    name: '每 10 分钟检查玩家',
+    type: 'lua',
+    cron: '*/10 * * * *',
+    enabled: true,
+    target: { shard: 'Caves' },
+    script: 'c_listallplayers()',
+    created_at: nowSec() - 86400 * 3,
+    updated_at: nowSec() - 600,
+    next_run: nowSec() + 420,
+    last_run: {
+      at: nowSec() - 300,
+      status: 'skipped',
+      error: 'console channel not found',
+      output: '',
+    },
+  },
+  {
+    id: 'sch_3c4d5e6f',
+    name: '每周重启',
+    type: 'lua',
+    cron: '0 3 * * 0',
+    enabled: false,
+    target: { shard: 'master' },
+    script: 'c_restart()',
+    created_at: nowSec() - 86400 * 14,
+    updated_at: nowSec() - 86400 * 2,
+    next_run: null,
+    last_run: {
+      at: nowSec() - 86400 * 2,
+      status: 'error',
+      error: 'console send failed: broken pipe',
+      output: '',
+    },
+  },
+  {
+    id: 'sch_4d5e6f70',
+    name: '整点公告',
+    type: 'lua',
+    cron: '0 * * * *',
+    enabled: true,
+    target: { shard: 'master' },
+    script: 'c_announce("整点报时")',
+    created_at: nowSec() - 86400 * 5,
+    updated_at: nowSec() - 3600,
+    next_run: nowSec() + 1800,
+    last_run: null,
+  },
+]
+
+export function schedulePreview(cron: string, count: number): SchedulePreviewResponse | { error: string; detail: string } {
+  const fields = cron.trim().split(/\s+/).filter(Boolean)
+  if (fields.length !== 5 && fields.length !== 6) {
+    return { error: 'invalid cron', detail: 'cron 必须是 5 或 6 段（秒 分 时 日 月 周）' }
+  }
+  const minute = fields.length === 6 ? fields[1] : fields[0]
+  const step = minute.startsWith('*/') ? Number(minute.slice(2)) : 0
+  const base = nowSec()
+  const interval = (step > 0 ? step * 60 : minute === '*' ? 60 : 3600) * 1000
+  return { next: Array.from({ length: count }, (_, index) => base + Math.round((interval * (index + 1)) / 1000)) }
+}
+
+export function runScheduleRecord(id: string): { result?: ScheduleRunResponse; error?: { status: number; message: string } } {
+  const schedule = mockSchedules.find((item) => item.id === id)
+  if (!schedule) return { error: { status: 404, message: `schedule not found: ${id}` } }
+  const pids = server.running ? Object.keys(server.pids) : []
+  const shard =
+    schedule.target.shard === 'master'
+      ? pids.find((name) => name.toLowerCase() === 'master') ?? pids[0]
+      : schedule.target.shard
+  let status: ScheduleRunResponse['status']
+  let error: string | null = null
+  if (!server.running) {
+    status = 'skipped'
+    error = 'no running instance'
+  } else if (!shard || !pids.includes(shard)) {
+    status = 'skipped'
+    error = 'console channel not found'
+  } else {
+    status = 'ok'
+  }
+  schedule.last_run = {
+    at: nowSec(),
+    status,
+    error,
+    output: status === 'ok' ? `> ${schedule.script.split('\n')[0]}` : '',
+  }
+  return { result: { status, error } }
+}
+
+export function createScheduleRecord(body: ScheduleWriteBody): Schedule {
+  const record: Schedule = {
+    id: `sch_${Math.random().toString(16).slice(2, 10).padEnd(8, '0')}`,
+    name: body.name,
+    type: 'lua',
+    cron: body.cron,
+    enabled: body.enabled ?? true,
+    target: { shard: body.target.shard },
+    script: body.script,
+    created_at: nowSec(),
+    updated_at: nowSec(),
+    next_run: (body.enabled ?? true) ? nowSec() + 3600 : null,
+    last_run: null,
+  }
+  mockSchedules.push(record)
+  return record
+}
+
+export function updateScheduleRecord(id: string, body: ScheduleWriteBody): Schedule | null {
+  const index = mockSchedules.findIndex((item) => item.id === id)
+  if (index < 0) return null
+  const previous = mockSchedules[index]
+  const next: Schedule = {
+    ...previous,
+    name: body.name,
+    cron: body.cron,
+    script: body.script,
+    target: { shard: body.target.shard },
+    enabled: body.enabled ?? previous.enabled,
+    updated_at: nowSec(),
+    next_run: (body.enabled ?? previous.enabled) ? nowSec() + 3600 : null,
+  }
+  mockSchedules[index] = next
+  return next
 }
 
 /* ── 写盘模拟 ───────────────────────────────────────────────────────── */

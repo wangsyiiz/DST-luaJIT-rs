@@ -50,6 +50,16 @@ export function formatTimeAgo(unixSeconds: number | null | undefined): string {
   return `${Math.floor(delta / 86400)} 天前`
 }
 
+export function formatRelativeFuture(unixSeconds: number | null | undefined): string {
+  if (!unixSeconds) return '—'
+  const delta = Math.floor(unixSeconds - Date.now() / 1000)
+  if (delta <= 0) return '即将执行'
+  if (delta < 60) return `${delta} 秒后`
+  if (delta < 3600) return `${Math.floor(delta / 60)} 分钟后`
+  if (delta < 86400) return `${Math.floor(delta / 3600)} 小时后`
+  return `${Math.floor(delta / 86400)} 天后`
+}
+
 export function formatKB(kb: number): string {
   if (!Number.isFinite(kb) || kb <= 0) return '0 KB'
   if (kb >= 1024 * 1024) return `${(kb / 1024 / 1024).toFixed(2)} GB`

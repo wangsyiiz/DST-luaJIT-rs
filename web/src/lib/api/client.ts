@@ -4,11 +4,13 @@ import { mockRequest } from '../../mocks/handler'
 /** 后端返回 `{error}`；传输层失败用 status=0。 */
 export class ApiError extends Error {
   readonly status: number
+  readonly detail: string | null
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, detail: string | null = null) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.detail = detail
   }
 }
 
@@ -39,7 +41,7 @@ export async function request<T>(
     }
     const result = await mockRequest(method, target, options.body, options.signal)
     if (result.status >= 400) {
-      throw new ApiError(result.status, extractError(result.body))
+      throw new ApiError(result.status, extractError(result.body), extractDetail(result.body))
     }
     return result.body as T
   }
@@ -68,7 +70,7 @@ export async function request<T>(
   }
 
   if (!response.ok) {
-    throw new ApiError(response.status, extractError(parsed))
+    throw new ApiError(response.status, extractError(parsed), extractDetail(parsed))
   }
   return parsed as T
 }
@@ -83,10 +85,18 @@ function extractError(body: unknown): string {
   return '请求失败（后端没有给出错误说明）'
 }
 
+function extractDetail(body: unknown): string | null {
+  if (body && typeof body === 'object') {
+    const value = (body as Record<string, unknown>).detail
+    if (typeof value === 'string' && value.trim()) return value
+  }
+  return null
+}
+
 /** 把未知异常变成可展示的一行文字。 */
 export function describeError(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 0) return error.message
+    if (error.detail) return `${error.message}：${error.detail}`
     return error.message
   }
   if (error instanceof Error) return error.message

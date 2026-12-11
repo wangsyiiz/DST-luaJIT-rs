@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   ArchiveIcon,
+  ClockIcon,
   LogoMark,
   MonitorIcon,
   PlugIcon,
@@ -10,6 +11,7 @@ import {
   SettingsIcon,
 } from '../components/icons'
 import { ThemeSwitch } from '../components/ui/ThemeSwitch'
+import { CursorBackdrop } from '../components/ui/CursorBackdrop'
 import LineSidebar from '../components/rb/LineSidebar/LineSidebar'
 import { cn } from '../lib/format'
 import { MOCK_ENABLED, MOCK_CHANGED_EVENT, isMockFailEnabled, setMockFailEnabled } from '../mocks/control'
@@ -19,16 +21,18 @@ const NAV = [
   { to: '/', label: '监控', icon: MonitorIcon, end: true },
   { to: '/mods', label: '模组', icon: PuzzleIcon },
   { to: '/saves', label: '存档', icon: ArchiveIcon },
+  { to: '/schedules', label: '定时任务', icon: ClockIcon },
   { to: '/plugins', label: '插件', icon: PlugIcon },
 ]
 
 export function AppShell() {
   return (
     <div className="grid h-screen grid-cols-1 grid-rows-[52px_auto_minmax(0,1fr)] gap-2 bg-canvas p-2 min-[901px]:grid-cols-[232px_minmax(0,1fr)] min-[901px]:grid-rows-[52px_minmax(0,1fr)]">
+      <CursorBackdrop />
       <Topbar />
       <Sidebar />
       <MobileNav />
-      <main className="min-h-0 min-w-0 overflow-hidden rounded-xl border border-line bg-transparent">
+      <main className="relative z-10 min-h-0 min-w-0 overflow-hidden rounded-xl border border-line bg-transparent">
         <Outlet />
       </main>
     </div>
@@ -53,7 +57,7 @@ function Brand() {
 
 function Topbar() {
   return (
-    <header className="col-span-1 flex min-w-0 items-center gap-3 rounded-xl border border-line bg-transparent px-3 min-[901px]:col-span-2">
+    <header className="relative z-10 col-span-1 flex min-w-0 items-center gap-3 rounded-xl border border-line bg-transparent px-3 min-[901px]:col-span-2">
       <Brand />
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {MOCK_ENABLED ? <MockChip /> : null}
@@ -109,7 +113,7 @@ function Sidebar() {
     item.end ? location.pathname === item.to : location.pathname.startsWith(item.to),
   )
   return (
-    <aside className="hidden min-h-0 flex-col gap-1 overflow-auto rounded-xl border border-line bg-transparent p-2 min-[901px]:flex">
+    <aside className="relative z-10 hidden min-h-0 flex-col gap-1 overflow-auto rounded-xl border border-line bg-transparent p-2 min-[901px]:flex">
       <LineSidebar
         key={activeIndex}
         items={NAV.map((item) => item.label)}
@@ -157,7 +161,7 @@ function MobileNav() {
   return (
     <nav
       aria-label="主导航"
-      className="flex items-center gap-1 overflow-x-auto rounded-xl border border-line bg-transparent p-1.5 min-[901px]:hidden"
+      className="relative z-10 flex items-center gap-1 overflow-x-auto rounded-xl border border-line bg-transparent p-1.5 min-[901px]:hidden"
     >
       {NAV.map(({ to, label, icon: Icon, end }) => (
         <NavLink

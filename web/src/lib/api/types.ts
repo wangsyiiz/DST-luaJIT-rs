@@ -239,6 +239,51 @@ export type KickResponse = {
   shard: string
 }
 
+export type ScheduleStatus = 'ok' | 'skipped' | 'error'
+
+export type ScheduleLastRun = {
+  at: number
+  status: ScheduleStatus
+  error: string | null
+  output?: string
+}
+
+export type Schedule = {
+  id: string
+  name: string
+  type: 'lua'
+  cron: string
+  enabled: boolean
+  target: { shard: string }
+  script: string
+  created_at?: number
+  updated_at?: number
+  next_run: number | null
+  last_run: ScheduleLastRun | null
+}
+
+export type SchedulesResponse = {
+  schedules: Schedule[]
+}
+
+export type SchedulePreviewResponse = {
+  next: number[]
+}
+
+export type ScheduleRunResponse = {
+  status: ScheduleStatus
+  error?: string | null
+}
+
+export type ScheduleWriteBody = {
+  name: string
+  cron: string
+  script: string
+  target: { shard: string }
+  enabled?: boolean
+  type?: 'lua'
+}
+
 export type StartRequest = {
   vm?: 'jit' | 'puc'
   /** 新契约：要启动的 shard 列表。 */

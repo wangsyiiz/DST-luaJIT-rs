@@ -1,4 +1,4 @@
-import type { JsonValue } from '../lib/api/types'
+import type { JsonValue, ScheduleWriteBody } from '../lib/api/types'
 import {
   CONFIG_PATH,
   CONFIG_SCHEMA,
@@ -10,6 +10,11 @@ import {
   configValues,
   MOCK_ITEMS,
   mockPlayers,
+  mockSchedules,
+  schedulePreview,
+  createScheduleRecord,
+  updateScheduleRecord,
+  runScheduleRecord,
   logs,
   metrics,
   playersResponse,
@@ -64,8 +69,8 @@ function ok(body: unknown): MockResponse {
   return { status: 200, body }
 }
 
-function err(status: number, message: string): MockResponse {
-  return { status, body: { error: message } }
+function err(status: number, message: string, detail?: string): MockResponse {
+  return { status, body: detail ? { error: message, detail } : { error: message } }
 }
 
 function asValues(body: unknown): { values: Record<string, JsonValue>; confirm: boolean } {
@@ -317,7 +322,83 @@ export async function mockRequest(
     return ok({ count: MOCK_ITEMS.length, items: MOCK_ITEMS })
   }
 
+  if (group === 'schedules') {
+    if (rest.length === 0 && method === 'GET') {
+      const list = [...mockSchedules].sort((left, right) => {
+        if (left.next_run === null && right.next_run === null) return left.id.localeCompare(right.id)
+        if (left.next_run === null) return 1
+        if (right.next_run === null) return -1
+        return left.next_run - right.next_run
+      })
+      return ok({ schedules: list })
+    }
+    if (rest[0] === 'preview' && method === 'GET') {
+      const cron = url.searchParams.get('cron') ?? ''
+      const count = Number(url.searchParams.get('count') ?? 3)
+      const result = schedulePreview(cron, Math.min(10, Math.max(1, count || 3)))
+      if ('error' in result) return err(400, result.error, result.detail)
+      return ok(result)
+    }
+    if (rest.length === 0 && method === 'POST') {
+      const record = (body ?? {}) as unknown as ScheduleWriteBody
+      const validation = validateScheduleBody(record)
+      if (validation) return err(400, validation.error, validation.detail)
+      return ok(createScheduleRecord(record))
+    }
+    const id = rest[0] ? decodeURIComponent(rest[0]) : ''
+    if (rest.length === 1 && method === 'PUT') {
+      const existing = mockSchedules.find((item) => item.id === id)
+      if (!existing) return err(404, `schedule not found: ${id}`)
+      const patch = (body ?? {}) as Partial<ScheduleWriteBody>
+      const record: ScheduleWriteBody = {
+        name: existing.name,
+        cron: existing.cron,
+        script: existing.script,
+        target: existing.target,
+        enabled: existing.enabled,
+        type: 'lua',
+        ...patch,
+      }
+      const validation = validateScheduleBody(record)
+      if (validation) return err(400, validation.error, validation.detail)
+      const updated = updateScheduleRecord(id, record)
+      return updated ? ok(updated) : err(404, `schedule not found: ${id}`)
+    }
+    if (rest.length === 1 && method === 'DELETE') {
+      const index = mockSchedules.findIndex((item) => item.id === id)
+      if (index < 0) return err(404, `schedule not found: ${id}`)
+      mockSchedules.splice(index, 1)
+      return ok({ ok: true })
+    }
+    if (rest[1] === 'run' && method === 'POST') {
+      const result = runScheduleRecord(id)
+      if (result.error) return err(result.error.status, result.error.message)
+      return ok(result.result)
+    }
+  }
+
   return err(404, `mock: 未实现 ${method} ${url.pathname}`)
+}
+
+function validateScheduleBody(body: ScheduleWriteBody): { error: string; detail?: string } | null {
+  if (typeof body.name !== 'string' || !body.name.trim()) {
+    return { error: 'name is required' }
+  }
+  if (body.name.length > 100) return { error: 'name must be at most 100 characters' }
+  if (typeof body.cron !== 'string' || !body.cron.trim()) {
+    return { error: 'invalid cron', detail: 'cron is empty' }
+  }
+  const cron = schedulePreview(body.cron, 1)
+  if ('error' in cron) return { error: cron.error, detail: cron.detail }
+  if (typeof body.script !== 'string') return { error: 'script is required' }
+  if (new TextEncoder().encode(body.script).length > 8192) {
+    return { error: 'script must be at most 8KB' }
+  }
+  if (!body.target || typeof body.target.shard !== 'string' || !body.target.shard) {
+    return { error: 'target.shard is required' }
+  }
+  if (body.type !== undefined && body.type !== 'lua') return { error: 'invalid type (only lua)' }
+  return null
 }
 
 function hasCluster(cluster: string): boolean {

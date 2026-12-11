@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSavesQuery, useStateQuery } from '../../app/queries'
 import { ArchiveIcon, PlayIcon, PowerIcon, StopIcon } from '../../components/icons'
@@ -12,13 +12,57 @@ import { EmptyState, ErrorBanner, LoadingBlock, SkeletonRows } from '../../compo
 import { toast } from '../../components/ui/toast'
 import { ApiError, describeError } from '../../lib/api/client'
 import { api } from '../../lib/api/endpoints'
+import { resolveCssColor } from '../../lib/cssColor'
 import { formatMB, formatUnixTime, formatUptime } from '../../lib/format'
+import { useEffects } from '../../app/effects'
+import { useIsDark } from '../../app/useIsDark'
+import StarBorder from '../../components/rb/StarBorder/StarBorder'
 import { useShardSelection } from './shard-selection-context'
 
 type Vm = 'jit' | 'puc'
 
+/**
+ * 运行中才出现的 StarBorder 外圈：只做装饰，尺寸/内边距不参与布局
+ * （padding 归零、厚度 1px，外层盒子和按钮本身一致）。
+ */
+function StartGlow({ active, children }: { active: boolean; children: ReactNode }) {
+  const dark = useIsDark()
+  const tint = useMemo(
+    () => ({
+      light: resolveCssColor('var(--success)', dark ? '#56d364' : '#166b2f'),
+      trail: resolveCssColor('var(--accent)', dark ? '#dedede' : '#171717'),
+    }),
+    [dark],
+  )
+
+  if (!active) return children
+
+  return (
+    <StarBorder
+      as="div"
+      className="ml-auto shrink-0"
+      radius={8}
+      thickness={1}
+      duration={4}
+      trailLength={0.35}
+      stars={1}
+      glow={0.25}
+      sparkle={false}
+      color={tint.light}
+      trailColor={tint.trail}
+      theme={dark ? 'dark' : 'light'}
+      backgroundColor="transparent"
+      borderColor="transparent"
+      style={{ padding: 0, margin: 0, background: 'transparent' }}
+    >
+      {children}
+    </StarBorder>
+  )
+}
+
 export function ControlConsole() {
   const queryClient = useQueryClient()
+  const effects = useEffects()
   const state = useStateQuery()
   const savesQuery = useSavesQuery()
   const { activeCluster, shards, selected, toggle, selectAll, loading } = useShardSelection()
@@ -243,27 +287,29 @@ export function ControlConsole() {
           {activeCluster && selected.length === 0 ? (
             <span className="text-xs text-faint">至少选择一个 shard。</span>
           ) : null}
-          <Button
-            variant={running ? 'danger' : 'primary'}
-            icon={running ? <StopIcon size={13} /> : <PlayIcon size={13} />}
-            loading={running ? stop.isPending : start.isPending}
-            disabled={!running && (!activeCluster || selected.length === 0 || loading)}
-            onClick={() => {
-              if (running) setConfirmStop(true)
-              else start.mutate(vm)
-            }}
-            className="ml-auto min-w-[190px]"
-          >
-            {running ? (
-              <span className="inline-flex items-center gap-2">
-                <span className="tnum font-mono">{uptime}</span>
-                <span className="opacity-50">|</span>
-                <span>停止</span>
-              </span>
-            ) : (
-              '启动'
-            )}
-          </Button>
+          <StartGlow active={running && effects.motionEnabled}>
+            <Button
+              variant={running ? 'danger' : 'primary'}
+              icon={running ? <StopIcon size={13} /> : <PlayIcon size={13} />}
+              loading={running ? stop.isPending : start.isPending}
+              disabled={!running && (!activeCluster || selected.length === 0 || loading)}
+              onClick={() => {
+                if (running) setConfirmStop(true)
+                else start.mutate(vm)
+              }}
+              className={running ? 'min-w-[190px]' : 'ml-auto min-w-[190px]'}
+            >
+              {running ? (
+                <span className="inline-flex items-center gap-2">
+                  <span className="tnum font-mono">{uptime}</span>
+                  <span className="opacity-50">|</span>
+                  <span>停止</span>
+                </span>
+              ) : (
+                '启动'
+              )}
+            </Button>
+          </StartGlow>
         </div>
 
         {state.isPending ? <LoadingBlock label="读取实例状态…" /> : null}

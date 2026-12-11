@@ -45,6 +45,34 @@
         }
       ]
     },
+    "SplashCursor": {
+      "variant": "TS-TW",
+      "url": "https://reactbits.dev/r/SplashCursor-TS-TW.json",
+      "sha256": "8dc7125ada24ba7759b7c698f2760429ebc5a363d931dfa573c6ec513d848871",
+      "fetchedAt": "2026-12-11T16:13:44.336Z",
+      "deps": [],
+      "registryDeps": [],
+      "files": [
+        {
+          "path": "SplashCursor/SplashCursor.tsx",
+          "sha256": "fdac67f7cbe6052cd84e9df1321cf712c71607a9e87a58d1a898534810323544"
+        }
+      ]
+    },
+    "StarBorder": {
+      "variant": "TS-TW",
+      "url": "https://reactbits.dev/r/StarBorder-TS-TW.json",
+      "sha256": "375a221127ae2188647422bde96f24118836422c436539164a9a3a7969174449",
+      "fetchedAt": "2026-12-11T16:11:01.687Z",
+      "deps": [],
+      "registryDeps": [],
+      "files": [
+        {
+          "path": "StarBorder/StarBorder.tsx",
+          "sha256": "951169e94b60e1d22c4524f45d57413c2114f2ce0ba9c3ced1022653159d7c5a"
+        }
+      ]
+    },
     "Stepper": {
       "variant": "TS-TW",
       "url": "https://reactbits.dev/r/Stepper-TS-TW.json",

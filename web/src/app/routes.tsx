@@ -4,6 +4,7 @@ import { MonitorPage } from '../pages/MonitorPage'
 import { ModsPage } from '../pages/ModsPage'
 import { PluginsPage } from '../pages/PluginsPage'
 import { SavesPage } from '../pages/SavesPage'
+import { SchedulesPage } from '../pages/SchedulesPage'
 import { SettingsPage } from '../pages/SettingsPage'
 
 /**
@@ -19,6 +20,7 @@ export function AppRouter() {
           <Route path="control" element={<Navigate to="/" replace />} />
           <Route path="mods" element={<ModsPage />} />
           <Route path="saves" element={<SavesPage />} />
+          <Route path="schedules" element={<SchedulesPage />} />
           <Route path="plugins" element={<PluginsPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
