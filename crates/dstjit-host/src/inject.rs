@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use sha2::{Digest, Sha256};
 
 use dstjit_common::GameLuaType;
+use dstjit_compat::io_hijack::{RedirectOutcome, redirect_scripts_zip};
 
 use crate::config::{self, Config};
 use crate::crash::{Sentinel, SentinelState};
@@ -237,6 +238,8 @@ pub fn inject_once() -> bool {
     // 4. 免费能力自检：build_id + pattern 唯一 + FDE 入口 + 双锚距离。
     //    纯源码内联调用（不 fork/exec 子进程）。
     let check = self_check(&exe.path, config);
+    // 4b. scripts.zip 同长度原地改写（可选；成功后签名校验仍以磁盘文件为准）。
+    maybe_redirect_scripts_zip(&exe.path, config, check.ok);
     let mode = mode_for(config, check.ok);
 
     // 5/6. game 只写一行；jit 走 #11：dlopen LuaJIT → 装 API 钩。
@@ -364,6 +367,82 @@ fn self_check(exe: &std::path::Path, config: &Config) -> SelfCheck {
     }
 }
 
+/// 可选：把 `DEV=databundles/scripts.zip` 同长度原地改成 `script1.zip`。
+/// 任何失败都只记 WARN，不改变启动流程。
+fn maybe_redirect_scripts_zip(exe: &std::path::Path, config: &Config, verify_ok: bool) {
+    if !config.disable_game_scripts_zip {
+        return;
+    }
+    if !verify_ok {
+        logging::append_line(
+            "WARN",
+            "io: scripts.zip rewrite skipped: signature self-check failed",
+        );
+        return;
+    }
+    let Some(signatures) = config.signatures.as_deref() else {
+        logging::append_line(
+            "WARN",
+            "io: scripts.zip rewrite skipped: no signatures path",
+        );
+        return;
+    };
+    let db = match dstjit_sig::SignatureDb::load_frozen(signatures) {
+        Ok(db) => db,
+        Err(e) => {
+            logging::append_line(
+                "WARN",
+                &format!("io: scripts.zip rewrite skipped: load signatures failed: {e}"),
+            );
+            return;
+        }
+    };
+    let rva = match dstjit_sig::locate_scripts_zip_string(exe, &db) {
+        Ok(rva) => rva,
+        Err(e) => {
+            logging::append_line(
+                "WARN",
+                &format!("io: scripts.zip rewrite skipped: locate failed: {e}"),
+            );
+            return;
+        }
+    };
+    let Some(base) = crate::vm_wire::module_base(exe) else {
+        logging::append_line(
+            "WARN",
+            "io: scripts.zip rewrite skipped: module base not found",
+        );
+        return;
+    };
+    let Some(addr) = base
+        .checked_add(rva)
+        .and_then(|addr| usize::try_from(addr).ok())
+    else {
+        logging::append_line("WARN", "io: scripts.zip rewrite skipped: address overflow");
+        return;
+    };
+    let result = unsafe { redirect_scripts_zip(addr) };
+    let (level, line) = redirect_log_line(&result, addr);
+    logging::append_line(level, &line);
+}
+
+/// 纯分类：结果 → (日志级别, 日志行)。`Err`/`Skipped` 一律 WARN，不中止。
+fn redirect_log_line(
+    result: &Result<RedirectOutcome, String>,
+    addr: usize,
+) -> (&'static str, String) {
+    match result {
+        Ok(RedirectOutcome::Redirected) => (
+            "INFO",
+            format!("io: scripts.zip redirected at 0x{addr:x} (DEV=databundles/script1.zip)"),
+        ),
+        Ok(RedirectOutcome::Skipped(reason)) => {
+            ("WARN", format!("io: scripts.zip rewrite skipped: {reason}"))
+        }
+        Err(e) => ("WARN", format!("io: scripts.zip rewrite failed: {e}")),
+    }
+}
+
 struct ExeInfo {
     path: PathBuf,
     sha256: String,
@@ -420,6 +499,7 @@ mod tests {
         Config {
             lua_vm_type: vm,
             disable_jit_when_server,
+            disable_game_scripts_zip: false,
             fail_safe: FailSafePolicy::RunGameAndLogError,
             log_level: "info".into(),
             signatures: None,
@@ -456,6 +536,26 @@ mod tests {
         assert_eq!(
             mode_for(&config(GameLuaType::Jit, false), true),
             VmMode::Jit
+        );
+    }
+
+    #[test]
+    fn redirect_log_line_never_aborts_on_failure() {
+        let addr = 0x1234usize;
+        let (level, line) = redirect_log_line(&Err("mprotect denied".into()), addr);
+        assert_eq!(level, "WARN");
+        assert!(line.contains("rewrite failed"), "{line}");
+
+        let (level, line) =
+            redirect_log_line(&Ok(RedirectOutcome::Skipped("内容不符".into())), addr);
+        assert_eq!(level, "WARN");
+        assert!(line.contains("skipped"), "{line}");
+
+        let (level, line) = redirect_log_line(&Ok(RedirectOutcome::Redirected), addr);
+        assert_eq!(level, "INFO");
+        assert_eq!(
+            line,
+            "io: scripts.zip redirected at 0x1234 (DEV=databundles/script1.zip)"
         );
     }
 }

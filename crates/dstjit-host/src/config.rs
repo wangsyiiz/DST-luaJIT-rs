@@ -13,6 +13,8 @@ use serde_json::Value;
 pub struct Config {
     pub lua_vm_type: GameLuaType,
     pub disable_jit_when_server: bool,
+    /// 把 `DEV=databundles/scripts.zip` 原地改成 `script1.zip`（默认关）。
+    pub disable_game_scripts_zip: bool,
     pub fail_safe: FailSafePolicy,
     pub log_level: String,
     pub signatures: Option<PathBuf>,
@@ -24,6 +26,7 @@ impl Default for Config {
         Self {
             lua_vm_type: GameLuaType::Jit,
             disable_jit_when_server: true,
+            disable_game_scripts_zip: false,
             fail_safe: FailSafePolicy::RunGameAndLogError,
             log_level: "info".into(),
             signatures: None,
@@ -41,9 +44,10 @@ impl Config {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "-".into());
         format!(
-            "config: lua_vm_type={} disable_jit_when_server={} fail_safe={} sentinel_dir={} log_level={} signatures={signatures}",
+            "config: lua_vm_type={} disable_jit_when_server={} disable_game_scripts_zip={} fail_safe={} sentinel_dir={} log_level={} signatures={signatures}",
             self.lua_vm_type.as_str(),
             self.disable_jit_when_server,
+            self.disable_game_scripts_zip,
             fail_safe_str(self.fail_safe),
             self.sentinel_dir.display(),
             self.log_level,
@@ -142,6 +146,15 @@ fn parse_text(text: &str, path: &Path) -> Loaded {
         )),
     }
 
+    // 可选键：缺省为 false（不记 error，兼容旧配置）。
+    match object.get("disable_game_scripts_zip") {
+        None => {}
+        Some(Value::Bool(value)) => config.disable_game_scripts_zip = *value,
+        Some(other) => errors.push(format!(
+            "invalid disable_game_scripts_zip={other} (expected bool)"
+        )),
+    }
+
     match object.get("fail_safe") {
         None => errors.push("missing fail_safe".into()),
         Some(Value::String(s)) if s == "run_game_and_log_error" || s == "RunGameAndLogError" => {}
@@ -214,6 +227,7 @@ mod tests {
     const FULL: &str = r#"{
         "lua_vm_type": "game",
         "disable_jit_when_server": false,
+        "disable_game_scripts_zip": true,
         "fail_safe": "run_game_and_log_error",
         "log_level": "debug",
         "signatures": "sig.json",
@@ -226,10 +240,15 @@ mod tests {
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
         assert_eq!(loaded.config.lua_vm_type, GameLuaType::Game);
         assert!(!loaded.config.disable_jit_when_server);
+        assert!(loaded.config.disable_game_scripts_zip);
         assert_eq!(loaded.config.fail_safe, FailSafePolicy::RunGameAndLogError);
         assert_eq!(loaded.config.log_level, "debug");
         assert_eq!(
-            loaded.config.signatures.as_deref().and_then(|p| p.file_name()),
+            loaded
+                .config
+                .signatures
+                .as_deref()
+                .and_then(|p| p.file_name()),
             Some(std::ffi::OsStr::new("sig.json"))
         );
         assert_eq!(

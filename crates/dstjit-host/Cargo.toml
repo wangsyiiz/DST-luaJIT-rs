@@ -14,6 +14,7 @@ sha2 = "0.10.9"
 thiserror = "2.0.21"
 
 dstjit-common = { workspace = true }
+dstjit-compat = { workspace = true }
 dstjit-hook = { workspace = true }
 dstjit-sig = { workspace = true }
 dstjit-vm = { workspace = true }

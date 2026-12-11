@@ -35,6 +35,13 @@ enum Cmd {
         #[arg(long)]
         bin: PathBuf,
     },
+    /// 同 verify：按 pattern 复核二进制并打印报告（新增条目的唯一性检查）
+    Check {
+        #[arg(long)]
+        bin: PathBuf,
+        #[arg(long)]
+        db: PathBuf,
+    },
     /// 打印目标二进制里的 Lua 导出（lua_ / luaL_ / luaopen_）
     Exports {
         #[arg(long)]
@@ -64,22 +71,38 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Sign { bin, output } => {
-            let exports = dstjit_sig::elf::list_exports(&bin)?;
-            println!("{} 个导出 → {}", exports.len(), output.display());
+            let db = dstjit_sig::SignatureDb::load_frozen(&output)?;
+            let located = dstjit_sig::locate_io_hijack(&bin, &db)?;
+            for item in &located {
+                println!(
+                    "{}: rva={:#x} pattern_offset=0 how=landmark{}",
+                    item.name,
+                    item.rva,
+                    item.string_va
+                        .map(|v| format!(" string_va={v:#x}"))
+                        .unwrap_or_default()
+                );
+                println!("  依据: {}（置信度 {}）", item.evidence, item.confidence);
+                println!("  pattern: {}", item.pattern);
+            }
+            dstjit_sig::merge_hotfixes_into_db(&output, &located)?;
+            println!("io_hijack signatures merged → {}", output.display());
             Ok(())
         }
         Cmd::Verify { db, bin } => {
-            let db = dstjit_sig::SignatureDb::load(&db)?;
-            println!(
-                "db={} platform={} role={} build={} anchor={} symbols={} → 校验 {}",
-                dstjit_sig::TARGET_SERVER_MODULE,
-                db.platform,
-                db.role,
-                db.build_id.sha16,
-                db.anchor.name,
-                db.symbols.len(),
-                bin.display()
-            );
+            let report = dstjit_sig::verify_binary(&bin, &db)?;
+            println!("{}", report.summary());
+            if !report.ok() {
+                anyhow::bail!("verify FAILED: {}", report.errors.join("; "));
+            }
+            Ok(())
+        }
+        Cmd::Check { bin, db } => {
+            let report = dstjit_sig::verify_binary(&bin, &db)?;
+            println!("{}", report.summary());
+            if !report.ok() {
+                anyhow::bail!("check FAILED: {}", report.errors.join("; "));
+            }
             Ok(())
         }
         Cmd::Exports { bin } => {
@@ -91,7 +114,7 @@ fn main() -> anyhow::Result<()> {
         }
         Cmd::ResetSentinel { dir, config } => reset_sentinel(dir, config.as_deref()),
         Cmd::Plan { db, base } => {
-            let db = dstjit_sig::SignatureDb::load(&db)?;
+            let db = dstjit_sig::SignatureDb::load_frozen(&db)?;
             let base = parse_u64(&base)?;
             for (name, address) in dstjit_vm::plan_apis(&db, base)? {
                 println!("{name} -> 0x{address:x}");
