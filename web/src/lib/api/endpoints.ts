@@ -8,11 +8,13 @@ import type {
   ConsoleShardsResponse,
   DeleteModResponse,
   HealthResponse,
+  ItemsResponse,
   JsonValue,
   LogsResponse,
   MetricsResponse,
   ModRecord,
   ModsResponse,
+  PlayersResponse,
   PluginsResponse,
   SaveEntry,
   SchemaResponse,
@@ -21,6 +23,8 @@ import type {
   StartResponse,
   StopRequest,
   StopResponse,
+  GiveResponse,
+  KickResponse,
   ValuesResponse,
   WriteResponse,
 } from './types'
@@ -139,6 +143,22 @@ export const api = {
 
   plugins(signal?: AbortSignal) {
     return request<PluginsResponse>('GET', '/api/plugins', { signal })
+  },
+
+  players(signal?: AbortSignal) {
+    return request<PlayersResponse>('GET', '/api/players', { signal })
+  },
+
+  giveItem(body: { userid: string; prefab: string; count: number; shard: string }) {
+    return request<GiveResponse>('POST', '/api/players/give', { body })
+  },
+
+  kickPlayer(body: { userid: string; shard: string }) {
+    return request<KickResponse>('POST', '/api/players/kick', { body })
+  },
+
+  items(signal?: AbortSignal) {
+    return request<ItemsResponse>('GET', '/api/items', { signal })
   },
 }
 

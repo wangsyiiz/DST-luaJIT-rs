@@ -54,7 +54,7 @@ export function SavesPage() {
   })
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       <PageHeader
         eyebrow="Saves"
         title="存档"
@@ -78,12 +78,12 @@ export function SavesPage() {
         }
       />
 
-      <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4">
-        <div className="mx-auto flex max-w-[1500px] flex-col gap-3">
+      <div className="min-h-0 flex-1 p-4">
+        <div className="mx-auto flex h-full min-h-0 max-w-[1500px] flex-col gap-3">
           {notice ? (
             <div
               className={cn(
-                'flex items-start gap-2 rounded-lg border px-3.5 py-2.5 text-base text-ink',
+                'flex shrink-0 items-start gap-2 rounded-lg border px-3.5 py-2.5 text-base text-ink',
                 notice.tone === 'warn'
                   ? 'border-warn/35 border-l-[3px] bg-transparent'
                   : 'border-success/35 border-l-[3px] bg-transparent',
@@ -100,10 +100,14 @@ export function SavesPage() {
             </div>
           ) : null}
           {saves.error ? (
-            <ErrorBanner message={describeError(saves.error)} onRetry={() => void saves.refetch()} />
+            <ErrorBanner
+              className="shrink-0"
+              message={describeError(saves.error)}
+              onRetry={() => void saves.refetch()}
+            />
           ) : null}
           {!active.data && !active.isPending ? (
-            <div className="rounded-lg border border-warn/35 border-l-[3px] bg-transparent px-3.5 py-2.5 text-base text-ink">
+            <div className="shrink-0 rounded-lg border border-warn/35 border-l-[3px] bg-transparent px-3.5 py-2.5 text-base text-ink">
               当前没有已应用的存档；监控页的启动按钮会保持禁用。在右侧列表点「应用」选择一个 Cluster_*。
             </div>
           ) : null}
@@ -111,8 +115,8 @@ export function SavesPage() {
           {saves.error && !saves.data ? (
             <ErrorState message={describeError(saves.error)} onRetry={() => void saves.refetch()} />
           ) : (
-            <div className="grid gap-3 xl:grid-cols-[380px_minmax(0,1fr)]">
-              <Card className="flex min-h-[460px] flex-col overflow-hidden">
+            <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,0.85fr)_minmax(0,1.15fr)] gap-3 xl:grid-cols-[380px_minmax(0,1fr)] xl:grid-rows-1">
+              <Card className="flex min-h-0 flex-col overflow-hidden">
                 <CardHeader
                   title="存档列表"
                   subtitle={`${list.length} 个 Cluster_* · 每 5s 刷新`}
@@ -145,7 +149,7 @@ export function SavesPage() {
               </Card>
 
               {selectedSave ? (
-                <Card className="flex min-h-[460px] flex-col overflow-hidden">
+                <Card className="flex min-h-0 flex-col overflow-hidden">
                   <div className="border-b border-line px-3.5 py-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-md font-semibold text-ink">{selectedSave.cluster}</span>
@@ -199,7 +203,7 @@ export function SavesPage() {
                   />
                 </Card>
               ) : (
-                <Card className="grid min-h-[460px] place-items-center overflow-hidden">
+                <Card className="grid min-h-0 place-items-center overflow-hidden">
                   <EmptyState
                     icon={<ArchiveIcon size={40} />}
                     title="选中一个存档"

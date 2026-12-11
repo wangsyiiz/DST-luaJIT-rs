@@ -196,6 +196,49 @@ export type PluginsResponse = {
   plugins: string[]
 }
 
+export type Player = {
+  shard: string
+  userid: string
+  name: string
+  prefab: string
+  admin: boolean
+  onworld: boolean
+}
+
+export type PlayersResponse = {
+  shards: string[]
+  players: Player[]
+  errors: Array<{ shard: string; error: string }>
+}
+
+export type Item = {
+  prefab: string
+  name_en: string
+  name_zh: string
+  icon?: string
+  atlas?: string
+  uv?: [number, number, number, number]
+}
+
+export type ItemsResponse = {
+  count: number
+  items: Item[]
+}
+
+export type GiveResponse = {
+  result: string
+  userid: string
+  prefab: string
+  count: number
+  shard: string
+}
+
+export type KickResponse = {
+  result: 'OK' | 'ERR_PLAYER' | string
+  userid: string
+  shard: string
+}
+
 export type StartRequest = {
   vm?: 'jit' | 'puc'
   /** 新契约：要启动的 shard 列表。 */

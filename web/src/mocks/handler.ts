@@ -8,8 +8,11 @@ import {
   consoleCmd,
   consoleShards,
   configValues,
+  MOCK_ITEMS,
+  mockPlayers,
   logs,
   metrics,
+  playersResponse,
   putClusterValues,
   putConfigValues,
   putShardValues,
@@ -273,6 +276,45 @@ export async function mockRequest(
 
   if (group === 'plugins' && method === 'GET') {
     return ok({ plugins: [] })
+  }
+
+  if (group === 'players') {
+    if (rest.length === 0 && method === 'GET') {
+      return ok(playersResponse())
+    }
+    if (rest[0] === 'give' && method === 'POST') {
+      if (!server.running) return err(409, 'console channel not found')
+      const record = (body ?? {}) as Record<string, unknown>
+      const userid = String(record.userid ?? '')
+      const prefab = String(record.prefab ?? '')
+      const count = Number(record.count ?? 1)
+      const player = mockPlayers.find((item) => item.userid === userid)
+      if (!player) return err(404, 'player not found in any shard')
+      if (!player.onworld) {
+        return ok({ result: 'ERR_PLAYER', userid, prefab, count, shard: player.shard })
+      }
+      if (!MOCK_ITEMS.some((item) => item.prefab === prefab)) {
+        return ok({ result: 'ERR_PREFAB', userid, prefab, count, shard: player.shard })
+      }
+      return ok({ result: 'OK', userid, prefab, count, shard: player.shard })
+    }
+    if (rest[0] === 'kick' && method === 'POST') {
+      if (!server.running) return err(409, 'console channel not found')
+      const record = (body ?? {}) as Record<string, unknown>
+      const userid = String(record.userid ?? '')
+      const index = mockPlayers.findIndex((item) => item.userid === userid)
+      if (index < 0) return err(404, 'player not found in any shard')
+      const player = mockPlayers[index]
+      if (!player.onworld) {
+        return ok({ result: 'ERR_PLAYER', userid, shard: player.shard })
+      }
+      mockPlayers.splice(index, 1)
+      return ok({ result: 'OK', userid, shard: player.shard })
+    }
+  }
+
+  if (group === 'items' && method === 'GET') {
+    return ok({ count: MOCK_ITEMS.length, items: MOCK_ITEMS })
   }
 
   return err(404, `mock: 未实现 ${method} ${url.pathname}`)

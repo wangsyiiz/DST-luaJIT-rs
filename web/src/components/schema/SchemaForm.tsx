@@ -282,10 +282,8 @@ export function WriteResultPanel({ result }: { result: WriteResponse }) {
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone="success">已保存</Badge>
         {result.restart_required ? (
-          <Badge tone="warn">restart_required</Badge>
-        ) : (
-          <Badge tone="neutral">无需重启</Badge>
-        )}
+          <Badge tone="warn">重启后生效</Badge>
+        ) : null}
         <span className="text-sm text-faint">
           写入 {result.written.length} 项
           {result.written.length > 0 ? `：${result.written.join(', ')}` : ''}

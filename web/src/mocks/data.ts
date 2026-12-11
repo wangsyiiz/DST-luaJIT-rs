@@ -3,10 +3,13 @@ import type {
   ConsoleShardsResponse,
   DoctorItem,
   FieldSchema,
+  Item,
   JsonValue,
   LogsResponse,
   MetricsResponse,
   ModRecord,
+  Player,
+  PlayersResponse,
   SaveEntry,
   SchemaResponse,
   ValuesResponse,
@@ -506,6 +509,81 @@ export const DOCTOR: DoctorItem[] = [
   { name: 'wrapper', status: 'PASS', detail: '入口是 wrapper，_1 备份存在' },
   { name: 'disk', status: 'PASS', detail: '可用 18.4 GiB' },
 ]
+
+/* ── 角色控制台（17h） ─────────────────────────────────────────────── */
+
+export const mockPlayers: Player[] = [
+  {
+    shard: 'Master',
+    userid: 'KU_alpha_01',
+    name: 'Alice',
+    prefab: 'wilson',
+    admin: true,
+    onworld: true,
+  },
+  {
+    shard: 'Master',
+    userid: 'KU_beta_02',
+    name: 'Bob',
+    prefab: 'wendy',
+    admin: false,
+    onworld: false,
+  },
+  {
+    shard: 'Caves',
+    userid: 'KU_gamma_03',
+    name: 'Charlie',
+    prefab: 'wolfgang',
+    admin: false,
+    onworld: true,
+  },
+]
+
+export const PLAYERS_ERRORS = [{ shard: 'Forest', error: 'console channel not found' }]
+
+function item(prefab: string, name_en: string, name_zh: string, uvIndex: number): Item {
+  const u = (uvIndex % 8) * 0.125
+  return {
+    prefab,
+    name_en,
+    name_zh,
+    icon: prefab,
+    atlas: 'inventoryimages',
+    uv: [u, u + 0.1, 0.95, 1],
+  }
+}
+
+export const MOCK_ITEMS: Item[] = [
+  item('axe', 'Axe', '斧头', 1),
+  item('goldnugget', 'Gold Nugget', '金块', 2),
+  item('torch', 'Torch', '火炬', 3),
+  item('campfire', 'Campfire', '营火', 4),
+  item('healing_salve', 'Healing Salve', '治疗药膏', 5),
+  item('spear', 'Spear', '长矛', 6),
+  item('armor_wood', 'Log Suit', '木甲', 7),
+  item('backpack', 'Backpack', '背包', 8),
+  item('berries', 'Berries', '浆果', 9),
+  item('carrot', 'Carrot', '胡萝卜', 10),
+  item('meat', 'Meat', '肉', 11),
+  item('cookedmeat', 'Cooked Meat', '熟肉', 12),
+  item('goldenaxe', 'Golden Axe', '黄金斧', 13),
+  item('nightsword', 'Night Sword', '暗影剑', 14),
+  item('armor_dragonfly', 'Scalemail（超长名字示例）', '龙鳞护甲（超长名称用于测试截断）', 15),
+  item('thulecite', 'Thulecite', '铥矿', 16),
+  item('purplegem', 'Purple Gem', '紫宝石', 17),
+  item('lifeamulet', 'Life Giving Amulet', '生命护符', 18),
+  item('firestaff', 'Fire Staff', '火魔杖', 19),
+  item('icestaff', 'Ice Staff', '冰魔杖', 20),
+]
+
+export function playersResponse(): PlayersResponse {
+  if (!server.running) return { shards: [], players: [], errors: [] }
+  return {
+    shards: ['Caves', 'Forest', 'Master'],
+    players: mockPlayers.map((player) => ({ ...player })),
+    errors: PLAYERS_ERRORS.map((error) => ({ ...error })),
+  }
+}
 
 /* ── 写盘模拟 ───────────────────────────────────────────────────────── */
 

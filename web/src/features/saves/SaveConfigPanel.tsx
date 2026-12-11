@@ -138,7 +138,7 @@ export function SaveConfigPanel({
             />
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
               <p className="text-sm text-faint">
-                只提交改动过的键；readonly 不会进入请求，danger 字段需要二次确认。
+                只提交改动过的键；保存后需重启生效；readonly 不会进入请求，danger 字段需要二次确认。
               </p>
               <Button
                 variant="primary"
