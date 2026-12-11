@@ -1,27 +1,16 @@
 import { useMemo, type ReactNode } from 'react'
 import {
-  Area,
-  AreaChart,
   CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts'
-import {
-  useActiveSaveQuery,
-  useMetricsQuery,
-  useSavesQuery,
-  useStateQuery,
-} from '../app/queries'
-import {
-  ClockIcon,
-  CpuIcon,
-  MemoryIcon,
-  RefreshIcon,
-  ServerIcon,
-  TerminalIcon,
-} from '../components/icons'
+import { useMetricsQuery, useStateQuery } from '../app/queries'
+import { CpuIcon, MemoryIcon, RefreshIcon } from '../components/icons'
 import { Badge, StatusDot } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
@@ -31,24 +20,27 @@ import { ControlConsole } from '../features/control/ControlConsole'
 import { LogsPanel } from '../features/monitor/LogsPanel'
 import { describeError } from '../lib/api/client'
 import type { MetricSample } from '../lib/api/types'
-import { cn, formatDuration, formatNumber, formatUnixTime } from '../lib/format'
+import { cn, formatNumber } from '../lib/format'
 
 const WINDOW_SECONDS = 600
+const CHART_COLORS = [
+  'var(--chart-1)',
+  'var(--chart-2)',
+  'var(--chart-3)',
+  'var(--chart-4)',
+  'var(--chart-5)',
+  'var(--chart-6)',
+]
 
 export function MonitorPage() {
   const state = useStateQuery()
   const metrics = useMetricsQuery(WINDOW_SECONDS)
-  const saves = useSavesQuery()
-  const active = useActiveSaveQuery()
-
-  const activeCluster = active.data ?? null
-  const statusCluster = activeCluster ?? state.data?.cluster ?? null
   const running = state.data?.running ?? false
 
   if (state.error && !state.data) {
     return (
       <div className="flex h-full flex-col">
-        <PageHeader eyebrow="Monitor" title="监控" description="实例状态、CPU / RSS、启停与日志" />
+        <PageHeader eyebrow="Monitor" title="监控" description="CPU / RSS、启停与日志" />
         <div className="min-h-0 flex-1 p-4">
           <ErrorState message={describeError(state.error)} onRetry={() => void state.refetch()} />
         </div>
@@ -61,7 +53,7 @@ export function MonitorPage() {
       <PageHeader
         eyebrow="Monitor"
         title="监控"
-        description="状态、CPU / RSS、启停控制与日志；状态与指标每秒刷新。"
+        description="按 shard 的 CPU / RSS 折线、启停控制与日志。"
         actions={
           <>
             <Badge tone={running ? 'success' : 'neutral'}>
@@ -76,8 +68,6 @@ export function MonitorPage() {
               onClick={() => {
                 void state.refetch()
                 void metrics.refetch()
-                void active.refetch()
-                void saves.refetch()
               }}
             >
               刷新
@@ -93,62 +83,15 @@ export function MonitorPage() {
               <ErrorBanner message={describeError(state.error)} onRetry={() => void state.refetch()} />
             ) : null}
 
-            <div className="grid gap-2.5 sm:grid-cols-2 min-[1200px]:grid-cols-5">
-              <StatCard
-                label="实例状态"
-                value={running ? 'running' : 'stopped'}
-                sub={running ? '受控实例存活' : '没有存活的 shard'}
-                icon={<StatusDot tone={running ? 'success' : 'neutral'} pulse={running} />}
-                tone={running ? 'success' : 'neutral'}
-              />
-              <StatCard
-                label="Active Cluster"
-                value={statusCluster ?? '未选择'}
-                sub={
-                  state.data?.cluster && state.data.cluster !== activeCluster
-                    ? `运行中：${state.data.cluster}`
-                    : 'console.json 中已应用'
-                }
-                icon={<ServerIcon size={15} />}
-              />
-              <StatCard
-                label="VM"
-                value={state.data?.vm ?? '—'}
-                sub={state.data?.vm === 'puc' ? '游戏自带 PUC 5.1' : 'LuaJIT'}
-                icon={<CpuIcon size={15} />}
-              />
-              <StatCard
-                label="Uptime"
-                value={state.data ? formatDuration(state.data.uptime_s) : '—'}
-                sub={running ? '当前实例运行时长' : '停止后归零'}
-                icon={<ClockIcon size={15} />}
-              />
-              <StatCard
-                label="Last Exit"
-                value={
-                  state.data?.last_exit
-                    ? `${state.data.last_exit.shard} · ${state.data.last_exit.reason}`
-                    : '尚无'
-                }
-                sub={
-                  state.data?.last_exit
-                    ? `${formatUnixTime(state.data.last_exit.at)} · code=${state.data.last_exit.code ?? '—'}`
-                    : '本次 serve 尚未记录退出'
-                }
-                icon={<TerminalIcon size={15} />}
-              />
-            </div>
-
-            <div className="grid gap-3 lg:grid-cols-2">
+            <div className="grid min-h-[360px] flex-1 gap-3 lg:grid-cols-2">
               <ChartCard
                 id="chart-cpu"
                 title="CPU"
-                subtitle="相对单核；100% = 一个核跑满"
+                subtitle="每个 shard 一条线；相对单核，100% = 一个核跑满"
                 icon={<CpuIcon size={15} />}
                 samples={metrics.data?.samples}
                 dataKey="cpu"
                 unit="%"
-                tone="cpu"
                 pending={metrics.isPending}
                 error={metrics.error ? describeError(metrics.error) : null}
                 onRetry={() => void metrics.refetch()}
@@ -156,12 +99,11 @@ export function MonitorPage() {
               <ChartCard
                 id="chart-rss"
                 title="RSS"
-                subtitle="所有 shard 的常驻内存求和"
+                subtitle="每个 shard 一条线；常驻内存"
                 icon={<MemoryIcon size={15} />}
                 samples={metrics.data?.samples}
                 dataKey="rss"
                 unit="MB"
-                tone="rss"
                 pending={metrics.isPending}
                 error={metrics.error ? describeError(metrics.error) : null}
                 onRetry={() => void metrics.refetch()}
@@ -180,48 +122,38 @@ export function MonitorPage() {
   )
 }
 
-function StatCard({
-  label,
-  value,
-  sub,
-  icon,
-  tone = 'neutral',
-}: {
-  label: string
-  value: string
-  sub: string
-  icon: ReactNode
-  tone?: 'neutral' | 'success'
-}) {
-  return (
-    <Card className="px-3.5 py-3">
-      <div className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-faint uppercase">
-        <span className={cn(tone === 'success' ? 'text-success-text' : 'text-faint')}>{icon}</span>
-        {label}
-      </div>
-      <p className="mt-1.5 truncate text-lg font-semibold tracking-tight text-ink" title={value}>
-        {value}
-      </p>
-      <p className="mt-0.5 truncate text-xs text-faint" title={sub}>
-        {sub}
-      </p>
-    </Card>
-  )
+type ChartPoint = Record<string, number | null>
+
+function chartSeries(samples: MetricSample[]) {
+  const names: string[] = []
+  for (const sample of samples) {
+    for (const shard of sample.shards ?? []) {
+      if (!names.includes(shard.name)) names.push(shard.name)
+    }
+  }
+  return names
 }
 
-type ChartPoint = { rel: number; cpu: number; rss: number }
-
-function useChartPoints(samples: MetricSample[] | undefined): ChartPoint[] {
+function useChartData(samples: MetricSample[] | undefined, dataKey: 'cpu' | 'rss') {
   return useMemo(() => {
     const list = samples ?? []
-    if (list.length === 0) return []
+    const series = chartSeries(list)
+    if (series.length === 0) return { points: [] as ChartPoint[], series }
     const lastT = list[list.length - 1].t
-    return list.map((sample) => ({
-      rel: sample.t - lastT,
-      cpu: Math.round(sample.cpu_pct * 10) / 10,
-      rss: Math.round((sample.rss_kb / 1024) * 10) / 10,
-    }))
-  }, [samples])
+    const points: ChartPoint[] = list.map((sample) => {
+      const point: ChartPoint = { rel: sample.t - lastT }
+      for (const name of series) {
+        const shard = sample.shards?.find((item) => item.name === name)
+        point[name] = shard
+          ? dataKey === 'cpu'
+            ? Math.round(shard.cpu_pct * 10) / 10
+            : Math.round((shard.rss_kb / 1024) * 10) / 10
+          : null
+      }
+      return point
+    })
+    return { points, series }
+  }, [samples, dataKey])
 }
 
 function ChartCard({
@@ -232,7 +164,6 @@ function ChartCard({
   samples,
   dataKey,
   unit,
-  tone,
   pending,
   error,
   onRetry,
@@ -244,17 +175,22 @@ function ChartCard({
   samples: MetricSample[] | undefined
   dataKey: 'cpu' | 'rss'
   unit: '%' | 'MB'
-  tone: 'cpu' | 'rss'
   pending: boolean
   error: string | null
   onRetry: () => void
 }) {
-  const points = useChartPoints(samples)
-  const latest = points.length > 0 ? points[points.length - 1][dataKey] : null
-  const gradientId = `fill-${tone}`
+  const { points, series } = useChartData(samples, dataKey)
+  const list = samples ?? []
+  const last = [...list].reverse().find((sample) => (sample.shards?.length ?? 0) > 0) ?? null
+  const latest =
+    series.length === 0 || last === null
+      ? null
+      : dataKey === 'cpu'
+        ? last.cpu_pct
+        : Math.round((last.rss_kb / 1024) * 10) / 10
 
   return (
-    <Card className="overflow-hidden">
+    <Card className="flex h-full min-h-[330px] flex-col overflow-hidden">
       <CardHeader
         title={
           <span className="inline-flex items-center gap-2">
@@ -270,21 +206,15 @@ function ChartCard({
           </span>
         }
       />
-      <div id={id} className="relative h-[210px] px-2 pt-2 pb-1">
+      <div id={id} className="relative min-h-0 flex-1 px-2 pt-2 pb-1">
         {error ? (
           <div className="p-2">
             <ErrorBanner message={error} onRetry={onRetry} />
           </div>
         ) : (
-          <div className="relative h-full">
+          <div className="relative h-full min-h-[260px]">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={points} margin={{ top: 8, right: 12, bottom: 0, left: -8 }}>
-                <defs>
-                  <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.26} />
-                    <stop offset="100%" stopColor="var(--accent)" stopOpacity={0.01} />
-                  </linearGradient>
-                </defs>
+              <LineChart data={points} margin={{ top: 4, right: 12, bottom: 0, left: -8 }}>
                 <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
                 <XAxis
                   dataKey="rel"
@@ -316,24 +246,39 @@ function ChartCard({
                     color: 'var(--text)',
                   }}
                   labelFormatter={(value) => `相对 ${value}s`}
-                  formatter={(value) => [
-                    `${formatNumber(Number(value), 1)} ${unit}`,
-                    dataKey === 'cpu' ? 'CPU' : 'RSS',
+                  formatter={(value, name) => [
+                    value === null || value === undefined
+                      ? '—'
+                      : `${formatNumber(Number(value), 1)} ${unit}`,
+                    String(name),
                   ]}
                 />
-                <Area
-                  type="monotone"
-                  dataKey={dataKey}
-                  stroke="var(--accent)"
-                  strokeWidth={1.6}
-                  fill={`url(#${gradientId})`}
-                  dot={false}
-                  activeDot={{ r: 3, stroke: 'var(--surface)', strokeWidth: 2 }}
-                  isAnimationActive={false}
-                />
-              </AreaChart>
+                {series.length > 0 ? (
+                  <Legend
+                    verticalAlign="top"
+                    align="right"
+                    height={22}
+                    iconType="plainline"
+                    wrapperStyle={{ fontSize: 11, color: 'var(--text-muted)' }}
+                  />
+                ) : null}
+                {series.map((name, index) => (
+                  <Line
+                    key={name}
+                    type="monotone"
+                    dataKey={name}
+                    name={name}
+                    stroke={CHART_COLORS[index % CHART_COLORS.length]}
+                    strokeWidth={1.7}
+                    dot={false}
+                    connectNulls={false}
+                    isAnimationActive={false}
+                    activeDot={{ r: 3, stroke: 'var(--surface)', strokeWidth: 2 }}
+                  />
+                ))}
+              </LineChart>
             </ResponsiveContainer>
-            {points.length === 0 ? (
+            {series.length === 0 ? (
               <div className="pointer-events-none absolute inset-0 grid place-items-center">
                 <span
                   className={cn(
@@ -341,7 +286,7 @@ function ChartCard({
                     pending && 'animate-pulse-soft',
                   )}
                 >
-                  {pending ? '读取采样中…' : '暂无采样；启动实例后每秒产生一个点'}
+                  {pending ? '读取采样中…' : '暂无 shard 采样；启动实例后按 shard 显示折线'}
                 </span>
               </div>
             ) : null}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { ApiError, describeError } from '../../lib/api/client'
-import type { ConsoleCmdSent } from '../../lib/api/types'
+import type { ConsoleCmdSent, ConsoleShard } from '../../lib/api/types'
 import { api } from '../../lib/api/endpoints'
 import { BoltIcon, PlusIcon, SendIcon, TrashIcon } from '../../components/icons'
 import { Badge } from '../../components/ui/Badge'
@@ -10,6 +10,7 @@ import { toast } from '../../components/ui/toast'
 import { cn } from '../../lib/format'
 
 const QUICK_KEY = 'dstjit.quickcmds'
+const SESSION_KEY = 'dstjit.sentcmds'
 
 const COMMON_COMMANDS = [
   'c_save()',
@@ -42,10 +43,29 @@ function writeQuickCommands(items: string[]) {
   }
 }
 
-export function CommandBar({ shard }: { shard: string | null }) {
+function readSessionCommands(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? '[]')
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+  } catch {
+    return []
+  }
+}
+
+function writeSessionCommands(items: string[]) {
+  try {
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify(items))
+  } catch {
+    // ignore
+  }
+}
+
+export function CommandBar({ shard, shards }: { shard: string | null; shards: ConsoleShard[] }) {
+  const [commandShard, setCommandShard] = useState<string | null>(shard)
   const [quick, setQuick] = useState<string[]>(readQuickCommands)
   const [text, setText] = useState('')
-  const [sessionCommands, setSessionCommands] = useState<string[]>([])
+  const [sessionCommands, setSessionCommands] = useState<string[]>(readSessionCommands)
   const [quickOpen, setQuickOpen] = useState(false)
   const [suggestOpen, setSuggestOpen] = useState(false)
   const [highlight, setHighlight] = useState(0)
@@ -76,12 +96,16 @@ export function CommandBar({ shard }: { shard: string | null }) {
   }, [])
 
   const send = useMutation({
-    mutationFn: (command: string) => api.consoleCmd({ text: command, shard: shard ?? '' }),
+    mutationFn: (command: string) => api.consoleCmd({ text: command, shard: commandShard ?? '' }),
     onSuccess: (response, command) => {
       setError(response.error)
       setSent(response.sent)
       setOutput(response.sent.flatMap((item) => item.lines).slice(-100))
-      setSessionCommands((prev) => [...new Set([command, ...prev])].slice(0, 30))
+      setSessionCommands((prev) => {
+        const next = [...new Set([command, ...prev])].slice(0, 30)
+        writeSessionCommands(next)
+        return next
+      })
       setText('')
       setSuggestOpen(false)
       if (response.error === null && response.sent.some((item) => item.ok)) {
@@ -119,7 +143,7 @@ export function CommandBar({ shard }: { shard: string | null }) {
 
   function submit() {
     const command = text.trim()
-    if (!shard) {
+    if (!commandShard) {
       setError('当前没有可用的 shard')
       return
     }
@@ -197,20 +221,21 @@ export function CommandBar({ shard }: { shard: string | null }) {
 
       <div className="flex items-center gap-1.5 px-2 py-1">
         <div className="relative flex items-center gap-1">
-          <IconButton
-            label={`快捷命令（${quick.length} 条）`}
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<BoltIcon size={13} />}
+            title={`快捷命令（${quick.length} 条）`}
+            aria-label={`快捷命令（${quick.length} 条）`}
             aria-expanded={quickOpen}
             onClick={() => {
               setQuickOpen((value) => !value)
               setSuggestOpen(false)
             }}
-            className={cn(quickOpen && 'border-line-strong bg-hover text-ink')}
+            className={cn('border-transparent bg-transparent px-2 hover:bg-hover', quickOpen && 'bg-hover text-ink')}
           >
-            <BoltIcon size={14} />
-          </IconButton>
-          <span className="pointer-events-none inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-line bg-surface px-1 text-[10px] leading-none text-muted">
-            {quick.length}
-          </span>
+            <span className="tnum text-xs">{quick.length}</span>
+          </Button>
           {quickOpen ? (
             <div className="absolute bottom-full left-0 z-30 mb-1 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border border-line bg-surface shadow-xl">
               <div className="flex items-center justify-between border-b border-line px-3 py-1.5">
@@ -250,10 +275,24 @@ export function CommandBar({ shard }: { shard: string | null }) {
             </div>
           ) : null}
         </div>
-        <span className="text-xs text-faint">管理员命令 · {shard ? `shard: ${shard}` : '无可用 shard'}</span>
-        <span className="ml-auto hidden text-xs text-faint sm:inline">
-          Enter 发送 · ↑↓ 选建议
-        </span>
+        <label className="ml-auto flex items-center gap-1.5 text-xs text-faint">
+          shard
+          <select
+            value={commandShard ?? ''}
+            aria-label="命令发送 shard"
+            disabled={shards.length === 0}
+            onChange={(event) => setCommandShard(event.target.value || null)}
+            className="h-6 rounded-md border border-line bg-raised px-1.5 font-mono text-xs text-ink hover:border-line-strong focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-55"
+          >
+            {shards.length === 0 ? <option value="">无可用 shard</option> : null}
+            {shards.map((item) => (
+              <option key={item.name} value={item.name}>
+                {item.name}
+                {item.is_master ? ' (master)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
       <div className="flex items-center gap-1.5 border-t border-line p-2">
@@ -264,8 +303,8 @@ export function CommandBar({ shard }: { shard: string | null }) {
             aria-label="管理员命令"
             autoComplete="off"
             spellCheck={false}
-            placeholder={shard ? '输入 DST 控制台命令…' : '先选择一个可用的 shard'}
-            disabled={!shard}
+            placeholder={commandShard ? '输入 DST 控制台命令…' : '先选择一个可用的 shard'}
+            disabled={!commandShard}
             onChange={(event) => {
               setText(event.target.value)
               setSuggestOpen(true)
@@ -275,7 +314,7 @@ export function CommandBar({ shard }: { shard: string | null }) {
             onKeyDown={onKeyDown}
             className="h-8 w-full rounded-lg border border-line-strong bg-raised px-2.5 font-mono text-sm text-ink transition-colors placeholder:text-faint hover:border-line-strong focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-55"
           />
-          {suggestOpen && shard && suggestions.length > 0 ? (
+          {suggestOpen && commandShard && suggestions.length > 0 ? (
             <div className="absolute bottom-full left-0 z-30 mb-1 w-full overflow-hidden rounded-lg border border-line bg-surface shadow-xl">
               <div className="border-b border-line px-2.5 py-1 text-xs text-faint">
                 快捷命令 / 本次会话 / 常见命令
@@ -301,7 +340,7 @@ export function CommandBar({ shard }: { shard: string | null }) {
         </div>
         <IconButton
           label={quickDuplicate ? '已在快捷命令中' : '添加快捷命令'}
-          disabled={!text.trim() || quickDuplicate || !shard}
+          disabled={!text.trim() || quickDuplicate || !commandShard}
           onClick={addQuickCommand}
         >
           <PlusIcon size={14} />
@@ -313,7 +352,7 @@ export function CommandBar({ shard }: { shard: string | null }) {
           aria-label="发送命令"
           title="发送命令（Enter）"
           loading={send.isPending}
-          disabled={!shard || !text.trim()}
+          disabled={!commandShard || !text.trim()}
           onClick={submit}
           className="px-2.5"
         />

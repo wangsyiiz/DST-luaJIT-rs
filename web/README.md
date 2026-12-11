@@ -38,7 +38,7 @@ Mock 模式在 `src/mocks/`：
 
 - 3 个 cluster（`Cluster_Alpha` / `Cluster_Beta` / `Cluster_Winter`），每个 2 个 shard
   （`Master` / `Caves`）；
-- 600 点 CPU / RSS 采样、200 行日志、4 个 mod、完整的 cluster.ini / server.ini /
+- 600 点按 shard 的 CPU / RSS 采样（顶层总和 + shards 分项）、200 行日志、4 个 mod、完整的 cluster.ini / server.ini /
   dstjit.json schema 与可写状态；
 - `/api/console/shards` 与 `/api/console/cmd`：shard tab、通道缺失 409、空命令 400、
   命令回显（`> c_save()` / Saving…）；
@@ -75,7 +75,7 @@ dstjit serve \
 
 | 路由 | 页面 |
 | --- | --- |
-| `#/` | 监控 + 启停：状态卡、CPU%、RSS、启停控制台（JIT / PUC、启动 / 停止）；右栏日志（shard tabs、逐行格式化、快捷命令输入区） |
+| `#/` | 监控 + 启停：CPU / RSS 按 shard 的多条折线、启停控制台（VM | status、active cluster、uptime/停止同按钮）；右栏日志（shard tabs、逐行格式化、快捷命令输入区） |
 | `#/mods` | 模组：列表、新增（modid + 启用 + shard 多选）、删除（purge overrides） |
 | `#/saves` | 存档：多存档列表 / active 高亮 / apply；cluster.ini 与各 shard server.ini 表单 |
 | `#/plugins` | 插件占位：正在施工；将来插件从这里挂载 |
@@ -87,10 +87,11 @@ dstjit serve \
 日志右栏按 `/api/console/shards` 分 shard tab，tab 上带运行中状态点；每行解析
 时间戳 / 级别 / 来源 / 消息体后着色，解析失败降级为原文。底部命令区：
 
-- 功能栏目前只有一个图标按钮「快捷命令」，带条数徽标与 tooltip；点击展开列表，
+- 功能栏目前只有一个无边框图标按钮「快捷命令」，图标与条数一体、带 tooltip；点击展开列表，
   点命令只填入输入框、不直接发送。
-- `input | 添加快捷命令 | 发送`。快捷命令存 `localStorage['dstjit.quickcmds']`；
-  空/重复不添加。autocomplete 来源 = 快捷命令 + 本次会话命令 + 常见 DST 命令。
+- `shard 下拉 | input | 添加快捷命令 | 发送`。shard 默认跟随当前日志 tab；
+  快捷命令存 `localStorage['dstjit.quickcmds']`；空/重复不添加。
+  autocomplete 来源 = 快捷命令 + 本次会话命令 + 常见 DST 命令。
 - 发送调用 `POST /api/console/cmd`；409（channel 缺失）与 400（空命令）显示后端原文。
 
 ## 目录
@@ -124,6 +125,10 @@ src/
 - `/api/saves/{cluster}/schema|values`、`/api/saves/{cluster}/{shard}/schema|values`
 - `/api/config/schema` `/api/config`
 - `/api/plugins`
+
+`/api/metrics` 的每个样本是 `{t,cpu_pct,rss_kb,shards:[{name,cpu_pct,rss_kb}]}`：
+顶层是总和，`shards` 是分项；图表每个 shard 一条线，缺失点断线（`connectNulls=false`），
+没有 shard 时显示空态。
 
 `GET /api/saves/active` 的 404 被当作“未应用存档”，不显示错误。
 

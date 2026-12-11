@@ -121,6 +121,7 @@ export function saves(): SaveEntry[] {
 /* ── 指标与日志 ─────────────────────────────────────────────────────── */
 
 export function metrics(window: number): MetricsResponse {
+  if (!server.running) return { samples: [], interval_s: 1 }
   const end = server.running ? nowSec() : server.metricsEnd
   const count = Math.max(1, Math.min(600, Math.floor(window) || 600))
   const samples = []
@@ -137,10 +138,23 @@ export function metrics(window: number): MetricsResponse {
       18 * 1024 * Math.sin(i / 83) +
       7 * 1024 * Math.sin(i / 19 + 0.8) +
       (i > count - 120 ? 9 * 1024 : 0)
+    const masterCpu = Math.max(1, Math.round(cpu * 0.68 * 10) / 10)
+    const cavesCpu = Math.max(1, Math.round(cpu * 0.32 * 10) / 10)
+    const masterRss = Math.round(rssKb * 0.69)
+    const cavesRss = Math.round(rssKb * 0.31)
+    // 偶尔缺一个 shard：验证 connectNulls=false 的断线行为。
+    const includeCaves = i % 47 !== 0 || i > count - 5
+    const shards = [
+      { name: 'Master', cpu_pct: masterCpu, rss_kb: masterRss },
+      ...(includeCaves
+        ? [{ name: 'Caves', cpu_pct: cavesCpu, rss_kb: cavesRss }]
+        : []),
+    ]
     samples.push({
       t: end + phase,
-      cpu_pct: Math.max(2, Math.round(cpu * 10) / 10),
-      rss_kb: Math.max(64 * 1024, Math.round(rssKb)),
+      cpu_pct: Math.max(2, Math.round(shards.reduce((sum, item) => sum + item.cpu_pct, 0) * 10) / 10),
+      rss_kb: Math.max(64 * 1024, shards.reduce((sum, item) => sum + item.rss_kb, 0)),
+      shards,
     })
   }
   return { samples, interval_s: 1 }

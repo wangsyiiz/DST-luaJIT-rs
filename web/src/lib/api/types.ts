@@ -35,6 +35,15 @@ export type ServerState = {
 export type MetricSample = {
   /** Unix 秒；图表上换算成相对秒。 */
   t: number
+  /** 顶层总和（所有 shard）。 */
+  cpu_pct: number
+  rss_kb: number
+  /** 分项；某个 shard 不在数组里表示该时刻没有采样，图表断线。 */
+  shards?: MetricShard[]
+}
+
+export type MetricShard = {
+  name: string
   cpu_pct: number
   rss_kb: number
 }

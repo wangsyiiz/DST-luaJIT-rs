@@ -49,6 +49,14 @@
   --info: #a371f7;
   --info-text: light-dark(#7c4dcc, #c4a7ff);
 
+  /* 图表分 shard 折线用；主色仍是单色，多线只在图表内部使用低饱和区分。 */
+  --chart-1: light-dark(#171717, #dedede);
+  --chart-2: light-dark(#2f6fed, #79a7ff);
+  --chart-3: light-dark(#7c4dcc, #c4a7ff);
+  --chart-4: light-dark(#1a7f37, #56d364);
+  --chart-5: light-dark(#9a6700, #e3b341);
+  --chart-6: light-dark(#c0242c, #ff9e9e);
+
   /* ── 字体 ─────────────────────────────────────────────────────────── */
   --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans SC', sans-serif;
   --font-mono: ui-monospace, 'SF Mono', Consolas, 'Liberation Mono', monospace;

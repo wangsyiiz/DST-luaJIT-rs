@@ -134,7 +134,7 @@ export function LogsPanel() {
         )}
       </div>
 
-      <CommandBar shard={shard} />
+      <CommandBar key={shard ?? 'none'} shard={shard} shards={shards} />
     </Card>
   )
 }
