@@ -24,7 +24,10 @@ impl Fixture {
         fixture.add_cluster(
             CLUSTER,
             "[SHARD]\nshard_enabled = true\n",
-            &[("Master", true, "[SHARD]\nis_master = true\n")],
+            &[
+                ("Master", true, "[SHARD]\nis_master = true\n"),
+                ("Caves", false, "[SHARD]\nis_master = false\n"),
+            ],
         );
         fs::write(
             fixture
@@ -376,6 +379,7 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
             .as_u64()
             .is_some_and(|pid| pid > 0)
     );
+    assert!(started["pids"]["Caves"].as_u64().is_some_and(|pid| pid > 0));
 
     let (status, body) = serve.http(
         "POST",
@@ -398,16 +402,35 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
         Duration::from_secs(10),
         |value| {
             let samples = value["samples"].as_array().cloned().unwrap_or_default();
-            samples.len() >= 3
-                && samples
-                    .iter()
-                    .any(|sample| sample["cpu_pct"].as_f64().is_some_and(|cpu| cpu > 0.0))
-                && samples
-                    .iter()
-                    .all(|sample| sample["rss_kb"].as_u64().is_some_and(|kb| kb > 0))
+            if samples.len() < 3 {
+                return false;
+            }
+            samples.last().is_some_and(|sample| {
+                sample["shards"].as_array().is_some_and(|shards| {
+                    shards.len() == 2
+                        && shards.iter().all(|shard| {
+                            shard["cpu_pct"].as_f64().is_some_and(|cpu| cpu > 0.0)
+                                && shard["rss_kb"].as_u64().is_some_and(|kb| kb > 0)
+                        })
+                })
+            })
         },
     );
     assert_eq!(metrics["interval_s"], 1);
+    let samples = metrics["samples"].as_array().unwrap();
+    assert!(samples.len() >= 3, "{samples:?}");
+    let last = samples.last().unwrap();
+    let shards = last["shards"].as_array().unwrap();
+    assert_eq!(shards.len(), 2, "{last}");
+    let names: Vec<&str> = shards.iter().filter_map(|s| s["name"].as_str()).collect();
+    assert_eq!(names, ["Caves", "Master"], "{last}");
+    let cpu_sum: f64 = shards.iter().map(|s| s["cpu_pct"].as_f64().unwrap()).sum();
+    let rss_sum: u64 = shards.iter().map(|s| s["rss_kb"].as_u64().unwrap()).sum();
+    assert!(
+        (last["cpu_pct"].as_f64().unwrap() - cpu_sum).abs() < 0.01,
+        "{last}"
+    );
+    assert_eq!(last["rss_kb"].as_u64().unwrap(), rss_sum);
 
     let (status, body) = serve.http("GET", "/api/logs?shard=Master&lines=50", None);
     assert_eq!(status, 200, "{body}");
@@ -429,6 +452,24 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
     );
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["ok"], true);
+
+    let after_stop = wait_for_json(
+        &serve,
+        "/api/metrics?window=600",
+        Duration::from_secs(5),
+        |value| {
+            value["samples"]
+                .as_array()
+                .and_then(|samples| samples.last())
+                .is_some_and(|sample| {
+                    sample["shards"] == json!([])
+                        && sample["cpu_pct"].as_f64() == Some(0.0)
+                        && sample["rss_kb"].as_u64() == Some(0)
+                })
+        },
+    );
+    let last = after_stop["samples"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["shards"], json!([]));
 
     let (status, body) = serve.http("GET", "/api/state", None);
     assert_eq!(status, 200, "{body}");

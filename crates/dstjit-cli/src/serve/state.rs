@@ -69,17 +69,41 @@ impl LastExit {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
+pub struct ShardSample {
+    pub name: String,
+    pub cpu_pct: f64,
+    pub rss_kb: u64,
+}
+
+impl ShardSample {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "cpu_pct": self.cpu_pct,
+            "rss_kb": self.rss_kb,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Sample {
     /// Unix 秒。
     pub t: u64,
     pub cpu_pct: f64,
     pub rss_kb: u64,
+    /// 本样本实际采到的 shard；已退出的 shard 不出现。
+    pub shards: Vec<ShardSample>,
 }
 
 impl Sample {
-    pub fn to_json(self) -> Value {
-        json!({ "t": self.t, "cpu_pct": self.cpu_pct, "rss_kb": self.rss_kb })
+    pub fn to_json(&self) -> Value {
+        json!({
+            "t": self.t,
+            "cpu_pct": self.cpu_pct,
+            "rss_kb": self.rss_kb,
+            "shards": self.shards.iter().map(ShardSample::to_json).collect::<Vec<_>>(),
+        })
     }
 }
 
@@ -360,7 +384,7 @@ impl ConsoleState {
         ring.samples
             .iter()
             .filter(|sample| sample.t >= cutoff)
-            .copied()
+            .cloned()
             .collect()
     }
 

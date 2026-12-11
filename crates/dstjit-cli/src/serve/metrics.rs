@@ -1,13 +1,14 @@
-//! 1s 一次的后台采样：/proc/<pid>/stat utime+stime → CPU%，VmRSS → 内存 KB。
+//! 1s 一次的后台采样：逐 shard 读 /proc/<pid>/stat 的 utime+stime → CPU%，
+//! /proc/<pid>/status 的 VmRSS → 内存 KB。
 //!
-//! CPU% 相对**单核**：`Δticks / HZ / Δt * 100`；多 shard 时对 tick 求和。
+//! CPU% 相对**单核**：`Δticks / HZ / Δt * 100`；顶层值为各 shard 显示值之和。
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::serve::state::{AppState, Sample, unix_now_secs};
+use crate::serve::state::{AppState, Sample, ShardSample, unix_now_secs};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -18,52 +19,75 @@ pub fn spawn_sampler(state: AppState) {
 fn sampler_loop(state: &AppState) {
     let mut previous: HashMap<u32, u64> = HashMap::new();
     let mut last = Instant::now();
+    // 第一次 start 之前不产样本；start 过之后，全停时持续产 0 样本。
+    let mut armed = false;
     loop {
         thread::sleep(SAMPLE_INTERVAL);
-        let pids = state.live_pids();
+        let mut pids = state.live_pids();
+        pids.sort_by(|left, right| left.0.cmp(&right.0));
         if pids.is_empty() {
             previous.clear();
             last = Instant::now();
+            if armed {
+                state.push_sample(Sample {
+                    t: unix_now_secs(),
+                    cpu_pct: 0.0,
+                    rss_kb: 0,
+                    shards: Vec::new(),
+                });
+            }
             continue;
         }
+        armed = true;
 
         let now = Instant::now();
         let elapsed = now.duration_since(last).as_secs_f64().max(0.001);
         last = now;
 
-        let mut delta_ticks = 0u64;
-        let mut rss_kb = 0u64;
+        let hz = clock_ticks_per_second() as f64;
+        let mut shards = Vec::new();
         let mut seen = HashSet::new();
-        let mut read_any = false;
-        for (_, pid) in &pids {
+        for (name, pid) in &pids {
             seen.insert(*pid);
-            if let Some(ticks) = read_cpu_ticks(*pid) {
-                read_any = true;
-                if let Some(prev) = previous.get(pid)
-                    && ticks > *prev
-                {
-                    delta_ticks += ticks - *prev;
-                }
+            let Some(ticks) = read_cpu_ticks(*pid) else {
+                // 刚退出：下一条样本自然消失。
+                previous.remove(pid);
+                continue;
+            };
+            let Some(rss_kb) = read_rss_kb(*pid) else {
+                // status 读不到：跳过本条，但保留 ticks 基线。
                 previous.insert(*pid, ticks);
-            }
-            if let Some(kb) = read_rss_kb(*pid) {
-                read_any = true;
-                rss_kb += kb;
-            }
+                continue;
+            };
+            let Some(prev) = previous.get(pid).copied() else {
+                // 刚起：第一条只建立基线。
+                previous.insert(*pid, ticks);
+                continue;
+            };
+            let delta_ticks = ticks.saturating_sub(prev);
+            previous.insert(*pid, ticks);
+            let cpu_pct = delta_ticks as f64 / hz / elapsed * 100.0;
+            shards.push(ShardSample {
+                name: name.clone(),
+                cpu_pct: round2(cpu_pct),
+                rss_kb,
+            });
         }
         previous.retain(|pid, _| seen.contains(pid));
-        if !read_any {
-            continue;
-        }
 
-        let hz = clock_ticks_per_second() as f64;
-        let cpu_pct = delta_ticks as f64 / hz / elapsed * 100.0;
+        let cpu_pct = round2(shards.iter().map(|shard| shard.cpu_pct).sum());
+        let rss_kb = shards.iter().map(|shard| shard.rss_kb).sum();
         state.push_sample(Sample {
             t: unix_now_secs(),
-            cpu_pct: (cpu_pct * 100.0).round() / 100.0,
+            cpu_pct,
             rss_kb,
+            shards,
         });
     }
+}
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
 }
 
 /// /proc/<pid>/stat 的 utime+stime（clock ticks）。

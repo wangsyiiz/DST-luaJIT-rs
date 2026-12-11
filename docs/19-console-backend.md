@@ -33,7 +33,7 @@ dstjit serve --dir /srv/dst \
 | --- | --- | --- | --- |
 | GET | `/api/health` | - | `{ok, version, uptime_s}` |
 | GET | `/api/state` | - | `{running, pids, vm, cluster, dir, uptime_s, last_exit}` |
-| GET | `/api/metrics?window=600` | `window` 秒 | `{samples:[{t,cpu_pct,rss_kb}], interval_s:1}` |
+| GET | `/api/metrics?window=600` | `window` 秒 | `{samples:[{t,cpu_pct,rss_kb,shards:[{name,cpu_pct,rss_kb}]}], interval_s:1}` |
 | POST | `/api/server/start` | `{vm:"jit"\|"puc", shard:"all"\|"<name>", cluster?, skip_sign?}` | `{ok, running, pids, vm, cluster}` |
 | POST | `/api/server/stop` | `{graceful?:true, timeout_s?:10}` | `{ok, last_exit}` |
 | GET | `/api/logs?shard=<name>&lines=200` | - | `{lines:[...]}` |
@@ -60,19 +60,33 @@ dstjit serve --dir /srv/dst \
 
 ## 指标口径
 
-后台线程每 **1s** 采样一次，采样对象是当前存活实例的所有 shard 子进程：
+后台线程每 **1s** 采样一次，**逐 shard** 读取当前存活实例的子进程：
 
-- **CPU%**：读 `/proc/<pid>/stat` 的 `utime + stime`（clock ticks），
-  对两次采样求差，按 `Δticks / HZ / Δt * 100` 归一。`HZ` 取
-  `sysconf(_SC_CLK_TCK)`（通常 100）。**相对单核**：跑满一个核是 100%，
-  多线程可超过 100%。多 shard 时先对 ticks 求和再归一。
-- **rss_kb**：读 `/proc/<pid>/status` 的 `VmRSS`（KB），多 shard 求和。
-- **t**：Unix 秒。
-- **interval_s**：固定 1。
+- 每个 shard 的 **CPU%**：读该 pid 的 `/proc/<pid>/stat` 的
+  `utime + stime`（clock ticks），对两次采样求差，按
+  `Δticks / HZ / Δt * 100` 归一。`HZ` 取
+  `sysconf(_SC_CLK_TCK)`（通常 100）。**相对单核**：跑满一个核是 100%。
+- 每个 shard 的 **rss_kb**：读该 pid 的 `/proc/<pid>/status` 的 `VmRSS`。
+- 样本顶层 `cpu_pct` / `rss_kb` 保留，等于本样本 `shards` 各条目之和；
+  全停时 `shards=[]`、顶层为 0。
+- `shards` 按 shard 名排序。进程退出后的下一条样本里该 shard 自然消失，
+  不补 0；pid 刚起/刚退、读不到时该 shard 跳过本条样本，不报错。
+- **t**：Unix 秒。**interval_s**：固定 1。
+
+示例：
+
+```json
+{"interval_s": 1,
+ "samples": [{"t": 1795633475,
+              "cpu_pct": 42.5, "rss_kb": 524288,
+              "shards": [{"name": "Caves", "cpu_pct": 12.4, "rss_kb": 124288},
+                         {"name": "Master", "cpu_pct": 30.1, "rss_kb": 400000}]}]}
+```
 
 环形缓冲容量由 `--history` 决定（默认 600 点 ≈ 10 分钟）。`window` 只
-过滤返回的采样点，不改变缓冲容量。进程停止后不再产生新采样；旧采样
-仍在缓冲中，直到被新实例的采样挤出。
+过滤返回的采样点，不改变缓冲容量。第一次 start 之前不产样本；start 过
+之后全停时每秒产一条 `shards=[]`、顶层为 0 的样本。旧采样仍在缓冲中，
+直到被新样本挤出。
 
 ## 启停语义
 

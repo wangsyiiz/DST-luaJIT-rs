@@ -67,7 +67,7 @@ async fn metrics(
         .unwrap_or(600);
     let samples: Vec<Value> = state
         .metrics_window(window)
-        .into_iter()
+        .iter()
         .map(Sample::to_json)
         .collect();
     Json(json!({ "samples": samples, "interval_s": 1 }))
