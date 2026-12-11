@@ -278,7 +278,7 @@ fn mod_schema(state: &AppState, shard_dir: &Path) -> Vec<Value> {
                 "type": "bool",
                 "default": true,
                 "label": name,
-                "help": "只修改 modoverrides.lua 的 enabled",
+                "help": "控制该模组是否启用（只改启用状态）",
                 "edit": "editable",
                 "restart": true,
                 "danger": false,

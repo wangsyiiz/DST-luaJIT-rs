@@ -1109,6 +1109,22 @@ fn dstjit_json_config_api_validates_paths_and_preserves_unknown_keys() {
     ] {
         assert!(keys.contains(&key), "missing {key}: {keys:?}");
     }
+    for field in schema["fields"].as_array().unwrap() {
+        for key in ["label", "help"] {
+            let text = field[key].as_str().unwrap_or("");
+            assert!(
+                !text.contains("上游"),
+                "user-facing text contains 上游: {text}"
+            );
+            let lower = text.to_ascii_lowercase();
+            for banned in ["bent", "fde", "pattern", "签名", "接管"] {
+                assert!(
+                    !lower.contains(banned),
+                    "user-facing text contains {banned}: {text}"
+                );
+            }
+        }
+    }
 
     let (status, body) = serve.http("GET", "/api/config", None);
     assert_eq!(status, 200, "{body}");
