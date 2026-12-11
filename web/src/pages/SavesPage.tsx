@@ -121,7 +121,7 @@ export function SavesPage() {
             <ErrorState message={describeError(saves.error)} onRetry={() => void saves.refetch()} />
           ) : (
             <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,0.85fr)_minmax(0,1.15fr)] gap-3 xl:grid-cols-[380px_minmax(0,1fr)] xl:grid-rows-1">
-              <Card className="flex min-h-0 flex-col overflow-hidden">
+              <Card enterIndex={0} className="flex min-h-0 flex-col overflow-hidden">
                 <CardHeader
                   title="存档列表"
                   subtitle={`${list.length} 个 Cluster_* · 每 5s 刷新`}
@@ -154,7 +154,7 @@ export function SavesPage() {
               </Card>
 
               {selectedSave ? (
-                <Card className="flex min-h-0 flex-col overflow-hidden">
+                <Card enterIndex={1} className="flex min-h-0 flex-col overflow-hidden">
                   <div className="border-b border-line px-3.5 py-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-md font-semibold text-ink">{selectedSave.cluster}</span>
@@ -218,7 +218,7 @@ export function SavesPage() {
                   )}
                 </Card>
               ) : (
-                <Card className="grid min-h-0 place-items-center overflow-hidden">
+                <Card enterIndex={1} className="grid min-h-0 place-items-center overflow-hidden">
                   <EmptyState
                     icon={<ArchiveIcon size={40} />}
                     title="选中一个存档"

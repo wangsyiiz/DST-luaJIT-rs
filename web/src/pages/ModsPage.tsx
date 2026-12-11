@@ -146,7 +146,7 @@ export function ModsPage() {
             </div>
           ) : null}
 
-          <Card className="overflow-hidden">
+          <Card enterIndex={0} className="overflow-hidden">
             <CardHeader title="新增模组" subtitle="写 setup 登记；enable=true 时同时写选中 shard 的 override" />
             <div className="grid gap-3 p-3.5">
               <Field
@@ -210,7 +210,7 @@ export function ModsPage() {
             </div>
           </Card>
 
-          <Card className="overflow-hidden">
+          <Card enterIndex={1} className="overflow-hidden">
             <CardHeader
               title="模组列表"
               subtitle="id / 名字 / 大小 / 各 shard 启用状态"

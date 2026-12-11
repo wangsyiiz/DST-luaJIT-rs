@@ -1,10 +1,12 @@
+import type { ReactNode } from 'react'
 import { cn } from '../../lib/format'
 import { StatusDot, type Tone } from './Badge'
 import RubberSegment from '../rb/RubberSegment'
 
 export type TabItem = {
   value: string
-  label: string
+  label: ReactNode
+  ariaLabel?: string
   badge?: string
   dot?: Extract<Tone, 'success' | 'neutral' | 'warn' | 'danger' | 'info'>
   pulse?: boolean
@@ -27,6 +29,7 @@ export function SegmentedTabs({
     <RubberSegment
       items={items.map((item) => ({
         value: item.value,
+        ariaLabel: item.ariaLabel,
         label: (
           <span className="inline-flex items-center gap-1.5">
             {item.dot ? <StatusDot tone={item.dot} pulse={item.pulse} /> : null}

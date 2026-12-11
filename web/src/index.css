@@ -202,3 +202,70 @@ dialog[open] {
   content-visibility: auto;
   contain-intrinsic-size: 64px;
 }
+
+/* ── 面板光效 + 进场补间（Card 统一挂载，受动效开关控制） ───────────── */
+
+.panel-glow-border {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    var(--panel-glow-size, 260px) circle at var(--panel-x, -9999px) var(--panel-y, -9999px),
+    color-mix(in srgb, var(--accent) 40%, transparent),
+    color-mix(in srgb, var(--accent) 0%, transparent) var(--panel-glow-size, 260px)
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: var(--panel-glow, 0);
+  transition: opacity 180ms ease;
+}
+
+.panel-glow-inner {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    320px circle at var(--panel-x, -9999px) var(--panel-y, -9999px),
+    color-mix(in srgb, var(--accent) 7%, transparent),
+    transparent 70%
+  );
+  opacity: var(--panel-glow, 0);
+  transition: opacity 180ms ease;
+}
+
+@keyframes panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.panel-enter {
+  animation: panel-enter 200ms var(--ease-out) both;
+  animation-delay: var(--panel-enter-delay, 0ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-glow-border,
+  .panel-glow-inner {
+    transition: none;
+  }
+  .panel-enter {
+    animation: none;
+  }
+}

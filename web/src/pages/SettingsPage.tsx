@@ -105,7 +105,7 @@ export function SettingsPage() {
 
       <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4">
         <div className="mx-auto flex max-w-4xl flex-col gap-3">
-          <Card className="overflow-hidden">
+          <Card enterIndex={0} className="overflow-hidden">
             <CardHeader title="外观" subtitle="主题在右上角切换；动效开关即时生效" />
             <div className="flex flex-wrap items-center gap-3 p-3.5">
               <label className="flex items-center gap-2 text-sm text-muted">
@@ -122,7 +122,7 @@ export function SettingsPage() {
             </div>
           </Card>
 
-          <Card className="overflow-hidden">
+          <Card enterIndex={1} className="overflow-hidden">
             <CardHeader
               title={
                 <span className="inline-flex items-center gap-2">
@@ -254,7 +254,7 @@ export function SettingsPage() {
             </div>
           </Card>
 
-          <Card className="overflow-hidden">
+          <Card enterIndex={2} className="overflow-hidden">
             <CardHeader
               title={
                 <span className="inline-flex items-center gap-2">

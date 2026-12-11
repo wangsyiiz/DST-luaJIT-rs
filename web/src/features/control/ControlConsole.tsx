@@ -60,7 +60,7 @@ function StartGlow({ active, children }: { active: boolean; children: ReactNode 
   )
 }
 
-export function ControlConsole() {
+export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
   const queryClient = useQueryClient()
   const effects = useEffects()
   const state = useStateQuery()
@@ -144,7 +144,11 @@ export function ControlConsole() {
   }
 
   return (
-    <Card className="flex h-full min-h-0 flex-col overflow-hidden">
+    <Card
+      glow={false}
+      enterIndex={enterIndex}
+      className="flex h-full min-h-0 flex-col overflow-hidden"
+    >
       <CardHeader
         title={
           <span className="inline-flex items-center gap-2">
@@ -179,7 +183,7 @@ export function ControlConsole() {
         }
       />
 
-      <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
+      <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3 pt-3 pb-0">
         {actionError ? <ErrorBanner message={actionError} /> : null}
         {applyNotice ? (
           <div
@@ -267,52 +271,52 @@ export function ControlConsole() {
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span
-            className="truncate text-xs text-faint"
-            title={Object.entries(state.data?.pids ?? {})
-              .map(([name, pid]) => `${name}:${pid}`)
-              .join('  ')}
-          >
-            PIDs：
-            {Object.keys(state.data?.pids ?? {}).length > 0
-              ? Object.entries(state.data?.pids ?? {})
-                  .map(([name, pid]) => `${name}:${pid}`)
-                  .join('  ')
-              : '—'}
-          </span>
-          {!activeCluster && !loading ? (
-            <span className="text-xs text-faint">启动按钮已禁用：先选择存档。</span>
-          ) : null}
-          {activeCluster && selected.length === 0 ? (
-            <span className="text-xs text-faint">至少选择一个 shard。</span>
-          ) : null}
-          <StartGlow active={running && effects.motionEnabled}>
-            <Button
-              variant={running ? 'danger' : 'primary'}
-              icon={running ? <StopIcon size={13} /> : <PlayIcon size={13} />}
-              loading={running ? stop.isPending : start.isPending}
-              disabled={!running && (!activeCluster || selected.length === 0 || loading)}
-              onClick={() => {
-                if (running) setConfirmStop(true)
-                else start.mutate(vm)
-              }}
-              className={running ? 'min-w-[190px]' : 'ml-auto min-w-[190px]'}
-            >
-              {running ? (
-                <span className="inline-flex items-center gap-2">
-                  <span className="tnum font-mono">{uptime}</span>
-                  <span className="opacity-50">|</span>
-                  <span>停止</span>
-                </span>
-              ) : (
-                '启动'
-              )}
-            </Button>
-          </StartGlow>
-        </div>
-
         {state.isPending ? <LoadingBlock label="读取实例状态…" /> : null}
+      </div>
+
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5 px-3 py-3">
+        <span
+          className="truncate text-xs text-faint"
+          title={Object.entries(state.data?.pids ?? {})
+            .map(([name, pid]) => `${name}:${pid}`)
+            .join('  ')}
+        >
+          PIDs：
+          {Object.keys(state.data?.pids ?? {}).length > 0
+            ? Object.entries(state.data?.pids ?? {})
+                .map(([name, pid]) => `${name}:${pid}`)
+                .join('  ')
+            : '—'}
+        </span>
+        {!activeCluster && !loading ? (
+          <span className="text-xs text-faint">启动按钮已禁用：先选择存档。</span>
+        ) : null}
+        {activeCluster && selected.length === 0 ? (
+          <span className="text-xs text-faint">至少选择一个 shard。</span>
+        ) : null}
+        <StartGlow active={running && effects.motionEnabled}>
+          <Button
+            variant={running ? 'danger' : 'primary'}
+            icon={running ? <StopIcon size={13} /> : <PlayIcon size={13} />}
+            loading={running ? stop.isPending : start.isPending}
+            disabled={!running && (!activeCluster || selected.length === 0 || loading)}
+            onClick={() => {
+              if (running) setConfirmStop(true)
+              else start.mutate(vm)
+            }}
+            className={running ? 'min-w-[190px]' : 'ml-auto min-w-[190px]'}
+          >
+            {running ? (
+              <span className="inline-flex items-center gap-2">
+                <span className="tnum font-mono">{uptime}</span>
+                <span className="opacity-50">|</span>
+                <span>停止</span>
+              </span>
+            ) : (
+              '启动'
+            )}
+          </Button>
+        </StartGlow>
       </div>
 
       <Dialog

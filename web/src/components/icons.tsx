@@ -92,6 +92,16 @@ export function LaptopIcon(props: IconProps) {
   )
 }
 
+export function DisplayIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="18" height="12" rx="1.5" />
+      <path d="M8 20h8" />
+      <path d="M12 16v4" />
+    </Svg>
+  )
+}
+
 export function PlayIcon(props: IconProps) {
   return (
     <Svg {...props}>

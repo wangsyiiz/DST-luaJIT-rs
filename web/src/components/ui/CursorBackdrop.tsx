@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useEffects } from '../../app/effects'
 import { useIsDark } from '../../app/useIsDark'
-import { resolveCssColor, toHex } from '../../lib/cssColor'
 import { useMediaQuery } from '../../lib/useMediaQuery'
 
 /** 懒加载，SplashCursor 单独成一个 chunk，不进首屏主 bundle。 */
@@ -30,11 +29,8 @@ export function CursorBackdrop() {
 
   if (!motionEnabled || !finePointer || hidden) return null
 
-  const colors = [
-    toHex(resolveCssColor('var(--accent)', '#dedede')),
-    toHex(resolveCssColor('var(--info)', '#a371f7')),
-    toHex(resolveCssColor('var(--success)', '#3bb950')),
-  ]
+  // 反色：dark → 纯白，light → 纯黑；只换 palette，不重建 WebGL canvas。
+  const colors = [dark ? '#ffffff' : '#000000']
 
   return (
     <Suspense fallback={null}>

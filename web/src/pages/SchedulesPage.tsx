@@ -135,7 +135,7 @@ export function SchedulesPage() {
             />
           ) : null}
 
-          <Card className="overflow-hidden">
+          <Card enterIndex={0} className="overflow-hidden">
             <CardHeader
               title={
                 <span className="inline-flex items-center gap-2">

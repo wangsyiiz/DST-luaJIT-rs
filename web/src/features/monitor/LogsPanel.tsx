@@ -22,7 +22,7 @@ const LEVEL_TONE: Record<string, string> = {
   TRACE: 'border-line bg-transparent text-faint',
 }
 
-export function LogsPanel() {
+export function LogsPanel({ enterIndex = 0 }: { enterIndex?: number }) {
   const { shards: allShards, selected: selectedShards, activeCluster, loading } = useShardSelection()
   const shards = allShards.filter((item) => selectedShards.includes(item.name))
   const state = useStateQuery()
@@ -55,7 +55,7 @@ export function LogsPanel() {
   const lines = logs.data?.lines ?? []
 
   return (
-    <Card className="flex h-full min-h-0 flex-col overflow-hidden">
+    <Card enterIndex={enterIndex} className="flex h-full min-h-0 flex-col overflow-hidden">
       <CardHeader
         title={
           <span className="inline-flex items-center gap-2">

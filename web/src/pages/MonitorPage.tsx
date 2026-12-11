@@ -135,6 +135,7 @@ export function MonitorPage() {
                   content: (
                     <ChartCard
                       id="chart-cpu"
+                      enterIndex={0}
                       title="CPU"
                       subtitle="每个 shard 一条线；相对单核，100% = 一个核跑满"
                       icon={<CpuIcon size={15} />}
@@ -154,6 +155,7 @@ export function MonitorPage() {
                   content: (
                     <ChartCard
                       id="chart-rss"
+                      enterIndex={1}
                       title="RSS"
                       subtitle="每个 shard 一条线；常驻内存"
                       icon={<MemoryIcon size={15} />}
@@ -170,7 +172,7 @@ export function MonitorPage() {
                 },
                 {
                   id: 'control',
-                  content: <ControlConsole />,
+                  content: <ControlConsole enterIndex={2} />,
                   colSpan: 2,
                   rowSpan: 1,
                 },
@@ -189,7 +191,7 @@ export function MonitorPage() {
               enableTilt={false}
               enableMagnetism={false}
               clickEffect={false}
-              intro={effects.motionEnabled}
+              intro={false}
               disableAnimations={!effects.motionEnabled}
               className="rb-magic-bento"
               style={{ gridTemplateRows: `${bento.chart}px ${bento.control}px` }}
@@ -198,18 +200,18 @@ export function MonitorPage() {
 
           <div className="scroll-slim flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto">
             <div className="min-h-[240px] min-w-0 flex-1">
-              <LogsPanel />
+              <LogsPanel enterIndex={3} />
             </div>
             {wide ? null : (
               <div className="h-[200px] min-w-0 shrink-0">
-                <RoleConsole />
+                <RoleConsole enterIndex={4} />
               </div>
             )}
           </div>
 
           {wide ? (
             <div className="min-h-0 min-w-0">
-              <RoleConsole />
+              <RoleConsole enterIndex={4} />
             </div>
           ) : null}
         </div>
@@ -255,6 +257,7 @@ function useChartData(samples: MetricSample[] | undefined, dataKey: 'cpu' | 'rss
 
 function ChartCard({
   id,
+  enterIndex,
   title,
   subtitle,
   icon,
@@ -266,6 +269,7 @@ function ChartCard({
   onRetry,
 }: {
   id: string
+  enterIndex: number
   title: string
   subtitle: string
   icon: ReactNode
@@ -287,7 +291,7 @@ function ChartCard({
         : Math.round((last.rss_kb / 1024) * 10) / 10
 
   return (
-    <Card className="flex h-full min-h-0 flex-col overflow-hidden">
+    <Card glow={false} enterIndex={enterIndex} className="flex h-full min-h-0 flex-col overflow-hidden">
       <CardHeader
         title={
           <span className="inline-flex items-center gap-2">
