@@ -1,8 +1,9 @@
-import { useState, type CSSProperties } from 'react'
+import { useState, type CSSProperties, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useConfigQuery } from '../app/queries'
 import { useTheme } from '../app/theme-context'
 import { useEffects } from '../app/effects'
+import { useCursorFx } from '../app/cursorFx'
 import { PlugIcon, RefreshIcon, SettingsIcon } from '../components/icons'
 import {
   DangerConfirmDialog,
@@ -31,6 +32,7 @@ const DOCTOR_TONE: Record<DoctorStatus, Tone> = {
 export function SettingsPage() {
   const theme = useTheme()
   const effects = useEffects()
+  const cursorFx = useCursorFx()
   const queryClient = useQueryClient()
   const config = useConfigQuery()
   const schema = useQuery({
@@ -106,19 +108,31 @@ export function SettingsPage() {
       <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4">
         <div className="mx-auto flex max-w-4xl flex-col gap-3">
           <Card enterIndex={0} className="overflow-hidden">
-            <CardHeader title="外观" subtitle="主题在右上角切换；动效开关即时生效" />
-            <div className="flex flex-wrap items-center gap-3 p-3.5">
-              <label className="flex items-center gap-2 text-sm text-muted">
+            <CardHeader title="外观" subtitle="主题在右上角切换；动效与光标特效即时生效" />
+            <div className="divide-y divide-line">
+              <SettingRow
+                label="界面动效"
+                help="关闭后面板光效、进场动画与其它悬浮特效退回静态；系统 reduced-motion 同样生效。"
+              >
+                <Toggle checked={effects.enabled} onChange={effects.setEnabled} label="UI 动效" />
+              </SettingRow>
+              <SettingRow
+                label="光标特效"
+                help={
+                  effects.motionEnabled
+                    ? 'SplashCursor 光标流体；关闭后不会加载它的懒加载 chunk。'
+                    : '不可用：全局「动效」已关闭，或系统开启了减少动态效果。'
+                }
+              >
                 <Toggle
-                  checked={effects.enabled}
-                  onChange={effects.setEnabled}
-                  label="UI 动效"
+                  checked={cursorFx.enabled}
+                  onChange={cursorFx.setEnabled}
+                  disabled={!effects.motionEnabled}
+                  label={
+                    effects.motionEnabled ? '光标特效' : '光标特效（不可用：全局动效已关闭或系统减少动态效果）'
+                  }
                 />
-                动效
-              </label>
-              <span className="text-sm text-faint">
-                关闭后 MagicBento / ScrollStack / Stepper 入场与悬浮特效退回静态；系统 reduced-motion 同样生效。
-              </span>
+              </SettingRow>
             </div>
           </Card>
 
@@ -294,6 +308,26 @@ export function SettingsPage() {
         onClose={() => setConfirmOpen(false)}
         onConfirm={() => void submit()}
       />
+    </div>
+  )
+}
+
+function SettingRow({
+  label,
+  help,
+  children,
+}: {
+  label: string
+  help?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 px-3.5 py-3 sm:flex-row sm:items-center sm:gap-4">
+      <div className="min-w-0 sm:flex-1">
+        <p className="text-sm font-medium text-ink">{label}</p>
+        {help ? <p className="mt-0.5 text-xs text-faint">{help}</p> : null}
+      </div>
+      <div className="flex shrink-0 items-center justify-end">{children}</div>
     </div>
   )
 }

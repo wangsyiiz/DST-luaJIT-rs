@@ -407,10 +407,10 @@ export function ModsPage() {
       >
         <div className="grid gap-3">
           {deleteError ? <ErrorBanner message={deleteError} /> : null}
-          <div className="rounded-lg border border-line bg-transparent px-3 py-2">
+          <Card padded radius={8} className="!rounded-lg !px-3 !py-2">
             <p className="font-mono text-sm text-ink">{deleting?.id}</p>
             <p className="mt-0.5 text-sm text-muted">{deleting?.name || '（无名字）'}</p>
-          </div>
+          </Card>
           <Checkbox
             checked={purge}
             onChange={setPurge}

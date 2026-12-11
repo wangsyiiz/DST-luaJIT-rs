@@ -23,12 +23,18 @@ export function Card({
   children,
   glow = true,
   enterIndex = 0,
+  padded = false,
+  radius,
 }: {
   className?: string
   children: ReactNode
   glow?: boolean
   /** 同屏进场错峰序号（每个 30ms），只在首次挂载时生效。 */
   enterIndex?: number
+  /** 面板自身需要内边距时置 true，并在 className 里给 !px-* / !py-*。 */
+  padded?: boolean
+  /** 需要非 12px 圆角时用（例如沿用原 rounded-lg 的 8px）。 */
+  radius?: number
 }) {
   const effects = useEffects()
   const dark = useIsDark()
@@ -55,8 +61,14 @@ export function Card({
 
   const shared = {
     id,
-    className: cn('relative isolate overflow-hidden rounded-xl border border-line', className),
+    'data-panel': '1',
+    className: cn(
+      'relative isolate overflow-hidden rounded-xl border border-line',
+      padded ? null : '!p-0',
+      className,
+    ),
     style: {
+      ...(radius !== undefined ? { borderRadius: radius } : null),
       ...(animateIn ? { opacity: 0, transform: 'translateY(8px)' } : null),
     } as CSSProperties,
   }
@@ -80,7 +92,7 @@ export function Card({
       flare={false}
       grain={0}
       ambient={false}
-      className={cn('!rounded-xl !p-0', shared.className)}
+      className={cn(radius === undefined ? '!rounded-xl' : null, shared.className)}
       style={{
         '--spotlight-card-surface': 'transparent',
         '--spotlight-card-shadow': 'none',

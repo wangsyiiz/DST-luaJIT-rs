@@ -477,7 +477,7 @@ export const CONFIG_SCHEMA: FieldSchema[] = [
   field({ key: 'server_dir', section: 'CONFIG', type: 'string', default: '', label: '服务器目录', help: 'DST 专服安装根目录', path: true }),
   field({ key: 'saves_root', section: 'CONFIG', type: 'string', default: '', label: '存档根目录', help: '包含 Cluster_* 的目录', path: true }),
   field({ key: 'lua_vm_type', section: 'CONFIG', type: 'enum', default: 'jit', options: ['jit', 'puc', 'game'], label: 'Lua VM', help: 'jit（LuaJIT）或 puc（游戏自带 Lua 5.1）' }),
-  field({ key: 'disable_jit_when_server', section: 'CONFIG', type: 'bool', default: false, label: '专服禁用 JIT', help: '按上游语义在专服模式下关闭 JIT' }),
+  field({ key: 'disable_jit_when_server', section: 'CONFIG', type: 'bool', default: false, label: '专服禁用 JIT', help: '专服模式下不使用 JIT' }),
   field({ key: 'disable_game_scripts_zip', section: 'CONFIG', type: 'bool', default: false, label: '禁用游戏 scripts.zip', help: '把 databundles/scripts.zip 原地重定向' }),
   field({ key: 'fail_safe', section: 'CONFIG', type: 'enum', default: 'run_game_and_log_error', options: ['run_game_and_log_error'], label: '失败策略', help: '签名/接管失败时记录 Error 并按 PUC 继续' }),
   field({ key: 'log_level', section: 'CONFIG', type: 'enum', default: 'info', options: ['error', 'warn', 'info', 'debug', 'trace'], label: '日志级别' }),

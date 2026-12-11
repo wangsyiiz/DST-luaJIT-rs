@@ -6,12 +6,13 @@ import {
   groupFields,
   isReadonly,
 } from '../../lib/schema'
-import { formatValue } from '../../lib/format'
+import { cn, formatValue } from '../../lib/format'
 import { PlusIcon, TrashIcon } from '../icons'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
+import { Card } from '../ui/Card'
 import { Dialog } from '../ui/Dialog'
-import { Field, NumberInput, Select, TextInput, Toggle } from '../ui/Field'
+import { NumberInput, Select, TextInput, Toggle } from '../ui/Field'
 
 export function SchemaForm({
   fields,
@@ -30,17 +31,20 @@ export function SchemaForm({
   const groups = groupFields(fields)
 
   return (
-    <div className="flex flex-col gap-4">
-      {groups.map((group) => (
-        <section key={group.section} className="grid gap-2.5">
-          <div className="flex items-center gap-2">
+    <div className="flex flex-col">
+      {groups.map((group, index) => (
+        <section
+          key={group.section}
+          className={cn('flex flex-col', index > 0 && 'mt-4 border-t border-line pt-3')}
+        >
+          <div className="mb-1 flex items-center gap-2">
             <h3 className="text-xs font-semibold tracking-[0.12em] text-faint uppercase">
               [{group.section}]
             </h3>
             <span className="h-px flex-1 bg-line" />
             <span className="text-xs text-faint">{group.fields.length} 项</span>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="divide-y divide-line">
             {group.fields.map((field) => (
               <SchemaField
                 key={field.key}
@@ -50,7 +54,6 @@ export function SchemaForm({
                 onChange={onChange}
                 disabled={disabled}
                 id={`${prefix}-${field.key.replace(/[^a-zA-Z0-9_-]/g, '-')}`}
-                wide={field.type === 'map' || Boolean(field.path)}
               />
             ))}
           </div>
@@ -67,7 +70,6 @@ function SchemaField({
   onChange,
   disabled,
   id,
-  wide,
 }: {
   field: FieldSchema
   value: JsonValue | undefined
@@ -75,7 +77,6 @@ function SchemaField({
   onChange: (key: string, value: JsonValue) => void
   disabled: boolean
   id: string
-  wide: boolean
 }) {
   const readonly = isReadonly(field)
   const options = fieldOptions(field)
@@ -98,7 +99,7 @@ function SchemaField({
       )
     } else if (field.type === 'map') {
       control = (
-        <pre className="scroll-slim max-h-32 overflow-auto rounded-lg border border-line bg-transparent px-2.5 py-2 font-mono text-xs text-faint">
+        <pre className="scroll-slim max-h-32 w-full overflow-auto rounded-lg border border-line bg-transparent px-2.5 py-2 font-mono text-xs text-faint">
           {JSON.stringify(value ?? {}, null, 2)}
         </pre>
       )
@@ -175,17 +176,32 @@ function SchemaField({
   }
 
   return (
-    <Field
-      label={labelNode}
-      hint={field.help}
-      error={error}
-      danger={field.danger}
-      readonly={readonly}
-      htmlFor={id}
-      className={wide ? 'sm:col-span-2' : undefined}
-    >
-      <div className="min-w-0">{control}</div>
-    </Field>
+    <div className="flex flex-col gap-1.5 py-2.5 sm:flex-row sm:items-center sm:gap-4">
+      <div className="min-w-0 sm:w-[45%] sm:shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <label htmlFor={id} className="text-sm font-medium text-ink">
+            {labelNode}
+          </label>
+          {readonly ? (
+            <span className="rounded border border-line px-1 py-px text-xs text-faint">只读</span>
+          ) : null}
+          {field.danger ? (
+            <span className="rounded border border-danger/30 bg-danger/10 px-1 py-px text-xs text-danger-text">
+              危险
+            </span>
+          ) : null}
+        </div>
+        {field.help ? <p className="mt-0.5 text-xs text-faint">{field.help}</p> : null}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex w-full min-w-0 items-center justify-end">{control}</div>
+        {error ? (
+          <p className="mt-1 flex items-center gap-1 text-sm text-danger-text" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </div>
+    </div>
   )
 }
 
@@ -222,7 +238,7 @@ export function KeyValueEditor({
   }
 
   return (
-    <div className="grid gap-1.5">
+    <div className="grid w-full gap-1.5">
       {rows.length === 0 ? (
         <p className="rounded-lg border border-dashed border-line px-2.5 py-2 text-sm text-faint">
           还没有键值对。
@@ -278,7 +294,7 @@ export function KeyValueEditor({
 
 export function WriteResultPanel({ result }: { result: WriteResponse }) {
   return (
-    <div className="rounded-lg border border-line bg-transparent px-3 py-2.5">
+    <Card padded radius={8} className="!rounded-lg !px-3 !py-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone="success">已保存</Badge>
         {result.restart_required ? (
@@ -307,7 +323,7 @@ export function WriteResultPanel({ result }: { result: WriteResponse }) {
           </ul>
         </details>
       ) : null}
-    </div>
+    </Card>
   )
 }
 

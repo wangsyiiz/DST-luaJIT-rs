@@ -45,7 +45,7 @@ export function CursorBackdrop() {
         size={0.9}
         force={0.9}
         glow={0}
-        clickSplash
+        clickSplash={false}
         theme={dark ? 'dark' : 'light'}
         className="pointer-events-none"
         style={{ opacity: 0.1 }}

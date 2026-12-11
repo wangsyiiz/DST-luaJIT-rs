@@ -203,7 +203,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
           </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line px-3 py-2.5">
+        <Card padded radius={8} className="flex flex-wrap items-center gap-3 !rounded-lg !px-3 !py-2.5">
           <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line text-ink">
             <PowerIcon size={17} />
           </span>
@@ -237,9 +237,9 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
               选择存档
             </Button>
           </div>
-        </div>
+        </Card>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-line px-3 py-2">
+        <Card padded radius={8} className="flex flex-wrap items-center gap-x-4 gap-y-2 !rounded-lg !px-3 !py-2">
           <span className="text-xs font-medium tracking-wide text-faint uppercase">Shards</span>
           {shards.length === 0 ? (
             <span className="text-xs text-faint">先选择一个存档，才会出现 shard 选项。</span>
@@ -269,7 +269,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
               </span>
             </>
           )}
-        </div>
+        </Card>
 
         {state.isPending ? <LoadingBlock label="读取实例状态…" /> : null}
       </div>
@@ -323,7 +323,6 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
         open={saveDialogOpen}
         onClose={() => setSaveDialogOpen(false)}
         title="选择存档"
-        description="apply 写入 console.json；运行中切换会提示先停再启。"
         width="lg"
         footer={
           <Button variant="ghost" onClick={() => setSaveDialogOpen(false)}>

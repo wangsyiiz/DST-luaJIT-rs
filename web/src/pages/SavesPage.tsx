@@ -7,6 +7,7 @@ import { Button, IconButton } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
 import { TextInput } from '../components/ui/Field'
 import { PageHeader } from '../components/ui/PageHeader'
+import { SegmentedTabs } from '../components/ui/SegmentedTabs'
 import { EmptyState, ErrorBanner, ErrorState, SkeletonRows } from '../components/ui/State'
 import { toast } from '../components/ui/toast'
 import { SaveConfigPanel } from '../features/saves/SaveConfigPanel'
@@ -21,6 +22,10 @@ export function SavesPage() {
   const saves = useSavesQuery()
   const active = useActiveSaveQuery()
   const [selected, setSelected] = useState<string | null>(null)
+  const [configTab, setConfigTab] = useState<{ cluster: string | null; tab: string }>({
+    cluster: null,
+    tab: 'cluster',
+  })
   const [search, setSearch] = useState('')
   const listRef = useRef<HTMLDivElement | null>(null)
   const [notice, setNotice] = useState<{ tone: 'success' | 'warn'; text: string } | null>(null)
@@ -37,12 +42,35 @@ export function SavesPage() {
         ? active.data
         : (list.find((save) => save.size_mb > 0)?.cluster ?? list[0]?.cluster ?? null)
   const selectedSave = list.find((save) => save.cluster === derived) ?? null
-  const configPanels = selectedSave
+  const configTabs = selectedSave
     ? [
-        { key: 'cluster', shard: null as string | null },
-        ...selectedSave.shards.map((shard) => ({ key: shard.name, shard: shard.name })),
+        {
+          value: 'cluster',
+          label: (
+            <span className="inline-flex items-center gap-1.5">
+              集群配置
+              <span className="text-xs opacity-70">cluster.ini</span>
+            </span>
+          ),
+        },
+        ...selectedSave.shards.map((shard) => ({
+          value: shard.name,
+          label: (
+            <span className="inline-flex items-center gap-1.5">
+              {shard.name}
+              <span className="text-xs opacity-70">server.ini</span>
+            </span>
+          ),
+        })),
       ]
     : []
+  // 切到别的 cluster 时 derive 回「集群配置」，不需要 effect 里 setState。
+  const activeTab =
+    configTab.cluster === selectedSave?.cluster &&
+    configTab.tab !== 'cluster' &&
+    selectedSave?.shards.some((shard) => shard.name === configTab.tab)
+      ? configTab.tab
+      : 'cluster'
 
   function focusRow(index: number) {
     const rows = listRef.current?.querySelectorAll<HTMLButtonElement>('[data-save-row]')
@@ -220,45 +248,68 @@ export function SavesPage() {
 
               {selectedSave ? (
                 <Card enterIndex={1} className="flex min-h-0 flex-col overflow-hidden">
-                  <div className="border-b border-line px-3.5 py-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-md font-semibold text-ink">{selectedSave.cluster}</span>
-                      {selectedSave.active ? <Badge tone="success">active</Badge> : null}
-                      {selectedSave.running ? (
-                        <Badge tone="info">
-                          <StatusDot tone="info" pulse />
-                          running
-                        </Badge>
-                      ) : null}
-                      <span className="text-sm text-faint">
-                        {selectedSave.shards.length} shards · {formatMB(selectedSave.size_mb)} ·{' '}
-                        {formatTimeAgo(selectedSave.mtime)}
-                      </span>
-                    </div>
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      {!selectedSave.active ? (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line px-3.5 py-2">
+                    <span
+                      className="min-w-0 truncate text-md font-semibold text-ink"
+                      title={selectedSave.cluster}
+                    >
+                      {selectedSave.cluster}
+                    </span>
+                    {selectedSave.active ? (
+                      <Badge tone="success" className="shrink-0">
+                        active
+                      </Badge>
+                    ) : null}
+                    {selectedSave.running ? (
+                      <Badge tone="info" className="shrink-0">
+                        <StatusDot tone="info" pulse />
+                        running
+                      </Badge>
+                    ) : null}
+                    <span className="min-w-0 truncate text-sm text-faint">
+                      {selectedSave.shards.length} shards · {formatMB(selectedSave.size_mb)} ·{' '}
+                      {formatTimeAgo(selectedSave.mtime)}
+                    </span>
+                    <div className="ml-auto flex shrink-0 items-center gap-2">
+                      {selectedSave.active ? (
+                        <Badge tone="success">已应用</Badge>
+                      ) : (
                         <Button
                           size="sm"
                           variant="primary"
-                          className="ml-auto"
                           loading={apply.isPending && apply.variables === selectedSave.cluster}
                           onClick={() => apply.mutate(selectedSave.cluster)}
                         >
                           应用此存档
                         </Button>
-                      ) : (
-                        <Badge tone="success" className="ml-auto">
-                          已应用
-                        </Badge>
                       )}
+                      <IconButton
+                        label="刷新当前存档"
+                        onClick={() => {
+                          void saves.refetch()
+                          void active.refetch()
+                        }}
+                      >
+                        <RefreshIcon size={14} />
+                      </IconButton>
                     </div>
                   </div>
+                  <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
+                    <SegmentedTabs
+                      ariaLabel="存档表单"
+                      items={configTabs}
+                      value={activeTab}
+                      onChange={(next) => setConfigTab({ cluster: selectedSave.cluster, tab: next })}
+                    />
+                  </div>
                   <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2">
-                    {configPanels.map((panel) => (
-                      <div key={panel.key} className="shrink-0 rounded-xl border border-line bg-transparent">
-                        <SaveConfigPanel cluster={selectedSave.cluster} shard={panel.shard} />
-                      </div>
-                    ))}
+                    <Card enterIndex={0} className="shrink-0">
+                      <SaveConfigPanel
+                        key={activeTab}
+                        cluster={selectedSave.cluster}
+                        shard={activeTab === 'cluster' ? null : activeTab}
+                      />
+                    </Card>
                   </div>
                 </Card>
               ) : (

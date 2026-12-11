@@ -123,10 +123,10 @@ export function SchedulesPage() {
 
       <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4">
         <div className="mx-auto flex max-w-[1500px] flex-col gap-3">
-          <div className="rounded-lg border border-line px-3.5 py-2.5 text-sm text-muted">
+          <Card padded radius={8} className="!rounded-lg !px-3.5 !py-2.5 text-sm text-muted">
             <span className="font-medium text-ink">「ok」只代表脚本已送进控制台（FIFO），不代表脚本执行成功。</span>{' '}
             真正的执行结果要看日志/角色面板；skipped 表示服务没起或目标 shard 没跑。
-          </div>
+          </Card>
 
           {schedules.error ? (
             <ErrorBanner
@@ -486,7 +486,7 @@ function ScheduleDialog({
             placeholder="0 4 * * *"
           />
         </Field>
-        <div className="rounded-lg border border-line px-3 py-2 text-sm">
+        <Card padded radius={8} className="!rounded-lg !px-3 !py-2 text-sm">
           {cron.trim() === '' ? (
             <span className="text-faint">输入 cron 后显示接下来三次执行时间。</span>
           ) : preview.isPending ? (
@@ -501,7 +501,7 @@ function ScheduleDialog({
               </span>
             </span>
           )}
-        </div>
+        </Card>
         <Field label="目标 shard" hint="master 由后端按 is_master 选择；其他为存档具名 shard" htmlFor="schedule-target">
           <Select id="schedule-target" value={target} onChange={(event) => setTarget(event.target.value)}>
             {targetOptions.map((shard) => (
