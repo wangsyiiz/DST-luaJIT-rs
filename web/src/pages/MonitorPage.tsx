@@ -183,10 +183,10 @@ export function MonitorPage() {
               radius={12}
               theme={dark ? 'dark' : 'light'}
               glowColor={dark ? '#dedede' : '#8f8f8f'}
-              enableBorderGlow={effects.motionEnabled}
-              enableSpotlight={effects.motionEnabled}
+              enableBorderGlow={false}
+              enableSpotlight={false}
               spotlightRadius={260}
-              enableStars={effects.motionEnabled}
+              enableStars={false}
               particleCount={18}
               enableTilt={false}
               enableMagnetism={false}
@@ -291,7 +291,7 @@ function ChartCard({
         : Math.round((last.rss_kb / 1024) * 10) / 10
 
   return (
-    <Card glow={false} enterIndex={enterIndex} className="flex h-full min-h-0 flex-col overflow-hidden">
+    <Card enterIndex={enterIndex} className="flex h-full min-h-0 flex-col overflow-hidden">
       <CardHeader
         title={
           <span className="inline-flex items-center gap-2">

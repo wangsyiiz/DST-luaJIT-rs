@@ -1382,8 +1382,12 @@ const MagicBento = ({
                 </>
               )}
             </div>
-            <span className={RIM_CLASS} />
-            <span className={BORDER_CLASS} style={BORDER_STYLE} />
+            {enableBorderGlow ? (
+              <>
+                <span className={RIM_CLASS} />
+                <span className={BORDER_CLASS} style={BORDER_STYLE} />
+              </>
+            ) : null}
           </>
         );
 

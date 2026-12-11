@@ -144,11 +144,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
   }
 
   return (
-    <Card
-      glow={false}
-      enterIndex={enterIndex}
-      className="flex h-full min-h-0 flex-col overflow-hidden"
-    >
+    <Card enterIndex={enterIndex} className="flex h-full min-h-0 flex-col overflow-hidden">
       <CardHeader
         title={
           <span className="inline-flex items-center gap-2">
