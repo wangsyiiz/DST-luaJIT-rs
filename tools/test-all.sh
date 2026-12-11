@@ -13,6 +13,7 @@
 #   6. python3 tools/authz-test.py
 #   7. python3 tools/{p1a,p3,p4,p6a}-test.py (+ p1a/p4 on the combined build)
 #   8. python3 tools/luajit-smoke.py
+#   9. python3 tools/gen-item-catalog.py (rebuild check, count > 1000)
 #
 # --skip-build reuses the existing vendor/ and artifacts/ trees and only runs
 # the cargo build/tests plus the Python gates.
@@ -143,6 +144,20 @@ python_patch_tests() {
   python3 "$TOOLS/p6a-test.py" || return
 }
 
+item_catalog_rebuild() {
+  python3 "$TOOLS/gen-item-catalog.py" || return
+  python3 - "$ARTIFACTS/items_catalog.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    data = json.load(handle)
+count = len(data.get("items", []))
+assert count > 1000, f"items_catalog only has {count} items"
+print(f"items_catalog: {count} items")
+PY
+}
+
 check_artifacts_for_skip_build() {
   local missing=0 f
   local needed=(
@@ -194,6 +209,9 @@ if [ -z "$FAILED_STEP" ]; then
 fi
 if [ -z "$FAILED_STEP" ]; then
   run_step "python3 tools/luajit-smoke.py" python3 "$TOOLS/luajit-smoke.py" || true
+fi
+if [ -z "$FAILED_STEP" ]; then
+  run_step "python3 tools/gen-item-catalog.py (rebuild check)" item_catalog_rebuild || true
 fi
 
 printf '\n================ test-all summary ================\n'

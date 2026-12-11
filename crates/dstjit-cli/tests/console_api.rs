@@ -1,11 +1,12 @@
 //! 17a：`dstjit serve` 后端 API 端到端用例（假可执行文件，不依赖真专服）。
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -123,8 +124,13 @@ struct Serve {
 
 impl Serve {
     fn spawn(server: &Path, saves_root: &Path, extra: &[&str]) -> Self {
+        Self::spawn_env(server, saves_root, extra, &[])
+    }
+
+    fn spawn_env(server: &Path, saves_root: &Path, extra: &[&str], envs: &[(&str, &str)]) -> Self {
         let addr = SocketAddr::from(([127, 0, 0, 1], free_port()));
-        let child = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dstjit"));
+        command
             .arg("serve")
             .arg("--dir")
             .arg(server)
@@ -134,9 +140,11 @@ impl Serve {
             .arg(saves_root)
             .args(extra)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn dstjit serve");
+            .stderr(Stdio::piped());
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let child = command.spawn().expect("spawn dstjit serve");
         let mut serve = Self {
             child: Some(child),
             addr,
@@ -322,6 +330,115 @@ fn read_fifo_once(path: PathBuf) -> thread::JoinHandle<String> {
         }
         String::from_utf8_lossy(&data).into_owned()
     })
+}
+
+#[derive(Clone)]
+struct ConsoleScript {
+    players: String,
+    give: Vec<String>,
+    kick: Vec<String>,
+}
+
+impl ConsoleScript {
+    fn new(players: &str) -> Self {
+        Self {
+            players: players.to_string(),
+            give: vec!["OK".into()],
+            kick: vec!["OK".into()],
+        }
+    }
+
+    fn with_give(mut self, results: &[&str]) -> Self {
+        self.give = results.iter().map(|value| (*value).to_string()).collect();
+        self
+    }
+
+    fn with_kick(mut self, results: &[&str]) -> Self {
+        self.kick = results.iter().map(|value| (*value).to_string()).collect();
+        self
+    }
+}
+
+/// 持久 FIFO 应答端：读取 serve 发来的命令，按脚本把回执追加到日志。
+fn spawn_console_responder(
+    fifo: PathBuf,
+    log: PathBuf,
+    script: ConsoleScript,
+) -> Arc<Mutex<Vec<String>>> {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let seen = received.clone();
+    thread::spawn(move || {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .open(&fifo)
+            .expect("open responder fifo");
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = String::new();
+        let mut give_index = 0usize;
+        let mut kick_index = 0usize;
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => thread::sleep(Duration::from_millis(10)),
+                Ok(_) => {
+                    let command = line.trim_end().to_string();
+                    seen.lock().unwrap().push(command.clone());
+                    let reply = if command.contains("DSTJIT_PLAYERS") {
+                        Some(format!("DSTJIT_PLAYERS {}\n", script.players))
+                    } else if command.contains("DSTJIT_GIVE") {
+                        let result = script
+                            .give
+                            .get(give_index)
+                            .cloned()
+                            .unwrap_or_else(|| "OK".into());
+                        give_index += 1;
+                        Some(format!("DSTJIT_GIVE {result}\n"))
+                    } else if command.contains("DSTJIT_KICK") {
+                        let result = script
+                            .kick
+                            .get(kick_index)
+                            .cloned()
+                            .unwrap_or_else(|| "OK".into());
+                        kick_index += 1;
+                        Some(format!("DSTJIT_KICK {result}\n"))
+                    } else {
+                        None
+                    };
+                    if let Some(reply) = reply {
+                        let mut log_file = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&log)
+                            .expect("open responder log");
+                        log_file.write_all(reply.as_bytes()).unwrap();
+                        log_file.flush().unwrap();
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    received
+}
+
+/// 只读 FIFO、从不回日志，用于超时路径。
+fn spawn_silent_responder(fifo: PathBuf) {
+    thread::spawn(move || {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .open(&fifo)
+            .expect("open silent fifo");
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Err(_) => break,
+                Ok(0) => thread::sleep(Duration::from_millis(10)),
+                Ok(_) => {}
+            }
+        }
+    });
 }
 
 #[test]
@@ -1264,4 +1381,285 @@ fn start_stop_shard_granularity_contract() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["shards"], json!(["Master"]));
     assert!(json_body(&body)["last_exit"].is_object());
+}
+
+fn players_fixture(label: &str) -> Fixture {
+    let fixture = Fixture::new_bare(label);
+    fixture.add_cluster(
+        "Cluster_Players",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[
+            ("Master", true, "[SHARD]\nis_master = true\n"),
+            ("Caves", false, "[SHARD]\nis_master = false\n"),
+        ],
+    );
+    fixture
+}
+
+#[test]
+fn players_aggregate_resolve_give_kick_and_errors() {
+    let fixture = players_fixture("players");
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = serve.http("POST", "/api/saves/Cluster_Players/apply", Some("{}"));
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master","Caves"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    let master_fifo = lib.join("console.Cluster_Players.Master");
+    let caves_fifo = lib.join("console.Cluster_Players.Caves");
+    let master_log = lib.join("DSTJIT_Cluster_Players_Master.log");
+    let caves_log = lib.join("DSTJIT_Cluster_Players_Caves.log");
+    mkfifo(&master_fifo);
+    mkfifo(&caves_fifo);
+    let master_seen = spawn_console_responder(
+        master_fifo,
+        master_log,
+        ConsoleScript::new(
+            r#"[{"userid":"KU_master","name":"Alice","prefab":"wilson","admin":false,"onworld":true},{"userid":"KU_both","name":"Both","prefab":"wickerbottom","admin":false,"onworld":true}]"#,
+        )
+        .with_give(&["ERR_PLAYER"])
+        .with_kick(&["ERR_PLAYER"]),
+    );
+    let caves_seen = spawn_console_responder(
+        caves_fifo,
+        caves_log,
+        ConsoleScript::new(
+            r#"[{"userid":"KU_caves","name":"Bob","prefab":"wx78","admin":true,"onworld":true},{"userid":"KU_both","name":"Both","prefab":"wickerbottom","admin":false,"onworld":true}]"#,
+        )
+        .with_give(&["OK", "PARTIAL 2/3"])
+        .with_kick(&["OK"]),
+    );
+    thread::sleep(Duration::from_millis(100));
+
+    let (status, body) = serve.http("GET", "/api/players", None);
+    assert_eq!(status, 200, "{body}");
+    let players = json_body(&body);
+    assert_eq!(players["shards"], json!(["Caves", "Master"]));
+    assert_eq!(players["errors"], json!([]));
+    let list = players["players"].as_array().unwrap();
+    assert_eq!(list.len(), 4, "{players}");
+    for player in list {
+        assert!(player["shard"].as_str().is_some(), "{player}");
+    }
+    assert!(
+        list.iter()
+            .any(|player| player["userid"] == "KU_master" && player["shard"] == "Master")
+    );
+    assert!(
+        list.iter()
+            .any(|player| player["userid"] == "KU_caves" && player["shard"] == "Caves")
+    );
+
+    let (status, body) = serve.http("GET", "/api/players?shard=Master", None);
+    assert_eq!(status, 200, "{body}");
+    let single = json_body(&body);
+    assert_eq!(single["shard"], "Master");
+    assert!(
+        single["players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|player| player["shard"] == "Master")
+    );
+
+    // 提示 shard 写错，后端仍按玩家实际所在 shard 发到 Caves。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/give",
+        Some(r#"{"userid":"KU_caves","prefab":"axe","count":1,"shard":"Master"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let given = json_body(&body);
+    assert_eq!(given["result"], "OK");
+    assert_eq!(given["shard"], "Caves");
+    assert_eq!(given["prefab"], "axe");
+    assert!(
+        caves_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("DSTJIT_GIVE"))
+    );
+    assert!(
+        !master_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("DSTJIT_GIVE")),
+        "give must not hit Master"
+    );
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/give",
+        Some(r#"{"userid":"KU_caves","prefab":"axe","count":3}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["result"], "PARTIAL 2/3");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/give",
+        Some(r#"{"userid":"KU_master","prefab":"axe","count":1,"shard":"Master"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let given = json_body(&body);
+    assert_eq!(given["result"], "ERR_PLAYER");
+    assert_eq!(given["shard"], "Master");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/kick",
+        Some(r#"{"userid":"KU_caves","shard":"Master"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let kicked = json_body(&body);
+    assert_eq!(kicked["result"], "OK");
+    assert_eq!(kicked["shard"], "Caves");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/kick",
+        Some(r#"{"userid":"KU_master","shard":"Master"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let kicked = json_body(&body);
+    assert_eq!(kicked["result"], "ERR_PLAYER");
+    assert_eq!(kicked["shard"], "Master");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/give",
+        Some(r#"{"userid":"KU_none","prefab":"axe","count":1}"#),
+    );
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(json_body(&body)["error"], "player not found in any shard");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/give",
+        Some(r#"{"userid":"KU_both","prefab":"axe","count":1}"#),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(json_body(&body)["shards"], json!(["Caves", "Master"]));
+
+    for payload in [
+        r#"{"userid":"bad","prefab":"axe","count":1}"#,
+        r#"{"userid":"KU_x","prefab":"Axe!","count":1}"#,
+        r#"{"userid":"KU_x","prefab":"axe","count":0}"#,
+        r#"{"userid":"KU_x","prefab":"axe","count":65}"#,
+    ] {
+        let (status, body) = serve.http("POST", "/api/players/give", Some(payload));
+        assert_eq!(status, 400, "{payload} -> {body}");
+    }
+}
+
+#[test]
+fn players_aggregate_reports_missing_channel() {
+    let fixture = players_fixture("playersmissing");
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Players/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master","Caves"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    let master_fifo = lib.join("console.Cluster_Players.Master");
+    let master_log = lib.join("DSTJIT_Cluster_Players_Master.log");
+    mkfifo(&master_fifo);
+    spawn_console_responder(
+        master_fifo,
+        master_log,
+        ConsoleScript::new(
+            r#"[{"userid":"KU_master","name":"Alice","prefab":"wilson","admin":false,"onworld":true}]"#,
+        ),
+    );
+    thread::sleep(Duration::from_millis(100));
+
+    let (status, body) = serve.http("GET", "/api/players", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["players"].as_array().unwrap().len(), 1);
+    let errors = value["errors"].as_array().unwrap();
+    assert!(
+        errors.iter().any(|error| error["shard"] == "Caves"
+            && error["error"] == "console channel not found"),
+        "{value}"
+    );
+}
+
+#[test]
+fn players_timeout_returns_504() {
+    let fixture = players_fixture("playerstimeout");
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Players/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    let master_fifo = lib.join("console.Cluster_Players.Master");
+    mkfifo(&master_fifo);
+    spawn_silent_responder(master_fifo);
+    thread::sleep(Duration::from_millis(100));
+
+    let (status, body) = serve.http("GET", "/api/players?shard=Master", None);
+    assert_eq!(status, 504, "{body}");
+    assert_eq!(json_body(&body)["marker"], "DSTJIT_PLAYERS");
+}
+
+#[test]
+fn items_api_reads_catalog_and_reports_missing() {
+    let fixture = Fixture::new_bare("items");
+    let catalog = fixture.root.join("items.json");
+    fs::write(
+        &catalog,
+        r#"{"items":[{"prefab":"axe","name_en":"Axe","name_zh":"斧头","icon":"axe","atlas":"inventoryimages","uv":[0,0,1,1]},{"prefab":"torch","name_en":"Torch","name_zh":"火炬","icon":"torch","atlas":"inventoryimages","uv":[0,0,1,1]}]}"#,
+    )
+    .unwrap();
+    let serve = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[("DSTJIT_ITEMS_CATALOG", catalog.to_str().unwrap())],
+    );
+    let (status, body) = serve.http("GET", "/api/items", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["count"], 2);
+    assert_eq!(value["items"][0]["prefab"], "axe");
+
+    let missing = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[(
+            "DSTJIT_ITEMS_CATALOG",
+            "/definitely/not/here/items_catalog.json",
+        )],
+    );
+    let (status, body) = missing.http("GET", "/api/items", None);
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("items catalog"), "{body}");
+
+    let default = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = default.http("GET", "/api/items", None);
+    assert_eq!(status, 200, "{body}");
+    assert!(json_body(&body)["count"].as_u64().is_some_and(|n| n > 1000));
 }

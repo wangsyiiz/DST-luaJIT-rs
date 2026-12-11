@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use crate::serve::error::ApiError;
 use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
-use crate::serve::{config_api, console, mods, plugins, save_config, saves, static_files};
+use crate::serve::{
+    config_api, console, items, mods, players, plugins, save_config, saves, static_files,
+};
 
 pub fn router() -> StateRouter {
     Router::new()
@@ -40,6 +42,10 @@ pub fn router() -> StateRouter {
         )
         .route("/api/config/schema", get(config_schema))
         .route("/api/config", get(config_values).put(put_config))
+        .route("/api/players", get(list_players))
+        .route("/api/players/give", post(give_item))
+        .route("/api/players/kick", post(kick_player))
+        .route("/api/items", get(list_items))
         .route("/api/plugins", get(list_plugins))
         .route("/", get(static_files::index))
         .fallback(static_files::fallback)
@@ -243,6 +249,45 @@ async fn put_config(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(config_api::put(&state, &body)?))
+}
+
+async fn list_players(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let shard = query.get("shard").cloned();
+    let state = state.clone();
+    let result =
+        tokio::task::spawn_blocking(move || players::players_value(&state, shard.as_deref()))
+            .await
+            .map_err(|e| ApiError::internal(format!("players 任务失败: {e}")))??;
+    Ok(Json(result))
+}
+
+async fn give_item(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let state = state.clone();
+    let result = tokio::task::spawn_blocking(move || players::give_value(&state, &body))
+        .await
+        .map_err(|e| ApiError::internal(format!("give 任务失败: {e}")))??;
+    Ok(Json(result))
+}
+
+async fn kick_player(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let state = state.clone();
+    let result = tokio::task::spawn_blocking(move || players::kick_value(&state, &body))
+        .await
+        .map_err(|e| ApiError::internal(format!("kick 任务失败: {e}")))??;
+    Ok(Json(result))
+}
+
+async fn list_items() -> Result<Json<Value>, ApiError> {
+    Ok(Json(items::value()?))
 }
 
 fn string_field(body: &Value, key: &str) -> Option<String> {

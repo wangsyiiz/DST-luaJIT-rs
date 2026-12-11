@@ -40,6 +40,10 @@ dstjit serve --dir /srv/dst \
 | GET | `/api/mods` | - | `{mods:[{id,name,size_kb,enabled,installed}]}` |
 | POST | `/api/mods/add` | `{id, enable?:bool, shard?:...}` | 单条 mod 记录 + `enabled_now` |
 | DELETE | `/api/mods/{id}?purge_overrides=true&shard=...` | - | `{ok,id,removed,purged}` |
+| GET | `/api/players?shard=all` | `shard` 可选 | `{shards, players:[{shard,...}], errors}` |
+| POST | `/api/players/give` | `{userid, prefab, count?, shard?}` | `{result, userid, prefab, count, shard}` |
+| POST | `/api/players/kick` | `{userid, shard?}` | `{result, userid, shard}` |
+| GET | `/api/items` | - | `{count, items:[...]}`（详见 docs/24） |
 | GET | `/api/plugins` | - | `{plugins:[]}`（v1 无插件） |
 
 ### 状态字段
