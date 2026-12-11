@@ -5,6 +5,7 @@
 
 mod api;
 mod config_api;
+mod connect;
 mod console;
 mod error;
 mod files;
@@ -42,6 +43,7 @@ pub struct ServeOptions {
     pub bind: Option<String>,
     pub static_dir: Option<PathBuf>,
     pub saves_root: Option<PathBuf>,
+    pub advertise_ip: Option<String>,
     pub history: usize,
 }
 
@@ -79,6 +81,7 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
         scheduler.clone(),
         absolutize(&saves_root),
         opts.static_dir.as_deref().map(absolutize),
+        opts.advertise_ip.clone(),
         history,
     ));
     scheduler.spawn_loop(state.clone());

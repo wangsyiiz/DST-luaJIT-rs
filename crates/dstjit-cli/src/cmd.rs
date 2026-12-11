@@ -220,9 +220,8 @@ pub(crate) fn wait_marker(
             if let Some(position) = line.find(marker) {
                 let before = line[..position].trim();
                 // 忽略控制台把输入原样回显的 RemoteCommandInput 行。
-                let marker_at_start = before.is_empty()
-                    || before.ends_with(':')
-                    || before.ends_with(']');
+                let marker_at_start =
+                    before.is_empty() || before.ends_with(':') || before.ends_with(']');
                 if !marker_at_start {
                     continue;
                 }

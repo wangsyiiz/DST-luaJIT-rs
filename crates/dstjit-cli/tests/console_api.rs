@@ -492,6 +492,9 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
                         && shards.iter().all(|shard| {
                             shard["cpu_pct"].as_f64().is_some_and(|cpu| cpu > 0.0)
                                 && shard["rss_kb"].as_u64().is_some_and(|kb| kb > 0)
+                                && shard["cores"]
+                                    .as_array()
+                                    .is_some_and(|cores| !cores.is_empty())
                         })
                 })
             })
@@ -505,6 +508,25 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
     assert_eq!(shards.len(), 2, "{last}");
     let names: Vec<&str> = shards.iter().filter_map(|s| s["name"].as_str()).collect();
     assert_eq!(names, ["Caves", "Master"], "{last}");
+    for shard in shards {
+        let cores = shard["cores"].as_array().unwrap();
+        assert!(!cores.is_empty(), "{shard}");
+        let core_sum: f64 = cores
+            .iter()
+            .map(|core| core["cpu_pct"].as_f64().unwrap())
+            .sum();
+        assert!(
+            (shard["cpu_pct"].as_f64().unwrap() - core_sum).abs() < 0.01,
+            "{shard}"
+        );
+        let mut ids: Vec<u64> = cores
+            .iter()
+            .map(|core| core["core"].as_u64().unwrap())
+            .collect();
+        let sorted = ids.clone();
+        ids.sort();
+        assert_eq!(ids, sorted, "{shard}");
+    }
     let cpu_sum: f64 = shards.iter().map(|s| s["cpu_pct"].as_f64().unwrap()).sum();
     let rss_sum: u64 = shards.iter().map(|s| s["rss_kb"].as_u64().unwrap()).sum();
     assert!(
@@ -998,6 +1020,36 @@ fn serve_creates_console_fifo_relays_cmd_and_cleans_up() {
     let (status, body) = serve.http("GET", "/api/console/shards", None);
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["shards"][0]["channel_ready"], false);
+}
+
+#[test]
+fn serve_refuses_foreign_fifo_and_does_not_delete_it() {
+    let fixture = Fixture::new_bare("consoleforeign");
+    fixture.add_cluster(
+        "Cluster_Foreign",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[("Master", true, "[SHARD]\nis_master = true\n")],
+    );
+    let server = fixture.server();
+    let lib = server.join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    let fifo = lib.join("console.Cluster_Foreign.Master");
+    let owner = PathBuf::from(format!("{}.owner", fifo.display()));
+    mkfifo(&fifo);
+    fs::write(&owner, std::process::id().to_string()).unwrap();
+
+    let serve = Serve::spawn(&server, &fixture.saves_root(), &[]);
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Foreign/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("console channel"), "{body}");
+    assert!(fifo.exists(), "foreign fifo was deleted");
+    assert!(owner.exists(), "foreign owner file was deleted");
 }
 
 const CLUSTER_INI: &str = "; cluster comment\n[GAMEPLAY]\nmax_players = 6\npvp = false\nunknown_key = keep me\n[NETWORK]\ntick_rate = 30\ncluster_password = secret  # inline\n[SHARD]\nshard_enabled = true\ncluster_key = abc\n";
@@ -1576,7 +1628,7 @@ case "$shard" in
     kick_result='ERR_PLAYER'
     ;;
   Caves)
-    players='[{"userid":"KU_caves","name":"Bob","prefab":"wx78","admin":true,"onworld":true},{"userid":"KU_both","name":"Both","prefab":"wickerbottom","admin":false,"onworld":true}]'
+    players='[{"userid":"KU_caves","name":"Bob","prefab":"wx78","admin":true,"onworld":true},{"userid":"KU_both","name":"Both","prefab":"wickerbottom","admin":false,"onworld":true},{"userid":"OU_76561198102028156","name":"Owner","prefab":"willow","admin":false,"onworld":true}]'
     give_result='OK'
     kick_result='OK'
     ;;
@@ -1616,7 +1668,7 @@ done
     assert_eq!(players["shards"], json!(["Caves", "Master"]));
     assert_eq!(players["errors"], json!([]));
     let list = players["players"].as_array().unwrap();
-    assert_eq!(list.len(), 4, "{players}");
+    assert_eq!(list.len(), 5, "{players}");
     for player in list {
         assert!(player["shard"].as_str().is_some(), "{player}");
     }
@@ -1627,6 +1679,10 @@ done
     assert!(
         list.iter()
             .any(|player| player["userid"] == "KU_caves" && player["shard"] == "Caves")
+    );
+    assert!(
+        list.iter()
+            .any(|player| player["userid"] == "OU_76561198102028156" && player["shard"] == "Caves")
     );
 
     let (status, body) = serve.http("GET", "/api/players?shard=Master", None);
@@ -1641,17 +1697,19 @@ done
             .all(|player| player["shard"] == "Master")
     );
 
-    // 提示 shard 写错，后端仍按玩家实际所在 shard 发到 Caves。
+    // 提示 shard 写错，后端仍按玩家实际所在 shard 发到 Caves；OU_ 前缀必须通过白名单。
     let (status, body) = serve.http(
         "POST",
         "/api/players/give",
-        Some(r#"{"userid":"KU_caves","prefab":"axe","count":1,"shard":"Master"}"#),
+        Some(
+            r#"{"userid":"OU_76561198102028156","prefab":"goldnugget","count":1,"shard":"Master"}"#,
+        ),
     );
     assert_eq!(status, 200, "{body}");
     let given = json_body(&body);
     assert_eq!(given["result"], "OK");
     assert_eq!(given["shard"], "Caves");
-    assert_eq!(given["prefab"], "axe");
+    assert_eq!(given["prefab"], "goldnugget");
     let caves_cmd_log = wait_for_text_containing(&caves_cmds, "DSTJIT_GIVE");
     assert!(caves_cmd_log.contains("DSTJIT_GIVE"));
     let master_cmd_log = fs::read_to_string(&master_cmds).unwrap_or_default();
@@ -1681,7 +1739,7 @@ done
     let (status, body) = serve.http(
         "POST",
         "/api/players/kick",
-        Some(r#"{"userid":"KU_caves","shard":"Master"}"#),
+        Some(r#"{"userid":"OU_76561198102028156","shard":"Master"}"#),
     );
     assert_eq!(status, 200, "{body}");
     let kicked = json_body(&body);
@@ -1715,8 +1773,8 @@ done
     assert_eq!(json_body(&body)["shards"], json!(["Caves", "Master"]));
 
     for payload in [
-        r#"{"userid":"bad","prefab":"axe","count":1}"#,
-        r#"{"userid":"KU_x","prefab":"Axe!","count":1}"#,
+        r#"{"userid":"","prefab":"axe","count":1}"#,
+        r#"{"userid":"KU_x","prefab":"axe","count":"1"}"#,
         r#"{"userid":"KU_x","prefab":"axe","count":0}"#,
         r#"{"userid":"KU_x","prefab":"axe","count":65}"#,
     ] {
@@ -1823,6 +1881,52 @@ fn items_api_reads_catalog_and_reports_missing() {
     let (status, body) = default.http("GET", "/api/items", None);
     assert_eq!(status, 200, "{body}");
     assert!(json_body(&body)["count"].as_u64().is_some_and(|n| n > 1000));
+}
+
+#[test]
+fn connect_info_uses_ini_and_advertise_ip() {
+    let fixture = Fixture::new_bare("connect");
+    fixture.add_cluster(
+        "Cluster_Connect",
+        "[GAMEPLAY]\nmax_players = 8\n[NETWORK]\ncluster_name = My World\n",
+        &[(
+            "Master",
+            true,
+            "[SHARD]\nis_master = true\nmaster_port = 11001\n",
+        )],
+    );
+    fixture.add_cluster(
+        "Cluster_Fallback",
+        "[GAMEPLAY]\n",
+        &[("Master", true, "[SHARD]\nis_master = true\n")],
+    );
+    let serve = Serve::spawn(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &["--advertise-ip", "192.168.1.10"],
+    );
+
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Connect/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http("GET", "/api/connect", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["cluster"], "Cluster_Connect");
+    assert_eq!(value["world_name"], "My World");
+    assert_eq!(value["ip"], "192.168.1.10");
+    assert_eq!(value["port"], 11001);
+    assert_eq!(value["command"], "c_connect(\"192.168.1.10\", 11001)");
+    assert_eq!(value["max_players"], 8);
+    assert_eq!(value["shard"], "Master");
+
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Fallback/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http("GET", "/api/connect", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["world_name"], "Cluster_Fallback");
+    assert_eq!(value["port"], 10998);
+    assert_eq!(value["max_players"], 6);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
@@ -56,6 +56,9 @@ pub struct SpawnedShard {
     pub pid: u32,
     pub log_path: PathBuf,
     pub channel: Option<PathBuf>,
+    pub channel_owned: bool,
+    pub channel_inode: Option<u64>,
+    pub channel_owner: Option<PathBuf>,
     pub console_stop: Option<Arc<AtomicBool>>,
     pub console_thread: Option<thread::JoinHandle<()>>,
     pub readers: Vec<thread::JoinHandle<()>>,
@@ -71,13 +74,13 @@ struct Running {
 }
 
 struct ChannelGuard {
-    paths: Vec<PathBuf>,
+    channels: Vec<(PathBuf, Option<u64>, PathBuf)>,
 }
 
 impl Drop for ChannelGuard {
     fn drop(&mut self) {
-        for path in &self.paths {
-            let _ = fs::remove_file(path);
+        for (channel, inode, owner) in &self.channels {
+            remove_owned_channel(channel, *inode, owner);
         }
     }
 }
@@ -142,7 +145,9 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
     }
 
     install_signal_handlers();
-    let mut channels = ChannelGuard { paths: Vec::new() };
+    let mut channels = ChannelGuard {
+        channels: Vec::new(),
+    };
     let mut running: Vec<Running> = Vec::new();
     let mut readers = Vec::new();
 
@@ -173,8 +178,12 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
             ))
         })?;
         let shard_log = spawned.log_path.clone();
-        if let Some(channel) = &spawned.channel {
-            channels.paths.push(channel.clone());
+        if spawned.channel_owned
+            && let (Some(channel), Some(owner)) = (&spawned.channel, &spawned.channel_owner)
+        {
+            channels
+                .channels
+                .push((channel.clone(), spawned.channel_inode, owner.clone()));
         }
         println!(
             "shard={} vm={} log={} channel={}",
@@ -398,9 +407,12 @@ pub fn spawn_shard(opts: SpawnShardOptions<'_>) -> std::io::Result<SpawnedShard>
     } else {
         None
     };
-    if let Some(channel) = &channel {
-        make_fifo(channel)?;
-    }
+    let (channel_owned, channel_inode, channel_owner) = if let Some(channel) = &channel {
+        let (inode, owner) = claim_channel(channel)?;
+        (true, inode, Some(owner))
+    } else {
+        (false, None, None)
+    };
 
     let mut cmd = Command::new(opts.entry);
     cmd.current_dir(opts.bin64);
@@ -426,8 +438,8 @@ pub fn spawn_shard(opts: SpawnShardOptions<'_>) -> std::io::Result<SpawnedShard>
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(err) => {
-            if let Some(channel) = &channel {
-                let _ = fs::remove_file(channel);
+            if channel_owned && let (Some(channel), Some(owner)) = (&channel, &channel_owner) {
+                remove_owned_channel(channel, channel_inode, owner);
             }
             return Err(err);
         }
@@ -454,10 +466,113 @@ pub fn spawn_shard(opts: SpawnShardOptions<'_>) -> std::io::Result<SpawnedShard>
         pid,
         log_path,
         channel,
+        channel_owned,
+        channel_inode,
+        channel_owner,
         console_stop,
         console_thread,
         readers,
     })
+}
+
+fn owner_path(channel: &Path) -> PathBuf {
+    let mut name = channel.as_os_str().to_os_string();
+    name.push(".owner");
+    PathBuf::from(name)
+}
+
+fn read_owner_pid(path: &Path) -> Option<u32> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+fn write_owner(path: &Path) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    write!(file, "{}", std::process::id())
+}
+
+/// 占用 FIFO 所有权。返回 (inode, owner 文件路径)。
+fn claim_channel(channel: &Path) -> std::io::Result<(Option<u64>, PathBuf)> {
+    let owner = owner_path(channel);
+    let in_use = || {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!(
+                "console channel {} is in use by another live serve; refusing to overwrite",
+                channel.display()
+            ),
+        )
+    };
+    if channel.exists() {
+        match read_owner_pid(&owner) {
+            Some(pid) if pid != std::process::id() && pid_alive(pid) => {
+                return Err(in_use());
+            }
+            Some(_) => {
+                // 自己或已退出实例留下的 FIFO，可安全清理。
+                let _ = fs::remove_file(channel);
+                let _ = fs::remove_file(&owner);
+            }
+            None => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "console channel {} exists without owner; refusing to overwrite",
+                        channel.display()
+                    ),
+                ));
+            }
+        }
+    }
+    match write_owner(&owner) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            match read_owner_pid(&owner) {
+                Some(pid) if pid != std::process::id() && pid_alive(pid) => {
+                    return Err(in_use());
+                }
+                _ => {
+                    let _ = fs::remove_file(&owner);
+                    write_owner(&owner)?;
+                }
+            }
+        }
+        Err(err) => return Err(err),
+    }
+    if channel.exists() {
+        let _ = fs::remove_file(&owner);
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!(
+                "console channel {} appeared during startup; refusing to overwrite",
+                channel.display()
+            ),
+        ));
+    }
+    if let Err(err) = make_fifo(channel) {
+        let _ = fs::remove_file(&owner);
+        return Err(err);
+    }
+    let inode = fs::symlink_metadata(channel).ok().map(|meta| meta.ino());
+    Ok((inode, owner))
+}
+
+pub(crate) fn remove_owned_channel(channel: &Path, inode: Option<u64>, owner: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(channel)
+        && inode.is_none_or(|expected| meta.ino() == expected)
+    {
+        let _ = fs::remove_file(channel);
+    }
+    if read_owner_pid(owner) == Some(std::process::id()) {
+        let _ = fs::remove_file(owner);
+    }
 }
 
 pub(crate) fn make_fifo(path: &Path) -> std::io::Result<()> {

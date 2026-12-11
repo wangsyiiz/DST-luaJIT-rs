@@ -19,6 +19,7 @@ dstjit serve --dir /srv/dst \
 | `--bind` | `127.0.0.1:8087` | `IP:PORT`；只写 IP 时补 `:8087` |
 | `--static-dir` | 无 | 前端 `dist` 目录；`GET /` 返回其中的 `index.html` |
 | `--history` | `600` | 指标环形缓冲点数（每秒一点） |
+| `--advertise-ip` | 自动探测 | `/api/connect` 对外公布的 IP |
 
 **安全提示**：绑定非回环地址（如 `--bind 0.0.0.0:8087`）时，启动日志会打印
 一条 `WARN`。因为没有登录，任何能访问该端口的人都能启停专服、改模组。
@@ -33,7 +34,8 @@ dstjit serve --dir /srv/dst \
 | --- | --- | --- | --- |
 | GET | `/api/health` | - | `{ok, version, uptime_s}` |
 | GET | `/api/state` | - | `{running, pids, vm, cluster, dir, uptime_s, last_exit}` |
-| GET | `/api/metrics?window=600` | `window` 秒 | `{samples:[{t,cpu_pct,rss_kb,shards:[{name,cpu_pct,rss_kb}]}], interval_s:1}` |
+| GET | `/api/metrics?window=600` | `window` 秒 | `{samples:[{t,cpu_pct,rss_kb,shards:[{name,cpu_pct,rss_kb,cores:[{core,cpu_pct}]}]}], interval_s:1}` |
+| GET | `/api/connect` | - | `{cluster, world_name, ip, port, command, max_players, shard}` |
 | POST | `/api/server/start` | `{vm:"jit"\|"puc", shards?:["Master","Caves"], shard?:"all"\|"master"\|"<name>", cluster?, skip_sign?}` | `{ok, running, pids, shards, vm, cluster}` |
 | POST | `/api/server/stop` | `{graceful?:true, timeout_s?:10, shards?:["Caves"]}` | `{ok, last_exit, shards}` |
 | GET | `/api/logs?shard=<name>&lines=200` | - | `{lines:[...]}` |
@@ -76,6 +78,8 @@ dstjit serve --dir /srv/dst \
   `Δticks / HZ / Δt * 100` 归一。`HZ` 取
   `sysconf(_SC_CLK_TCK)`（通常 100）。**相对单核**：跑满一个核是 100%。
 - 每个 shard 的 **rss_kb**：读该 pid 的 `/proc/<pid>/status` 的 `VmRSS`。
+- 每个 shard 的 **cores**：遍历 `/proc/<pid>/task/*/stat`，按线程的
+  `processor` 汇总 `utime+stime` 增量，得到每个核的单核百分比，按核心号升序。
 - 样本顶层 `cpu_pct` / `rss_kb` 保留，等于本样本 `shards` 各条目之和；
   全停时 `shards=[]`、顶层为 0。
 - `shards` 按 shard 名排序。进程退出后的下一条样本里该 shard 自然消失，
@@ -96,6 +100,19 @@ dstjit serve --dir /srv/dst \
 过滤返回的采样点，不改变缓冲容量。第一次 start 之前不产样本；start 过
 之后全停时每秒产一条 `shards=[]`、顶层为 0 的样本。旧采样仍在缓冲中，
 直到被新样本挤出。
+
+## 连接信息
+
+`GET /api/connect` 读取当前 cluster 的 `cluster.ini` / master shard 的
+`server.ini`：
+
+- `world_name`：`[NETWORK] cluster_name`，缺失回退 cluster 目录名；
+- `max_players`：`[GAMEPLAY] max_players`，缺省 6；
+- `port`：master shard 的 `[SHARD] master_port`，缺失回退
+  `[NETWORK] master_port`，再缺省 10998；
+- `ip`：`--advertise-ip`，否则自动探测默认路由出口 IPv4；
+- `command`：`c_connect("<ip>", <port>)`；
+- `shard`：master shard 名。
 
 ## 启停语义
 

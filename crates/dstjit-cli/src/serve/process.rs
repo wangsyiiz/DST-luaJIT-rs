@@ -143,11 +143,16 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
         })
         .map_err(|e| {
             kill_all(&mut children);
-            ApiError::internal(format!(
+            let message = format!(
                 "启动 shard {} 失败（{}）: {e}",
                 shard.name,
                 paths.entry.display()
-            ))
+            );
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                ApiError::conflict(message)
+            } else {
+                ApiError::internal(message)
+            }
         })?;
         children.push(ShardChild {
             shard: shard.name.clone(),
@@ -156,6 +161,9 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
             console_stop: spawned.console_stop,
             console_thread: spawned.console_thread,
             console_channel: spawned.channel,
+            console_owned: spawned.channel_owned,
+            console_inode: spawned.channel_inode,
+            console_owner: spawned.channel_owner,
         });
     }
 

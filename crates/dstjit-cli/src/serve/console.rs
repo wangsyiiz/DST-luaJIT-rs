@@ -79,6 +79,9 @@ pub fn cmd_value(state: &AppState, body: &Value) -> Result<Value, ApiError> {
     if text.trim().is_empty() {
         return Err(ApiError::bad_request("text is empty"));
     }
+    if text.len() > 8 * 1024 {
+        return Err(ApiError::bad_request("text is too long (max 8 KB)"));
+    }
     let selector = body
         .get("shard")
         .and_then(Value::as_str)

@@ -114,6 +114,9 @@ enum Cmd {
         /// 存档根目录（缺省 ~/.klei/DoNotStarveTogether）
         #[arg(long = "saves-root")]
         saves_root: Option<PathBuf>,
+        /// 对外公布的连接 IP（缺省自动探测默认路由地址）
+        #[arg(long = "advertise-ip")]
+        advertise_ip: Option<String>,
         /// 指标环形缓冲点数（缺省 600）
         #[arg(long, default_value_t = 600)]
         history: usize,
@@ -616,12 +619,14 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             bind,
             static_dir,
             saves_root,
+            advertise_ip,
             history,
         } => serve::run(serve::ServeOptions {
             dir,
             bind,
             static_dir,
             saves_root,
+            advertise_ip,
             history,
         }),
         Cmd::Steam { cmd } => {

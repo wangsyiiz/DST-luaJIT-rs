@@ -100,13 +100,10 @@ pub fn players_value(state: &AppState, shard: Option<&str>) -> Result<Value, Api
 
 pub fn give_value(state: &AppState, body: &Value) -> Result<Value, ApiError> {
     let userid = required_str(body, "userid")?;
-    if !valid_userid(&userid) {
-        return Err(ApiError::bad_request(format!("invalid userid: {userid}")));
+    if userid.is_empty() {
+        return Err(ApiError::bad_request("userid is required"));
     }
     let prefab = required_str(body, "prefab")?;
-    if !valid_prefab(&prefab) {
-        return Err(ApiError::bad_request(format!("invalid prefab: {prefab}")));
-    }
     let count = count_field(body)?;
     let hint = optional_str(body, "shard")?;
     let shard = resolve_player_shard(state, &userid, hint.as_deref())?;
@@ -130,8 +127,8 @@ pub fn give_value(state: &AppState, body: &Value) -> Result<Value, ApiError> {
 
 pub fn kick_value(state: &AppState, body: &Value) -> Result<Value, ApiError> {
     let userid = required_str(body, "userid")?;
-    if !valid_userid(&userid) {
-        return Err(ApiError::bad_request(format!("invalid userid: {userid}")));
+    if userid.is_empty() {
+        return Err(ApiError::bad_request("userid is required"));
     }
     let hint = optional_str(body, "shard")?;
     let shard = resolve_player_shard(state, &userid, hint.as_deref())?;
@@ -315,22 +312,6 @@ fn count_field(body: &Value) -> Result<i64, ApiError> {
     Ok(count)
 }
 
-fn valid_userid(userid: &str) -> bool {
-    userid.strip_prefix("KU_").is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    })
-}
-
-fn valid_prefab(prefab: &str) -> bool {
-    !prefab.is_empty()
-        && prefab.chars().all(|ch| {
-            ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '_' | '.' | '-')
-        })
-}
-
 fn valid_give_result(result: &str) -> bool {
     if result == "OK"
         || matches!(
@@ -349,21 +330,56 @@ fn valid_give_result(result: &str) -> bool {
     ok.parse::<u64>().is_ok() && count.parse::<u64>().is_ok()
 }
 
+fn lua_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// 分析师笔记 1.3：count=1 用单件分支，保留 ERR_FULL。
 fn give_line(userid: &str, prefab: &str, count: i64) -> String {
+    let userid = lua_string(userid);
+    let prefab = lua_string(prefab);
     if count == 1 {
         format!(
-            r#"local p=UserToPlayer("{userid}") if not p then print("DSTJIT_GIVE ERR_PLAYER") else local it=SpawnPrefab("{prefab}") if not it then print("DSTJIT_GIVE ERR_PREFAB") elseif not it.components.inventoryitem then it:Remove() print("DSTJIT_GIVE ERR_NOT_ITEM") else print("DSTJIT_GIVE "..(p.components.inventory:GiveItem(it) and "OK" or "ERR_FULL")) end end"#
+            r#"local p=UserToPlayer({userid}) if not p then print("DSTJIT_GIVE ERR_PLAYER") else local it=SpawnPrefab({prefab}) if not it then print("DSTJIT_GIVE ERR_PREFAB") elseif not it.components.inventoryitem then it:Remove() print("DSTJIT_GIVE ERR_NOT_ITEM") else print("DSTJIT_GIVE "..(p.components.inventory:GiveItem(it) and "OK" or "ERR_FULL")) end end"#
         )
     } else {
         format!(
-            r#"local u,pf,n="{userid}","{prefab}",{count} local p=UserToPlayer(u) local ok,c=0,n if not p then print("DSTJIT_GIVE ERR_PLAYER") else for i=1,c do local it=SpawnPrefab(pf) if not it then if i==1 then print("DSTJIT_GIVE ERR_PREFAB") end break end if not it.components.inventoryitem then it:Remove() if i==1 then print("DSTJIT_GIVE ERR_NOT_ITEM") end break end if p.components.inventory:GiveItem(it) then ok=ok+1 else it:Remove() end end print("DSTJIT_GIVE "..(ok==c and "OK" or ("PARTIAL "..ok.."/"..c))) end"#
+            r#"local u,pf,n={userid},{prefab},{count} local p=UserToPlayer(u) local ok,c=0,n if not p then print("DSTJIT_GIVE ERR_PLAYER") else for i=1,c do local it=SpawnPrefab(pf) if not it then if i==1 then print("DSTJIT_GIVE ERR_PREFAB") end break end if not it.components.inventoryitem then it:Remove() if i==1 then print("DSTJIT_GIVE ERR_NOT_ITEM") end break end if p.components.inventory:GiveItem(it) then ok=ok+1 else it:Remove() end end print("DSTJIT_GIVE "..(ok==c and "OK" or ("PARTIAL "..ok.."/"..c))) end"#
         )
     }
 }
 
 fn kick_line(userid: &str) -> String {
+    let userid = lua_string(userid);
     format!(
-        r#"print("DSTJIT_KICK "..(function(u) if TheNet:GetClientTableForUser(u)==nil then return "ERR_PLAYER" end TheNet:Kick(u) return "OK" end)("{userid}"))"#
+        r#"print("DSTJIT_KICK "..(function(u) if TheNet:GetClientTableForUser(u)==nil then return "ERR_PLAYER" end TheNet:Kick(u) return "OK" end)({userid}))"#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{kick_line, lua_string};
+
+    #[test]
+    fn lua_string_escapes_quotes_backslashes_and_control_chars() {
+        assert_eq!(lua_string("a\"b\\c;d)e"), "\"a\\\"b\\\\c;d)e\"");
+        assert_eq!(lua_string("a\nb\tc"), "\"a\\nb\\tc\"");
+        let line = kick_line("KU_x\"); print(\"pwn\")");
+        assert!(line.contains("\\\");"), "{line}");
+        let with_backslash = kick_line("a\\b");
+        assert!(with_backslash.contains("\\\\"), "{with_backslash}");
+    }
 }

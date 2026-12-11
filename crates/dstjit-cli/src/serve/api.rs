@@ -11,7 +11,8 @@ use crate::serve::error::ApiError;
 use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
 use crate::serve::{
-    config_api, console, items, mods, players, plugins, save_config, saves, scheduler, static_files,
+    config_api, connect, console, items, mods, players, plugins, save_config, saves, scheduler,
+    static_files,
 };
 
 pub fn router() -> StateRouter {
@@ -46,6 +47,7 @@ pub fn router() -> StateRouter {
         .route("/api/players/give", post(give_item))
         .route("/api/players/kick", post(kick_player))
         .route("/api/items", get(list_items))
+        .route("/api/connect", get(connect_info))
         .route("/api/schedules", get(list_schedules).post(create_schedule))
         .route("/api/schedules/preview", get(preview_schedules))
         .route(
@@ -295,6 +297,10 @@ async fn kick_player(
 
 async fn list_items() -> Result<Json<Value>, ApiError> {
     Ok(Json(items::value()?))
+}
+
+async fn connect_info(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(connect::value(&state)?))
 }
 
 async fn list_schedules(State(state): State<AppState>) -> Json<Value> {

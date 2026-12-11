@@ -24,6 +24,8 @@ pub struct ConsoleState {
     pub scheduler: Arc<crate::serve::scheduler::Scheduler>,
     /// 存档根目录（`Cluster_*` 所在目录）。
     pub saves_root: PathBuf,
+    /// 对外公布的连接 IP（可空，空则自动探测）。
+    pub advertise_ip: Option<String>,
     /// 前端 `dist` 目录（可空）。
     pub static_dir: Option<PathBuf>,
     /// 指标环形缓冲容量。
@@ -53,6 +55,9 @@ pub struct ShardChild {
     pub console_stop: Option<Arc<AtomicBool>>,
     pub console_thread: Option<JoinHandle<()>>,
     pub console_channel: Option<PathBuf>,
+    pub console_owned: bool,
+    pub console_inode: Option<u64>,
+    pub console_owner: Option<PathBuf>,
 }
 
 impl ShardChild {
@@ -64,8 +69,14 @@ impl ShardChild {
         if let Some(handle) = self.console_thread.take() {
             let _ = handle.join();
         }
-        if let Some(channel) = self.console_channel.take() {
-            let _ = std::fs::remove_file(channel);
+        if self.console_owned
+            && let (Some(channel), Some(owner)) =
+                (self.console_channel.take(), self.console_owner.take())
+        {
+            crate::run::remove_owned_channel(&channel, self.console_inode, &owner);
+        } else {
+            self.console_channel = None;
+            self.console_owner = None;
         }
     }
 }
@@ -99,10 +110,23 @@ pub struct StopOutcome {
 }
 
 #[derive(Clone, Debug)]
+pub struct CoreSample {
+    pub core: u32,
+    pub cpu_pct: f64,
+}
+
+impl CoreSample {
+    pub fn to_json(&self) -> Value {
+        json!({ "core": self.core, "cpu_pct": self.cpu_pct })
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct ShardSample {
     pub name: String,
     pub cpu_pct: f64,
     pub rss_kb: u64,
+    pub cores: Vec<CoreSample>,
 }
 
 impl ShardSample {
@@ -111,6 +135,7 @@ impl ShardSample {
             "name": self.name,
             "cpu_pct": self.cpu_pct,
             "rss_kb": self.rss_kb,
+            "cores": self.cores.iter().map(CoreSample::to_json).collect::<Vec<_>>(),
         })
     }
 }
@@ -146,6 +171,7 @@ impl ConsoleState {
         scheduler: Arc<crate::serve::scheduler::Scheduler>,
         saves_root: PathBuf,
         static_dir: Option<PathBuf>,
+        advertise_ip: Option<String>,
         history: usize,
     ) -> Self {
         Self {
@@ -153,6 +179,7 @@ impl ConsoleState {
             scheduler,
             saves_root,
             static_dir,
+            advertise_ip,
             history: history.max(1),
             started: Instant::now(),
             lifecycle: Mutex::new(()),
