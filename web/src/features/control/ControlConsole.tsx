@@ -40,7 +40,6 @@ function StartGlow({ active, children }: { active: boolean; children: ReactNode 
   return (
     <StarBorder
       as="div"
-      className="ml-auto shrink-0"
       radius={8}
       thickness={1}
       duration={4}
@@ -294,29 +293,31 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
         {activeCluster && selected.length === 0 ? (
           <span className="text-xs text-faint">至少选择一个 shard。</span>
         ) : null}
-        <StartGlow active={running && effects.motionEnabled}>
-          <Button
-            variant={running ? 'danger' : 'primary'}
-            icon={running ? <StopIcon size={13} /> : <PlayIcon size={13} />}
-            loading={running ? stop.isPending : start.isPending}
-            disabled={!running && (!activeCluster || selected.length === 0 || loading)}
-            onClick={() => {
-              if (running) setConfirmStop(true)
-              else start.mutate(vm)
-            }}
-            className={running ? 'min-w-[190px]' : 'ml-auto min-w-[190px]'}
-          >
-            {running ? (
-              <span className="inline-flex items-center gap-2">
-                <span className="tnum font-mono">{uptime}</span>
-                <span className="opacity-50">|</span>
-                <span>停止</span>
-              </span>
-            ) : (
-              '启动'
-            )}
-          </Button>
-        </StartGlow>
+        <div className="ml-auto shrink-0">
+          <StartGlow active={running && effects.motionEnabled}>
+            <Button
+              variant={running ? 'danger' : 'primary'}
+              icon={running ? <StopIcon size={13} /> : <PlayIcon size={13} />}
+              loading={running ? stop.isPending : start.isPending}
+              disabled={!running && (!activeCluster || selected.length === 0 || loading)}
+              onClick={() => {
+                if (running) setConfirmStop(true)
+                else start.mutate(vm)
+              }}
+              className="min-w-[190px]"
+            >
+              {running ? (
+                <span className="inline-flex items-center gap-2">
+                  <span className="tnum font-mono">{uptime}</span>
+                  <span className="opacity-50">|</span>
+                  <span>停止</span>
+                </span>
+              ) : (
+                '启动'
+              )}
+            </Button>
+          </StartGlow>
+        </div>
       </div>
 
       <Dialog

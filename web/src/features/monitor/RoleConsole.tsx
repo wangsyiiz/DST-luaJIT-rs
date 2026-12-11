@@ -347,25 +347,38 @@ export function RoleConsole({ enterIndex = 0 }: { enterIndex?: number }) {
 
 function PlayerBody({ player }: { player: Player }) {
   return (
-    <div className="min-w-0 flex-1">
-      <div className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate text-sm font-semibold text-ink" title={player.name}>
-          {player.name || player.userid}
-        </span>
-        {player.admin ? <Badge tone="warn">ADMIN</Badge> : null}
-        <Badge tone="info" className="ml-auto shrink-0">
-          {player.shard}
-        </Badge>
-      </div>
-      <p className="mt-0.5 truncate font-mono text-[10px] text-faint" title={player.userid}>
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <span
+        className="min-w-0 max-w-[45%] truncate text-sm font-semibold text-ink"
+        title={player.name || player.userid}
+      >
+        {player.name || player.userid}
+      </span>
+      <span
+        className="min-w-0 max-w-[45%] truncate font-mono text-[10px] text-faint"
+        title={player.userid}
+      >
         {player.userid}
-      </p>
-      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
-        <span className="rounded border border-line px-1 text-muted">{player.prefab}</span>
-        <span className={player.onworld ? 'text-success-text' : 'text-faint'}>
-          {player.onworld ? 'onworld' : 'offworld'}
-        </span>
-      </div>
+      </span>
+      <span className="shrink-0 rounded border border-line px-1 text-[10px] whitespace-nowrap text-muted">
+        {player.prefab}
+      </span>
+      <span
+        className={cn(
+          'shrink-0 text-[10px] whitespace-nowrap',
+          player.onworld ? 'text-success-text' : 'text-faint',
+        )}
+      >
+        {player.onworld ? 'onworld' : 'offworld'}
+      </span>
+      {player.admin ? (
+        <Badge tone="warn" className="shrink-0">
+          ADMIN
+        </Badge>
+      ) : null}
+      <Badge tone="info" className="ml-auto shrink-0">
+        {player.shard}
+      </Badge>
     </div>
   )
 }
