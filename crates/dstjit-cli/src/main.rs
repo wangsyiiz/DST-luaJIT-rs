@@ -111,6 +111,9 @@ enum Cmd {
         /// 前端 dist 目录
         #[arg(long = "static-dir")]
         static_dir: Option<PathBuf>,
+        /// 存档根目录（缺省 ~/.klei/DoNotStarveTogether）
+        #[arg(long = "saves-root")]
+        saves_root: Option<PathBuf>,
         /// 指标环形缓冲点数（缺省 600）
         #[arg(long, default_value_t = 600)]
         history: usize,
@@ -612,11 +615,13 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             dir,
             bind,
             static_dir,
+            saves_root,
             history,
         } => serve::run(serve::ServeOptions {
             dir,
             bind,
             static_dir,
+            saves_root,
             history,
         }),
         Cmd::Steam { cmd } => {

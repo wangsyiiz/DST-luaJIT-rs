@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 const ENTRY: &str = "dontstarve_dedicated_server_nullrenderer_x64";
-const CLUSTER: &str = "ConsoleCluster";
+const CLUSTER: &str = "Cluster_Console";
 
 struct Fixture {
     root: PathBuf,
@@ -20,6 +20,24 @@ struct Fixture {
 
 impl Fixture {
     fn new(label: &str) -> Self {
+        let fixture = Self::new_bare(label);
+        fixture.add_cluster(
+            CLUSTER,
+            "[SHARD]\nshard_enabled = true\n",
+            &[("Master", true, "[SHARD]\nis_master = true\n")],
+        );
+        fs::write(
+            fixture
+                .saves_root()
+                .join(CLUSTER)
+                .join("Master/modoverrides.lua"),
+            "return {\n  [\"12345\"] = { enabled = true, configuration_options = {} },\n}\n",
+        )
+        .unwrap();
+        fixture
+    }
+
+    fn new_bare(label: &str) -> Self {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -30,7 +48,7 @@ impl Fixture {
         ));
         fs::create_dir_all(&root).unwrap();
         let fixture = Self { root };
-        fixture.build_server();
+        fixture.build_skeleton();
         fixture
     }
 
@@ -38,35 +56,25 @@ impl Fixture {
         self.root.join("server")
     }
 
-    fn build_server(&self) {
+    fn saves_root(&self) -> PathBuf {
+        self.root.join("saves")
+    }
+
+    fn build_skeleton(&self) {
         let server = self.server();
         let bin64 = server.join("bin64");
         fs::create_dir_all(&bin64).unwrap();
         let entry = bin64.join(ENTRY);
         fs::write(
             &entry,
-            "#!/bin/sh\necho \"fake-start shard=$2\"\ni=0\nwhile :; do i=$((i+1)); done\n",
+            "#!/bin/sh\n\
+             echo \"$@\" >> \"$(dirname \"$DSTJIT_CONFIG\")/argv.txt\"\n\
+             echo \"fake-start shard=$2\"\n\
+             i=0\n\
+             while :; do i=$((i+1)); done\n",
         )
         .unwrap();
         fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let cluster = server.join("DoNotStarveTogether").join(CLUSTER);
-        fs::create_dir_all(cluster.join("Master")).unwrap();
-        fs::write(
-            cluster.join("cluster.ini"),
-            "[SHARD]\nshard_enabled = true\n",
-        )
-        .unwrap();
-        fs::write(
-            cluster.join("Master/server.ini"),
-            "[SHARD]\nis_master = true\n",
-        )
-        .unwrap();
-        fs::write(
-            cluster.join("Master/modoverrides.lua"),
-            "return {\n  [\"12345\"] = { enabled = true, configuration_options = {} },\n}\n",
-        )
-        .unwrap();
 
         let mod_dir = server.join("mods/12345");
         fs::create_dir_all(&mod_dir).unwrap();
@@ -77,6 +85,25 @@ impl Fixture {
             "ServerModSetup(\"12345\")\n",
         )
         .unwrap();
+    }
+
+    fn add_cluster(&self, name: &str, cluster_ini: &str, shards: &[(&str, bool, &str)]) {
+        let cluster = self.saves_root().join(name);
+        fs::create_dir_all(&cluster).unwrap();
+        fs::write(cluster.join("cluster.ini"), cluster_ini).unwrap();
+        for (shard, master, server_ini) in shards {
+            let dir = cluster.join(shard);
+            fs::create_dir_all(&dir).unwrap();
+            let text = if server_ini.is_empty() {
+                format!(
+                    "[SHARD]\nis_master = {}\n",
+                    if *master { "true" } else { "false" }
+                )
+            } else {
+                (*server_ini).to_string()
+            };
+            fs::write(dir.join("server.ini"), text).unwrap();
+        }
     }
 }
 
@@ -92,7 +119,7 @@ struct Serve {
 }
 
 impl Serve {
-    fn spawn(server: &Path, extra: &[&str]) -> Self {
+    fn spawn(server: &Path, saves_root: &Path, extra: &[&str]) -> Self {
         let addr = SocketAddr::from(([127, 0, 0, 1], free_port()));
         let child = Command::new(env!("CARGO_BIN_EXE_dstjit"))
             .arg("serve")
@@ -100,6 +127,8 @@ impl Serve {
             .arg(server)
             .arg("--bind")
             .arg(addr.to_string())
+            .arg("--saves-root")
+            .arg(saves_root)
             .args(extra)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -249,11 +278,25 @@ fn wait_for_json(
     panic!("condition not met for {path}; last={last}");
 }
 
+fn wait_for_text_containing(path: &Path, needle: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(text) = fs::read_to_string(path)
+            && text.contains(needle)
+        {
+            return text;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("{} does not contain {needle}", path.display());
+}
+
 #[test]
 fn console_backend_lifecycle_metrics_mods_plugins() {
     let fixture = Fixture::new("api");
     let server = fixture.server();
-    let serve = Serve::spawn(&server, &["--history", "600"]);
+    let saves_root = fixture.saves_root();
+    let serve = Serve::spawn(&server, &saves_root, &["--history", "600"]);
 
     let (status, body) = serve.http("GET", "/api/health", None);
     assert_eq!(status, 200, "{body}");
@@ -277,6 +320,18 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
     let (status, body) = serve.http("GET", "/api/metrics?window=600", None);
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["samples"], json!([]));
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
+    );
+    assert_eq!(status, 409, "start before apply must conflict: {body}");
+    assert!(body.contains("select a save first"), "{body}");
+
+    let (status, body) = serve.http("POST", &format!("/api/saves/{CLUSTER}/apply"), Some("{}"));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["active_cluster"], CLUSTER);
 
     let (status, body) = serve.http(
         "POST",
@@ -392,13 +447,8 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
     );
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["removed"], true);
-    let overrides = fs::read_to_string(
-        server
-            .join("DoNotStarveTogether")
-            .join(CLUSTER)
-            .join("Master/modoverrides.lua"),
-    )
-    .unwrap();
+    let overrides =
+        fs::read_to_string(saves_root.join(CLUSTER).join("Master/modoverrides.lua")).unwrap();
     assert!(!overrides.contains("[\"999\"]"), "{overrides}");
 
     let (status, body) = serve.http("GET", "/api/plugins", None);
@@ -415,6 +465,7 @@ fn static_root_without_index_is_200_text() {
     fs::create_dir_all(&empty).unwrap();
     let serve = Serve::spawn(
         &fixture.server(),
+        &fixture.saves_root(),
         &["--static-dir", empty.to_str().unwrap()],
     );
     let (status, body) = serve.http("GET", "/", None);
@@ -428,7 +479,11 @@ fn static_root_serves_index_when_built() {
     let dist = fixture.root.join("dist");
     fs::create_dir_all(&dist).unwrap();
     fs::write(dist.join("index.html"), "<h1>console</h1>\n").unwrap();
-    let serve = Serve::spawn(&fixture.server(), &["--static-dir", dist.to_str().unwrap()]);
+    let serve = Serve::spawn(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &["--static-dir", dist.to_str().unwrap()],
+    );
     let (status, body) = serve.http("GET", "/", None);
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("console"), "{body}");
@@ -444,6 +499,8 @@ fn non_loopback_bind_logs_warn() {
         .arg(fixture.server())
         .arg("--bind")
         .arg(format!("0.0.0.0:{port}"))
+        .arg("--saves-root")
+        .arg(fixture.saves_root())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -456,4 +513,440 @@ fn non_loopback_bind_logs_warn() {
     let stderr = serve.stop_capture();
     assert!(stderr.contains("WARN"), "stderr: {stderr}");
     assert!(stderr.contains("0.0.0.0"), "stderr: {stderr}");
+}
+
+fn saves_fixture(label: &str) -> Fixture {
+    let fixture = Fixture::new_bare(label);
+    for name in ["Cluster_A", "Cluster_B", "Cluster_C"] {
+        fixture.add_cluster(
+            name,
+            "[GAMEPLAY]\nmax_players = 6\n[NETWORK]\ntick_rate = 30\n",
+            &[("Master", true, "[SHARD]\nis_master = true\n")],
+        );
+    }
+    fixture
+}
+
+#[test]
+fn saves_list_apply_and_start_uses_active() {
+    let fixture = saves_fixture("saves");
+    let server = fixture.server();
+    let saves_root = fixture.saves_root();
+    let lib = server.join("bin64/lib64/dstjit");
+    let argv = lib.join("argv.txt");
+
+    {
+        let serve = Serve::spawn(&server, &saves_root, &["--history", "600"]);
+
+        let (status, body) = serve.http("GET", "/api/saves", None);
+        assert_eq!(status, 200, "{body}");
+        let saves = json_body(&body).as_array().cloned().unwrap_or_default();
+        assert_eq!(saves.len(), 3, "{saves:?}");
+        assert!(saves.iter().all(|save| save["active"] == false));
+        assert!(
+            saves
+                .iter()
+                .all(|save| save["shards"][0]["name"] == "Master")
+        );
+        let (status, _) = serve.http("GET", "/api/saves/active", None);
+        assert_eq!(status, 404);
+
+        let (status, body) = serve.http(
+            "POST",
+            "/api/server/start",
+            Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
+        );
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("select a save first"), "{body}");
+        assert!(!argv.exists(), "start before apply must not spawn");
+
+        let (status, body) = serve.http("POST", "/api/saves/Cluster_A/apply", Some("{}"));
+        assert_eq!(status, 200, "{body}");
+        let applied = json_body(&body);
+        assert_eq!(applied["active_cluster"], "Cluster_A");
+        assert_eq!(applied["restart_required"], false);
+
+        let (status, body) = serve.http("GET", "/api/saves/active", None);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(json_body(&body)["cluster"], "Cluster_A");
+
+        let (_, body) = serve.http("GET", "/api/saves", None);
+        let saves = json_body(&body).as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            saves.iter().filter(|save| save["active"] == true).count(),
+            1,
+            "{saves:?}"
+        );
+
+        let (status, body) = serve.http(
+            "POST",
+            "/api/server/start",
+            Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
+        );
+        assert_eq!(status, 200, "{body}");
+        let first_argv = wait_for_text_containing(&argv, "saves/Cluster_A");
+        assert!(first_argv.contains("saves/Cluster_A"), "{first_argv}");
+        let (_, body) = serve.http("GET", "/api/saves", None);
+        let saves = json_body(&body).as_array().cloned().unwrap_or_default();
+        let active = saves
+            .iter()
+            .find(|save| save["cluster"] == "Cluster_A")
+            .unwrap();
+        assert_eq!(active["active"], true);
+        assert_eq!(active["running"], true);
+
+        let (status, body) = serve.http("POST", "/api/saves/Cluster_B/apply", Some("{}"));
+        assert_eq!(status, 200, "{body}");
+        let applied = json_body(&body);
+        assert_eq!(applied["active_cluster"], "Cluster_B");
+        assert_eq!(applied["restart_required"], true);
+        assert!(
+            applied["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("restart")),
+            "{applied}"
+        );
+
+        let (status, _) = serve.http(
+            "POST",
+            "/api/server/stop",
+            Some(r#"{"graceful":true,"timeout_s":2}"#),
+        );
+        assert_eq!(status, 200);
+
+        let (status, body) = serve.http(
+            "POST",
+            "/api/server/start",
+            Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
+        );
+        assert_eq!(status, 200, "{body}");
+        let argv_text = wait_for_text_containing(&argv, "saves/Cluster_B");
+        assert!(
+            argv_text
+                .lines()
+                .last()
+                .is_some_and(|line| line.contains("saves/Cluster_B")),
+            "{argv_text}"
+        );
+        let (status, _) = serve.http(
+            "POST",
+            "/api/server/stop",
+            Some(r#"{"graceful":true,"timeout_s":2}"#),
+        );
+        assert_eq!(status, 200);
+    }
+
+    // 重启 serve 后 active 仍然保持。
+    let serve = Serve::spawn(&server, &saves_root, &["--history", "600"]);
+    let (status, body) = serve.http("GET", "/api/saves/active", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["cluster"], "Cluster_B");
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let argv_text = wait_for_text_containing(&argv, "saves/Cluster_B");
+    assert!(
+        argv_text
+            .lines()
+            .last()
+            .is_some_and(|line| line.contains("saves/Cluster_B")),
+        "{argv_text}"
+    );
+    let _ = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"graceful":true,"timeout_s":2}"#),
+    );
+}
+
+const CLUSTER_INI: &str = "; cluster comment\n[GAMEPLAY]\nmax_players = 6\npvp = false\nunknown_key = keep me\n[NETWORK]\ntick_rate = 30\ncluster_password = secret  # inline\n[SHARD]\nshard_enabled = true\ncluster_key = abc\n";
+const SERVER_INI: &str = "; shard comment\n[SHARD]\nis_master = true\nbind_ip = 0.0.0.0\nunknown_shard = keep\n[ACCOUNT]\nencode_user_path = false\n";
+
+#[test]
+fn ini_preservation_and_negative_cases() {
+    let fixture = Fixture::new_bare("ini");
+    fixture.add_cluster("Cluster_A", CLUSTER_INI, &[("Master", true, SERVER_INI)]);
+    let overrides = fixture
+        .saves_root()
+        .join("Cluster_A/Master/modoverrides.lua");
+    fs::write(
+        &overrides,
+        "return {\n  [\"12345\"] = { enabled = true, configuration_options = { x = 1 } },\n}\n",
+    )
+    .unwrap();
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let cluster_ini = fixture.saves_root().join("Cluster_A/cluster.ini");
+    let server_ini = fixture.saves_root().join("Cluster_A/Master/server.ini");
+
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/schema", None);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        json_body(&body)["fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|field| field["key"] == "max_players"))
+    );
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/values", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["values"]["max_players"], 6);
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_A/values",
+        Some(r#"{"values":{"max_players":10,"pvp":true}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let written = json_body(&body);
+    assert_eq!(written["restart_required"], true);
+    let backup = written["backup"].as_str().unwrap();
+    assert!(
+        backup.contains(".bak.") && Path::new(backup).exists(),
+        "{backup}"
+    );
+    let expected = CLUSTER_INI
+        .replace("max_players = 6", "max_players = 10")
+        .replace("pvp = false", "pvp = true");
+    assert_eq!(fs::read_to_string(&cluster_ini).unwrap(), expected);
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/values", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["values"]["max_players"], 10);
+
+    for (body, needle) in [
+        (r#"{"values":{"cluster_key":"changed"}}"#, "只读"),
+        (r#"{"values":{"max_players":0}}"#, "max_players"),
+        (r#"{"values":{"tick_rate":1000}}"#, "tick_rate"),
+        (r#"{"values":{"cluster_password":"new"}}"#, "confirm"),
+    ] {
+        let before = fs::read_to_string(&cluster_ini).unwrap();
+        let (status, body) = serve.http("PUT", "/api/saves/Cluster_A/values", Some(body));
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains(needle), "{body}");
+        assert_eq!(fs::read_to_string(&cluster_ini).unwrap(), before);
+    }
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_A/values",
+        Some(r#"{"values":{"cluster_password":"new"},"confirm":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let text = fs::read_to_string(&cluster_ini).unwrap();
+    assert!(text.contains("cluster_password = new  # inline"), "{text}");
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_A/Master/values",
+        Some(r#"{"values":{"bind_ip":"127.0.0.1","encode_user_path":true}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        fs::read_to_string(&server_ini).unwrap(),
+        SERVER_INI
+            .replace("bind_ip = 0.0.0.0", "bind_ip = 127.0.0.1")
+            .replace("encode_user_path = false", "encode_user_path = true")
+    );
+
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/Master/schema", None);
+    assert_eq!(status, 200, "{body}");
+    assert!(json_body(&body)["fields"].as_array().is_some_and(|fields| {
+        fields
+            .iter()
+            .any(|field| field["key"] == "mod:12345:enabled")
+    }));
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/Master/values", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["values"]["mod:12345:enabled"], true);
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_A/Master/values",
+        Some(r#"{"values":{"mod:12345:enabled":false}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let text = fs::read_to_string(&overrides).unwrap();
+    assert!(text.contains("enabled = false"), "{text}");
+    assert!(text.contains("configuration_options = { x = 1 }"), "{text}");
+
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/Master/schema", None);
+    assert_eq!(status, 200, "{body}");
+    let schema = json_body(&body);
+    assert!(
+        schema["fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|field| field["key"] == "bind_ip"))
+    );
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/Master/values", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["values"]["bind_ip"], "127.0.0.1");
+}
+
+#[test]
+fn dstjit_json_config_api_validates_paths_and_preserves_unknown_keys() {
+    let fixture = Fixture::new_bare("configapi");
+    fixture.add_cluster(
+        "Cluster_A",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[("Master", true, "[SHARD]\nis_master = true\n")],
+    );
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    let config = lib.join("dstjit.json");
+    fs::write(
+        &config,
+        r#"{"lua_vm_type":"jit","disable_jit_when_server":false,"log_level":"info","custom_keep":7}"#,
+    )
+    .unwrap();
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+
+    let (status, body) = serve.http("GET", "/api/config/schema", None);
+    assert_eq!(status, 200, "{body}");
+    let schema = json_body(&body);
+    let keys: Vec<&str> = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|field| field["key"].as_str())
+        .collect();
+    for key in [
+        "steamcmd",
+        "server_dir",
+        "saves_root",
+        "lua_vm_type",
+        "disable_jit_when_server",
+        "disable_game_scripts_zip",
+        "fail_safe",
+        "log_level",
+        "signatures",
+        "sentinel_dir",
+        "relocations",
+    ] {
+        assert!(keys.contains(&key), "missing {key}: {keys:?}");
+    }
+
+    let (status, body) = serve.http("GET", "/api/config", None);
+    assert_eq!(status, 200, "{body}");
+    let current = json_body(&body);
+    assert_eq!(current["exists"], true);
+    assert_eq!(current["values"]["log_level"], "info");
+    assert_eq!(current["values"]["lua_vm_type"], "jit");
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"log_level":"debug"}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let result = json_body(&body);
+    assert_eq!(result["written"], json!(["log_level"]));
+    let backup = result["backup"].as_str().unwrap();
+    assert!(
+        backup.contains(".bak.") && Path::new(backup).exists(),
+        "{backup}"
+    );
+    let value: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(value["log_level"], "debug");
+    assert_eq!(value["custom_keep"], 7);
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"steamcmd":"/definitely/not/here/steamcmd"}}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.contains("steamcmd") && body.contains("路径不存在"),
+        "{body}"
+    );
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"server_dir":"/definitely/not/here/server"}}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("server_dir"), "{body}");
+
+    let server_dir = fixture.server();
+    let body = serde_json::to_string(&json!({
+        "values": { "server_dir": server_dir.to_string_lossy() }
+    }))
+    .unwrap();
+    let (status, body) = serve.http("PUT", "/api/config", Some(&body));
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"relocations":{"a.lua":"b.lua"}}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(value["relocations"]["a.lua"], "b.lua");
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"log_level":"nope"}}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    let (status, body) = serve.http("PUT", "/api/config", Some(r#"{"values":{"unknown":"x"}}"#));
+    assert_eq!(status, 400, "{body}");
+}
+
+#[test]
+fn cli_help_has_no_saves_or_config_commands() {
+    let top = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        .arg("--help")
+        .output()
+        .expect("dstjit --help");
+    let top = String::from_utf8_lossy(&top.stdout).into_owned();
+    for banned in ["saves", "存档", "config/schema", "/api/config"] {
+        assert!(
+            !top.contains(banned),
+            "top-level help contains {banned}: {top}"
+        );
+    }
+    assert!(
+        !top.lines()
+            .any(|line| line.trim_start().starts_with("saves"))
+    );
+
+    for cmd in [
+        "mod",
+        "run",
+        "cmd",
+        "steam",
+        "install",
+        "uninstall",
+        "status",
+        "doctor",
+        "sign",
+        "verify",
+        "check",
+        "engine",
+        "exports",
+        "reset-sentinel",
+        "plan",
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+            .arg(cmd)
+            .arg("--help")
+            .output()
+            .expect("subcommand help");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        for banned in ["saves", "存档", "config/schema", "/api/config"] {
+            assert!(
+                !text.contains(banned),
+                "{cmd} --help contains {banned}: {text}"
+            );
+        }
+    }
+
+    let unknown = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        .arg("saves")
+        .arg("--help")
+        .output()
+        .expect("unknown subcommand");
+    assert!(!unknown.status.success());
 }

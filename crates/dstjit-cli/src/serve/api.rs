@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::serve::error::ApiError;
 use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
-use crate::serve::{mods, plugins, static_files};
+use crate::serve::{config_api, mods, plugins, save_config, saves, static_files};
 
 pub fn router() -> StateRouter {
     Router::new()
@@ -23,6 +23,21 @@ pub fn router() -> StateRouter {
         .route("/api/mods", get(list_mods))
         .route("/api/mods/add", post(add_mod))
         .route("/api/mods/{id}", delete(delete_mod))
+        .route("/api/saves", get(list_saves))
+        .route("/api/saves/active", get(active_save))
+        .route("/api/saves/{cluster}/apply", post(apply_save))
+        .route("/api/saves/{cluster}/schema", get(cluster_schema))
+        .route(
+            "/api/saves/{cluster}/values",
+            get(cluster_values).put(put_cluster_values),
+        )
+        .route("/api/saves/{cluster}/{shard}/schema", get(shard_schema))
+        .route(
+            "/api/saves/{cluster}/{shard}/values",
+            get(shard_values).put(put_shard_values),
+        )
+        .route("/api/config/schema", get(config_schema))
+        .route("/api/config", get(config_values).put(put_config))
         .route("/api/plugins", get(list_plugins))
         .route("/", get(static_files::index))
         .fallback(static_files::fallback)
@@ -137,6 +152,82 @@ async fn delete_mod(
 
 async fn list_plugins() -> Json<Value> {
     Json(json!({ "plugins": plugins::names() }))
+}
+
+async fn list_saves(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(saves::list(&state)?))
+}
+
+async fn active_save(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(saves::active_json(&state)?))
+}
+
+async fn apply_save(
+    State(state): State<AppState>,
+    Path(cluster): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(saves::apply(&state, &cluster)?))
+}
+
+async fn cluster_schema(
+    State(state): State<AppState>,
+    Path(cluster): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(save_config::cluster_schema(&state, &cluster)?))
+}
+
+async fn cluster_values(
+    State(state): State<AppState>,
+    Path(cluster): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(save_config::cluster_values(&state, &cluster)?))
+}
+
+async fn put_cluster_values(
+    State(state): State<AppState>,
+    Path(cluster): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(save_config::put_cluster(&state, &cluster, &body)?))
+}
+
+async fn shard_schema(
+    State(state): State<AppState>,
+    Path((cluster, shard)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(save_config::shard_schema(&state, &cluster, &shard)?))
+}
+
+async fn shard_values(
+    State(state): State<AppState>,
+    Path((cluster, shard)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(save_config::shard_values(&state, &cluster, &shard)?))
+}
+
+async fn put_shard_values(
+    State(state): State<AppState>,
+    Path((cluster, shard)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(save_config::put_shard(
+        &state, &cluster, &shard, &body,
+    )?))
+}
+
+async fn config_schema(State(state): State<AppState>) -> Json<Value> {
+    Json(config_api::schema(&state))
+}
+
+async fn config_values(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(config_api::values(&state)?))
+}
+
+async fn put_config(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(config_api::put(&state, &body)?))
 }
 
 fn string_field(body: &Value, key: &str) -> Option<String> {

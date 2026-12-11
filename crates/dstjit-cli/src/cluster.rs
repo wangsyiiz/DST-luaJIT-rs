@@ -84,6 +84,26 @@ pub fn resolve(server_dir: &Path, explicit: Option<&str>) -> Result<Cluster, Cli
     Ok(Cluster { name, root, shards })
 }
 
+/// 直接以已知 cluster 根目录（如 `--saves-root/Cluster_A`）构建 Cluster。
+pub(crate) fn resolve_root(root: &Path) -> Result<Cluster, CliError> {
+    if !root.is_dir() {
+        return Err(CliError::usage(format!(
+            "cluster 目录不存在: {}",
+            root.display()
+        )));
+    }
+    let name = root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "cluster".into());
+    let shards = discover_shards(root)?;
+    Ok(Cluster {
+        name,
+        root: root.to_path_buf(),
+        shards,
+    })
+}
+
 fn candidate_names(candidates: &[PathBuf]) -> String {
     if candidates.is_empty() {
         return "n/a".into();

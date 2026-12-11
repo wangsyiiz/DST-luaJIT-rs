@@ -4,11 +4,16 @@
 //! 插件入口见 [`ConsolePlugin`] / [`register_plugin`]。
 
 mod api;
+mod config_api;
 mod error;
+mod files;
+mod ini;
 mod metrics;
 mod mods;
 mod plugins;
 mod process;
+mod save_config;
+mod saves;
 mod state;
 mod static_files;
 
@@ -32,6 +37,7 @@ pub struct ServeOptions {
     pub dir: PathBuf,
     pub bind: Option<String>,
     pub static_dir: Option<PathBuf>,
+    pub saves_root: Option<PathBuf>,
     pub history: usize,
 }
 
@@ -57,8 +63,10 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
     } else {
         opts.history
     };
+    let saves_root = opts.saves_root.clone().unwrap_or_else(saves::default_root);
     let state: AppState = Arc::new(ConsoleState::new(
         absolutize(&opts.dir),
+        absolutize(&saves_root),
         opts.static_dir.as_deref().map(absolutize),
         history,
     ));

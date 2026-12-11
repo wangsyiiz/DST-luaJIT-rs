@@ -46,7 +46,27 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
         )));
     }
 
-    let cluster = cluster::resolve(&paths.root, request.cluster.as_deref())?;
+    let cluster = match request.cluster.as_deref() {
+        Some(name)
+            if crate::serve::saves::is_save_name(name) && state.saves_root.join(name).is_dir() =>
+        {
+            crate::serve::saves::load_cluster(state, name)?
+        }
+        Some(name) => cluster::resolve(&paths.root, Some(name))?,
+        None => {
+            let active = crate::serve::saves::active_cluster(state)
+                .ok_or_else(|| ApiError::conflict("select a save first"))?;
+            crate::serve::saves::load_cluster(state, &active).map_err(|err| {
+                if err.status == axum::http::StatusCode::NOT_FOUND {
+                    ApiError::conflict(format!(
+                        "select a save first: active save `{active}` 不存在"
+                    ))
+                } else {
+                    err
+                }
+            })?
+        }
+    };
     let selector = request.shard.as_deref().unwrap_or("all");
     let selected: Vec<_> = cluster::select_shards(&cluster, Some(selector))?
         .into_iter()

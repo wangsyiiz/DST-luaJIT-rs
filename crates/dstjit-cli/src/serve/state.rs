@@ -18,6 +18,8 @@ pub type Router = axum::Router<AppState>;
 pub struct ConsoleState {
     /// 服务器根目录。
     pub dir: PathBuf,
+    /// 存档根目录（`Cluster_*` 所在目录）。
+    pub saves_root: PathBuf,
     /// 前端 `dist` 目录（可空）。
     pub static_dir: Option<PathBuf>,
     /// 指标环形缓冲容量。
@@ -86,9 +88,15 @@ struct MetricsRing {
 }
 
 impl ConsoleState {
-    pub fn new(dir: PathBuf, static_dir: Option<PathBuf>, history: usize) -> Self {
+    pub fn new(
+        dir: PathBuf,
+        saves_root: PathBuf,
+        static_dir: Option<PathBuf>,
+        history: usize,
+    ) -> Self {
         Self {
             dir,
+            saves_root,
             static_dir,
             history: history.max(1),
             started: Instant::now(),
@@ -131,14 +139,33 @@ impl ConsoleState {
             .clone()
     }
 
+    /// 当前实例的 cluster（不包含历史回退）。
+    pub fn current_cluster_name(&self) -> Option<String> {
+        self.instance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|instance| instance.cluster_name.clone())
+    }
+
     /// 用 `--dir` 与指定的 cluster 名解析 cluster；缺省回退到最近一次实例。
     pub fn resolve_cluster(
         &self,
         explicit: Option<&str>,
     ) -> Result<Cluster, crate::util::CliError> {
-        let fallback = explicit
-            .map(ToString::to_string)
-            .or_else(|| self.last_cluster_name());
+        if let Some(name) = explicit {
+            if crate::serve::saves::is_save_name(name) && self.saves_root.join(name).is_dir() {
+                return crate::cluster::resolve_root(&self.saves_root.join(name));
+            }
+            return crate::cluster::resolve(&self.dir, Some(name));
+        }
+        if let Some(active) = crate::serve::saves::active_cluster(self)
+            && self.saves_root.join(&active).is_dir()
+            && let Ok(cluster) = crate::cluster::resolve_root(&self.saves_root.join(&active))
+        {
+            return Ok(cluster);
+        }
+        let fallback = self.last_cluster_name();
         crate::cluster::resolve(&self.dir, fallback.as_deref())
     }
 
