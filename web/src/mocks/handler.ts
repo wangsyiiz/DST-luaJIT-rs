@@ -122,10 +122,16 @@ export async function mockRequest(
     const record = (body ?? {}) as Record<string, unknown>
     if (!server.activeCluster) return err(409, 'select a save first')
     if (server.running) return err(409, 'server already running')
+    const requested = Array.isArray(record.shards)
+      ? record.shards.filter((item): item is string => typeof item === 'string')
+      : typeof record.shard === 'string' && record.shard !== 'all'
+        ? [record.shard]
+        : ['Master', 'Caves']
+    const names = requested.length > 0 ? requested : ['Master', 'Caves']
     server.running = true
     server.cluster = server.activeCluster
     server.vm = record.vm === 'puc' ? 'puc' : 'jit'
-    server.pids = { Master: 51001, Caves: 51002 }
+    server.pids = Object.fromEntries(names.map((name, index) => [name, 51001 + index]))
     server.uptimeStart = now()
     server.metricsEnd = now()
     return ok({
@@ -139,11 +145,27 @@ export async function mockRequest(
 
   if (group === 'server' && rest[0] === 'stop' && method === 'POST') {
     if (!server.running) return err(409, 'server is not running')
-    server.running = false
-    server.pids = {}
+    const record = (body ?? {}) as Record<string, unknown>
+    const requested = Array.isArray(record.shards)
+      ? record.shards.filter((item): item is string => typeof item === 'string')
+      : []
+    const stopNames = requested.length > 0 ? requested : Object.keys(server.pids)
+    const remaining = Object.fromEntries(
+      Object.entries(server.pids).filter(([name]) => !stopNames.includes(name)),
+    )
+    server.pids = remaining
+    server.running = Object.keys(remaining).length > 0
     server.metricsEnd = now()
-    server.lastExit = { shard: 'Master', code: null, signal: 15, at: now(), reason: 'stopped' }
-    return ok({ ok: true, last_exit: server.lastExit })
+    if (!server.running) {
+      server.lastExit = {
+        shard: stopNames[0] ?? 'Master',
+        code: null,
+        signal: 15,
+        at: now(),
+        reason: 'stopped',
+      }
+    }
+    return ok({ ok: true, last_exit: server.running ? null : server.lastExit })
   }
 
   if (group === 'mods') {

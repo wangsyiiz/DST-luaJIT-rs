@@ -19,6 +19,7 @@ import type {
   ServerState,
   StartRequest,
   StartResponse,
+  StopRequest,
   StopResponse,
   ValuesResponse,
   WriteResponse,
@@ -59,7 +60,7 @@ export const api = {
     return request<StartResponse>('POST', '/api/server/start', { body })
   },
 
-  stop(body: { graceful?: boolean; timeout_s?: number } = {}) {
+  stop(body: StopRequest = {}) {
     return request<StopResponse>('POST', '/api/server/stop', { body })
   },
 

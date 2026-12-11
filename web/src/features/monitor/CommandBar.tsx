@@ -6,6 +6,7 @@ import { api } from '../../lib/api/endpoints'
 import { BoltIcon, PlusIcon, SendIcon, TrashIcon } from '../../components/icons'
 import { Badge } from '../../components/ui/Badge'
 import { Button, IconButton } from '../../components/ui/Button'
+import { Select } from '../../components/ui/Field'
 import { toast } from '../../components/ui/toast'
 import { cn } from '../../lib/format'
 
@@ -277,12 +278,14 @@ export function CommandBar({ shard, shards }: { shard: string | null; shards: Co
         </div>
         <label className="ml-auto flex items-center gap-1.5 text-xs text-faint">
           shard
-          <select
+          <Select
+            size="sm"
+            wrapperClassName="w-28"
             value={commandShard ?? ''}
             aria-label="命令发送 shard"
             disabled={shards.length === 0}
             onChange={(event) => setCommandShard(event.target.value || null)}
-            className="h-6 rounded-md border border-line bg-transparent px-1.5 font-mono text-xs text-ink hover:border-line-strong focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-55"
+            className="font-mono"
           >
             {shards.length === 0 ? <option value="">无可用 shard</option> : null}
             {shards.map((item) => (
@@ -291,7 +294,7 @@ export function CommandBar({ shard, shards }: { shard: string | null; shards: Co
                 {item.is_master ? ' (master)' : ''}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
       </div>
 

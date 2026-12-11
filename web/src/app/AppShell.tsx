@@ -110,8 +110,11 @@ function Sidebar() {
             end={end}
             className={({ isActive }) =>
               cn(
-                'flex min-h-9 items-center gap-2.5 rounded-lg border border-transparent px-3 text-base text-muted transition-[background,color] duration-150 hover:bg-hover/25 hover:text-ink',
-                isActive && 'border-line bg-hover/40 font-medium text-ink',
+                'relative flex min-h-9 items-center gap-2.5 rounded-lg border px-3 text-base transition-[background,color] duration-150',
+                isActive &&
+                  "border-line bg-hover/70 font-semibold text-ink before:absolute before:top-2 before:bottom-2 before:left-0 before:w-[3px] before:rounded-full before:bg-accent before:content-['']",
+                !isActive &&
+                  'border-transparent text-muted hover:bg-hover/25 hover:text-ink',
               )
             }
           >
@@ -127,8 +130,11 @@ function Sidebar() {
             to="/settings"
             className={({ isActive }) =>
               cn(
-                'inline-flex min-h-8 items-center gap-2 rounded-lg border border-transparent px-2 text-sm text-muted transition-colors hover:bg-hover/25 hover:text-ink',
-                isActive && 'border-line bg-hover/40 text-ink',
+                'relative inline-flex min-h-8 items-center gap-2 rounded-lg border px-2 text-sm transition-colors',
+                isActive &&
+                  "border-line bg-hover/70 font-semibold text-ink before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-[3px] before:rounded-full before:bg-accent before:content-['']",
+                !isActive &&
+                  'border-transparent text-muted hover:bg-hover/25 hover:text-ink',
               )
             }
           >
@@ -155,8 +161,10 @@ function MobileNav() {
           end={end}
           className={({ isActive }) =>
             cn(
-              'inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg px-2 text-sm whitespace-nowrap transition-colors',
-              isActive ? 'bg-hover/40 text-ink' : 'text-muted hover:bg-hover/25 hover:text-ink',
+              'inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border-b-2 border-transparent px-2 text-sm whitespace-nowrap transition-colors',
+              isActive
+                ? 'border-accent bg-hover/70 font-semibold text-ink'
+                : 'border-transparent text-muted hover:bg-hover/25 hover:text-ink',
             )
           }
         >
@@ -168,8 +176,10 @@ function MobileNav() {
         to="/settings"
         className={({ isActive }) =>
           cn(
-            'inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-sm whitespace-nowrap transition-colors',
-            isActive ? 'bg-hover/40 text-ink' : 'text-muted hover:bg-hover/25 hover:text-ink',
+            'inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border-b-2 border-transparent px-2 text-sm whitespace-nowrap transition-colors',
+            isActive
+              ? 'border-accent bg-hover/70 font-semibold text-ink'
+              : 'border-transparent text-muted hover:bg-hover/25 hover:text-ink',
           )
         }
         aria-label="设置"

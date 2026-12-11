@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useConsoleShardsQuery, useLogsQuery, useStateQuery } from '../../app/queries'
+import { useLogsQuery, useStateQuery } from '../../app/queries'
 import { RefreshIcon, TerminalIcon } from '../../components/icons'
 import { IconButton } from '../../components/ui/Button'
 import { Card, CardHeader } from '../../components/ui/Card'
@@ -10,6 +10,7 @@ import { describeError } from '../../lib/api/client'
 import { cn } from '../../lib/format'
 import { CommandBar } from './CommandBar'
 import { formatLogLine, type ParsedLogLine } from './logFormat'
+import { useShardSelection } from '../control/shard-selection-context'
 
 const LEVEL_TONE: Record<string, string> = {
   ERROR: 'border-danger/30 bg-danger/10 text-danger-text',
@@ -22,11 +23,14 @@ const LEVEL_TONE: Record<string, string> = {
 }
 
 export function LogsPanel() {
-  const shardsQuery = useConsoleShardsQuery()
+  const { shards: allShards, selected: selectedShards, activeCluster, loading } = useShardSelection()
+  const shards = allShards.filter((item) => selectedShards.includes(item.name))
   const state = useStateQuery()
-  const shards = shardsQuery.data?.shards ?? []
-  const [selected, setSelected] = useState<string | null>(null)
-  const shard = selected && shards.some((item) => item.name === selected) ? selected : (shards[0]?.name ?? null)
+  const [selectedTab, setSelectedTab] = useState<string | null>(null)
+  const shard =
+    selectedTab && shards.some((item) => item.name === selectedTab)
+      ? selectedTab
+      : (shards[0]?.name ?? null)
   const logs = useLogsQuery(shard, 200)
   const [follow, setFollow] = useState(true)
   const bodyRef = useRef<HTMLDivElement | null>(null)
@@ -57,8 +61,8 @@ export function LogsPanel() {
           <span className="inline-flex items-center gap-2">
             <TerminalIcon size={15} className="text-faint" />
             日志
-            {shardsQuery.data?.cluster ? (
-              <span className="font-mono text-xs font-normal text-faint">{shardsQuery.data.cluster}</span>
+            {activeCluster ? (
+              <span className="font-mono text-xs font-normal text-faint">{activeCluster}</span>
             ) : null}
           </span>
         }
@@ -76,7 +80,7 @@ export function LogsPanel() {
                 ariaLabel="日志 shard"
                 items={tabItems}
                 value={shard ?? tabItems[0].value}
-                onChange={setSelected}
+                onChange={setSelectedTab}
               />
             ) : null}
             <label className="flex items-center gap-1.5 text-xs text-muted">
@@ -94,20 +98,17 @@ export function LogsPanel() {
         ref={bodyRef}
         className="scroll-slim min-h-0 flex-1 overflow-auto bg-transparent font-mono text-xs leading-[1.7]"
       >
-        {shardsQuery.error ? (
-          <div className="p-3">
-            <ErrorBanner
-              message={describeError(shardsQuery.error)}
-              onRetry={() => void shardsQuery.refetch()}
-            />
-          </div>
-        ) : shardsQuery.isPending ? (
+        {loading && shards.length === 0 ? (
           <SkeletonRows rows={8} />
         ) : shards.length === 0 ? (
           <EmptyState
             icon={<TerminalIcon size={36} />}
-            title="还没有可用的 shard"
-            description="先应用一个存档并启动实例；GET /api/console/shards 会给出可用的 console 通道与日志文件。"
+            title={allShards.length === 0 ? '还没有可用的 shard' : '没有选中的 shard'}
+            description={
+              allShards.length === 0
+                ? '先应用一个存档并启动实例；GET /api/console/shards 会给出可用的 console 通道与日志文件。'
+                : '在启停控制台勾选至少一个 shard（master 必选）。'
+            }
           />
         ) : logs.error ? (
           <div className="p-3">
@@ -134,7 +135,7 @@ export function LogsPanel() {
         )}
       </div>
 
-      <CommandBar key={shard ?? 'none'} shard={shard} shards={shards} />
+      <CommandBar key={`${shard ?? 'none'}:${shards.map((item) => item.name).join(',')}`} shard={shard} shards={shards} />
     </Card>
   )
 }

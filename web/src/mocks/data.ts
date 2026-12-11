@@ -122,7 +122,9 @@ export function saves(): SaveEntry[] {
 
 export function metrics(window: number): MetricsResponse {
   if (!server.running) return { samples: [], interval_s: 1 }
-  const end = server.running ? nowSec() : server.metricsEnd
+  const names = Object.keys(server.pids).sort()
+  if (names.length === 0) return { samples: [], interval_s: 1 }
+  const end = nowSec()
   const count = Math.max(1, Math.min(600, Math.floor(window) || 600))
   const samples = []
   for (let i = 0; i < count; i += 1) {
@@ -138,18 +140,19 @@ export function metrics(window: number): MetricsResponse {
       18 * 1024 * Math.sin(i / 83) +
       7 * 1024 * Math.sin(i / 19 + 0.8) +
       (i > count - 120 ? 9 * 1024 : 0)
-    const masterCpu = Math.max(1, Math.round(cpu * 0.68 * 10) / 10)
-    const cavesCpu = Math.max(1, Math.round(cpu * 0.32 * 10) / 10)
-    const masterRss = Math.round(rssKb * 0.69)
-    const cavesRss = Math.round(rssKb * 0.31)
-    // 偶尔缺一个 shard：验证 connectNulls=false 的断线行为。
-    const includeCaves = i % 47 !== 0 || i > count - 5
-    const shards = [
-      { name: 'Master', cpu_pct: masterCpu, rss_kb: masterRss },
-      ...(includeCaves
-        ? [{ name: 'Caves', cpu_pct: cavesCpu, rss_kb: cavesRss }]
-        : []),
-    ]
+    const firstRatio = names.length === 1 ? 1 : 0.68
+    const shards = names.flatMap((name, index) => {
+      const ratio = names.length === 1 ? 1 : index === 0 ? firstRatio : 0.32 / (names.length - 1)
+      // 偶尔缺一个非首个 shard：验证 connectNulls=false 的断线行为。
+      if (index > 0 && i % 47 === 0 && i <= count - 5) return []
+      return [
+        {
+          name,
+          cpu_pct: Math.max(1, Math.round(cpu * ratio * 10) / 10),
+          rss_kb: Math.round(rssKb * ratio),
+        },
+      ]
+    })
     samples.push({
       t: end + phase,
       cpu_pct: Math.max(2, Math.round(shards.reduce((sum, item) => sum + item.cpu_pct, 0) * 10) / 10),

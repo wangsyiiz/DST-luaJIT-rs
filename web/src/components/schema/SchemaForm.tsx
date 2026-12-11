@@ -181,7 +181,6 @@ function SchemaField({
       error={error}
       danger={field.danger}
       readonly={readonly}
-      restart={field.restart}
       htmlFor={id}
       className={wide ? 'sm:col-span-2' : undefined}
     >

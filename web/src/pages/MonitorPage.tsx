@@ -17,7 +17,9 @@ import { Card, CardHeader } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
 import { ErrorBanner, ErrorState } from '../components/ui/State'
 import { ControlConsole } from '../features/control/ControlConsole'
+import { ShardSelectionProvider } from '../features/control/ShardSelection'
 import { LogsPanel } from '../features/monitor/LogsPanel'
+import { RoleConsole } from '../features/monitor/RoleConsole'
 import { describeError } from '../lib/api/client'
 import type { MetricSample } from '../lib/api/types'
 import { cn, formatNumber } from '../lib/format'
@@ -49,7 +51,8 @@ export function MonitorPage() {
   }
 
   return (
-    <div className="flex h-full flex-col">
+    <ShardSelectionProvider>
+      <div className="flex h-full flex-col">
       <PageHeader
         eyebrow="Monitor"
         title="监控"
@@ -77,7 +80,7 @@ export function MonitorPage() {
       />
 
       <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4 min-[1200px]:overflow-hidden">
-        <div className="grid h-full min-h-0 gap-3 min-[1200px]:grid-cols-[minmax(0,1.45fr)_minmax(390px,0.8fr)]">
+        <div className="grid h-full min-h-0 gap-3 min-[1200px]:grid-cols-[minmax(0,1.4fr)_minmax(340px,0.75fr)] min-[1400px]:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)_minmax(200px,0.42fr)]">
           <div className="scroll-slim flex min-h-0 min-w-0 flex-col gap-3 min-[1200px]:overflow-y-auto min-[1200px]:pr-0.5">
             {state.error ? (
               <ErrorBanner message={describeError(state.error)} onRetry={() => void state.refetch()} />
@@ -113,12 +116,22 @@ export function MonitorPage() {
             <ControlConsole />
           </div>
 
-          <div className="min-h-[560px] min-w-0 min-[1200px]:h-full min-[1200px]:min-h-0">
-            <LogsPanel />
+          <div className="flex min-h-0 min-w-0 flex-col gap-3">
+            <div className="min-h-[560px] min-w-0 flex-1 min-[1200px]:min-h-0">
+              <LogsPanel />
+            </div>
+            <div className="min-h-[160px] min-[1400px]:hidden">
+              <RoleConsole />
+            </div>
+          </div>
+
+          <div className="hidden min-h-0 min-w-0 min-[1400px]:block">
+            <RoleConsole />
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </ShardSelectionProvider>
   )
 }
 

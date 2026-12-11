@@ -198,9 +198,19 @@ export type PluginsResponse = {
 
 export type StartRequest = {
   vm?: 'jit' | 'puc'
+  /** 新契约：要启动的 shard 列表。 */
+  shards?: string[]
+  /** 兼容 17a 的单 shard/``all`` 参数。 */
   shard?: string
   cluster?: string
   skip_sign?: boolean
+}
+
+export type StopRequest = {
+  /** 只停这些 shard；缺省停全部。 */
+  shards?: string[]
+  graceful?: boolean
+  timeout_s?: number
 }
 
 export type StartResponse = {

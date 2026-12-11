@@ -1,49 +1,56 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
-import { useActiveSaveQuery, useSavesQuery, useStateQuery } from '../../app/queries'
-import {
-  ArchiveIcon,
-  ArrowRightIcon,
-  PlayIcon,
-  PowerIcon,
-  StopIcon,
-} from '../../components/icons'
+import { useSavesQuery, useStateQuery } from '../../app/queries'
+import { ArchiveIcon, PlayIcon, PowerIcon, StopIcon } from '../../components/icons'
 import { Badge, StatusDot } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardHeader } from '../../components/ui/Card'
 import { Dialog } from '../../components/ui/Dialog'
+import { Checkbox, TextInput } from '../../components/ui/Field'
 import { SegmentedTabs } from '../../components/ui/SegmentedTabs'
-import { ErrorBanner } from '../../components/ui/State'
+import { EmptyState, ErrorBanner, LoadingBlock, SkeletonRows } from '../../components/ui/State'
 import { toast } from '../../components/ui/toast'
-import { describeError } from '../../lib/api/client'
+import { ApiError, describeError } from '../../lib/api/client'
 import { api } from '../../lib/api/endpoints'
-import { formatUptime } from '../../lib/format'
+import { formatMB, formatUnixTime, formatUptime } from '../../lib/format'
+import { useShardSelection } from './shard-selection-context'
 
 type Vm = 'jit' | 'puc'
 
 export function ControlConsole() {
   const queryClient = useQueryClient()
   const state = useStateQuery()
-  const active = useActiveSaveQuery()
-  const saves = useSavesQuery()
+  const savesQuery = useSavesQuery()
+  const { activeCluster, shards, selected, toggle, selectAll, loading } = useShardSelection()
   const [vmOverride, setVmOverride] = useState<Vm | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirmStop, setConfirmStop] = useState(false)
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false)
+  const [saveSearch, setSaveSearch] = useState('')
+  const [applyError, setApplyError] = useState<string | null>(null)
+  const [applyNotice, setApplyNotice] = useState<{ tone: 'success' | 'warn'; text: string } | null>(
+    null,
+  )
 
   const running = state.data?.running ?? false
-  const activeCluster = active.data ?? null
-  const activeEntry = saves.data?.find((save) => save.cluster === activeCluster) ?? null
+  const activeEntry = savesQuery.data?.find((save) => save.cluster === activeCluster) ?? null
   const restartPending = running && activeCluster !== null && state.data?.cluster !== activeCluster
   const vm: Vm = vmOverride ?? (state.data?.vm === 'puc' ? 'puc' : 'jit')
   const uptime = formatUptime(state.data?.uptime_s ?? 0)
+
+  const filteredSaves = useMemo(() => {
+    const query = saveSearch.trim().toLowerCase()
+    return [...(savesQuery.data ?? [])]
+      .sort((left, right) => left.cluster.localeCompare(right.cluster))
+      .filter((save) => !query || save.cluster.toLowerCase().includes(query))
+  }, [savesQuery.data, saveSearch])
 
   async function refreshAll() {
     await queryClient.invalidateQueries()
   }
 
   const start = useMutation({
-    mutationFn: (selectedVm: Vm) => api.start({ vm: selectedVm, shard: 'all' }),
+    mutationFn: (selectedVm: Vm) => api.start({ vm: selectedVm, shards: selected }),
     onSuccess: async (result) => {
       setActionError(null)
       toast.success(`已启动 ${result.cluster}（vm=${result.vm}）`)
@@ -53,11 +60,11 @@ export function ControlConsole() {
   })
 
   const stop = useMutation({
-    mutationFn: () => api.stop({ graceful: true, timeout_s: 10 }),
+    mutationFn: () => api.stop({ shards: selected, graceful: true, timeout_s: 10 }),
     onSuccess: async () => {
       setActionError(null)
       setConfirmStop(false)
-      toast.success('已请求停止实例')
+      toast.success('已请求停止选中 shard')
       await refreshAll()
     },
     onError: (error) => {
@@ -65,6 +72,32 @@ export function ControlConsole() {
       setConfirmStop(false)
     },
   })
+
+  const apply = useMutation({
+    mutationFn: (cluster: string) => api.applySave(cluster),
+    onSuccess: async (result) => {
+      setApplyError(null)
+      setSaveDialogOpen(false)
+      setApplyNotice({
+        tone: result.restart_required ? 'warn' : 'success',
+        text: result.restart_required
+          ? `已应用 ${result.active_cluster}：运行中，先停止再启动才生效。`
+          : `已应用 ${result.active_cluster}。`,
+      })
+      toast.success(`已应用存档 ${result.active_cluster}`)
+      await refreshAll()
+    },
+    onError: (error) => {
+      const message = describeError(error)
+      setApplyError(error instanceof ApiError ? `${error.status} · ${message}` : message)
+    },
+  })
+
+  function openSaveDialog() {
+    setSaveDialogOpen(true)
+    setApplyError(null)
+    void savesQuery.refetch()
+  }
 
   return (
     <Card className="overflow-hidden">
@@ -104,70 +137,122 @@ export function ControlConsole() {
 
       <div className="flex flex-col gap-2.5 p-3">
         {actionError ? <ErrorBanner message={actionError} /> : null}
-        {active.error ? (
-          <ErrorBanner
-            message={`读取已应用存档失败：${describeError(active.error)}`}
-            onRetry={() => void active.refetch()}
-          />
+        {applyNotice ? (
+          <div
+            className={
+              applyNotice.tone === 'warn'
+                ? 'rounded-lg border border-warn/35 border-l-[3px] px-3 py-2 text-sm text-ink'
+                : 'rounded-lg border border-success/35 border-l-[3px] px-3 py-2 text-sm text-ink'
+            }
+          >
+            {applyNotice.text}
+          </div>
         ) : null}
         {restartPending ? (
-          <div className="rounded-lg border border-warn/35 border-l-[3px] bg-transparent px-3 py-2 text-sm text-ink">
+          <div className="rounded-lg border border-warn/35 border-l-[3px] px-3 py-2 text-sm text-ink">
             已应用 <span className="font-mono">{activeCluster}</span>，但当前实例仍在{' '}
             <span className="font-mono">{state.data?.cluster}</span> 上运行；需先停止再启动。
           </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-transparent px-3 py-2.5">
-          <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-transparent text-ink">
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line px-3 py-2.5">
+          <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line text-ink">
             <PowerIcon size={17} />
           </span>
           <div className="min-w-0">
             <p className="text-sm text-muted">
               将以{' '}
               <span className="font-mono text-md font-semibold text-ink">
-                {active.isPending ? '读取中…' : (activeCluster ?? '（未选择存档）')}
+                {loading && !activeCluster ? '读取中…' : (activeCluster ?? '（未选择存档）')}
               </span>{' '}
               启动
             </p>
             <p className="mt-0.5 truncate text-xs text-faint">
               {activeEntry
-                ? `${activeEntry.shards.map((shard) => shard.name).join(' + ')} · ${activeEntry.size_mb.toFixed(2)} MB`
+                ? `${activeEntry.shards.map((shard) => shard.name).join(' + ')} · ${formatMB(activeEntry.size_mb)}`
                 : '启动不带 cluster 参数时，后端只使用 active_cluster'}
             </p>
           </div>
 
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {activeCluster ? (
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-transparent px-2 py-1 text-sm text-ink">
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-sm text-ink">
                 <ArchiveIcon size={13} className="text-faint" />
                 <span className="font-mono">{activeCluster}</span>
               </span>
-            ) : active.isPending ? null : (
-              <>
-                <span className="text-xs text-warn-text">未选择存档</span>
-                <Link
-                  to="/saves"
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-line-strong bg-transparent px-2.5 text-sm text-ink hover:bg-hover/30"
-                >
-                  去存档页
-                  <ArrowRightIcon size={12} />
-                </Link>
-              </>
+            ) : (
+              <span className="text-xs text-warn-text">
+                {loading ? '读取中…' : '未选择存档'}
+              </span>
             )}
+            <Button size="sm" variant="secondary" icon={<ArchiveIcon size={13} />} onClick={openSaveDialog}>
+              选择存档
+            </Button>
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-line px-3 py-2">
+          <span className="text-xs font-medium tracking-wide text-faint uppercase">Shards</span>
+          {shards.length === 0 ? (
+            <span className="text-xs text-faint">先选择一个存档，才会出现 shard 选项。</span>
+          ) : (
+            <>
+              {shards.map((shard) => (
+                <Checkbox
+                  key={shard.name}
+                  checked={selected.includes(shard.name)}
+                  disabled={shard.is_master || loading}
+                  onChange={() => toggle(shard.name)}
+                  label={
+                    <span className="whitespace-nowrap">
+                      {shard.name}
+                      {shard.is_master ? (
+                        <span className="ml-1 text-xs text-faint">master 必选</span>
+                      ) : null}
+                    </span>
+                  }
+                />
+              ))}
+              <Button size="sm" variant="ghost" disabled={loading} onClick={selectAll} className="ml-auto">
+                全选
+              </Button>
+              <span className="text-xs text-faint">
+                {selected.length}/{shards.length}
+              </span>
+            </>
+          )}
+        </div>
+
         <div className="flex flex-wrap items-center gap-2.5">
+          <span
+            className="truncate text-xs text-faint"
+            title={Object.entries(state.data?.pids ?? {})
+              .map(([name, pid]) => `${name}:${pid}`)
+              .join('  ')}
+          >
+            PIDs：
+            {Object.keys(state.data?.pids ?? {}).length > 0
+              ? Object.entries(state.data?.pids ?? {})
+                  .map(([name, pid]) => `${name}:${pid}`)
+                  .join('  ')
+              : '—'}
+          </span>
+          {!activeCluster && !loading ? (
+            <span className="text-xs text-faint">启动按钮已禁用：先选择存档。</span>
+          ) : null}
+          {activeCluster && selected.length === 0 ? (
+            <span className="text-xs text-faint">至少选择一个 shard。</span>
+          ) : null}
           <Button
             variant={running ? 'danger' : 'primary'}
             icon={running ? <StopIcon size={13} /> : <PlayIcon size={13} />}
             loading={running ? stop.isPending : start.isPending}
-            disabled={!running && (!activeCluster || active.isPending)}
+            disabled={!running && (!activeCluster || selected.length === 0 || loading)}
             onClick={() => {
               if (running) setConfirmStop(true)
               else start.mutate(vm)
             }}
-            className="min-w-[190px]"
+            className="ml-auto min-w-[190px]"
           >
             {running ? (
               <span className="inline-flex items-center gap-2">
@@ -179,18 +264,71 @@ export function ControlConsole() {
               '启动'
             )}
           </Button>
-          {!activeCluster && !active.isPending ? (
-            <span className="text-xs text-faint">启动按钮已禁用：先应用存档。</span>
-          ) : null}
-          <span className="ml-auto truncate text-xs text-faint" title={Object.entries(state.data?.pids ?? {}).map(([name, pid]) => `${name}:${pid}`).join('  ')}>
-            PIDs：{Object.keys(state.data?.pids ?? {}).length > 0
-              ? Object.entries(state.data?.pids ?? {})
-                  .map(([name, pid]) => `${name}:${pid}`)
-                  .join('  ')
-              : '—'}
-          </span>
         </div>
+
+        {state.isPending ? <LoadingBlock label="读取实例状态…" /> : null}
       </div>
+
+      <Dialog
+        open={saveDialogOpen}
+        onClose={() => setSaveDialogOpen(false)}
+        title="选择存档"
+        description="apply 写入 console.json；运行中切换会提示先停再启。"
+        width="lg"
+        footer={
+          <Button variant="ghost" onClick={() => setSaveDialogOpen(false)}>
+            关闭
+          </Button>
+        }
+      >
+        <div className="flex flex-col gap-2">
+          {applyError ? <ErrorBanner message={applyError} /> : null}
+          <TextInput
+            value={saveSearch}
+            placeholder="搜索 cluster…"
+            onChange={(event) => setSaveSearch(event.target.value)}
+          />
+          {savesQuery.isPending ? (
+            <SkeletonRows rows={5} />
+          ) : filteredSaves.length === 0 ? (
+            <EmptyState
+              icon={<ArchiveIcon size={32} />}
+              title={saveSearch ? '没有匹配的存档' : '没有存档'}
+              description="检查 dstjit serve --saves-root 是否指向包含 Cluster_* 的目录。"
+            />
+          ) : (
+            <div className="scroll-slim flex max-h-[52vh] flex-col gap-1.5 overflow-y-auto">
+              {filteredSaves.map((save) => (
+                <div
+                  key={save.cluster}
+                  className="flex items-center gap-2 rounded-lg border border-line px-3 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate font-mono text-sm text-ink">{save.cluster}</span>
+                      {save.active ? <Badge tone="success">ACTIVE</Badge> : null}
+                      {save.running ? <Badge tone="info">RUNNING</Badge> : null}
+                    </div>
+                    <p className="mt-0.5 text-xs text-faint">
+                      {save.shards.map((shard) => shard.name).join(' + ') || '无 shard'} ·{' '}
+                      {formatMB(save.size_mb)} · {formatUnixTime(save.mtime)}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant={save.active ? 'ghost' : 'secondary'}
+                    disabled={save.active || apply.isPending}
+                    loading={apply.isPending && apply.variables === save.cluster}
+                    onClick={() => apply.mutate(save.cluster)}
+                  >
+                    {save.active ? '已应用' : '应用'}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Dialog>
 
       <Dialog
         open={confirmStop}
@@ -198,7 +336,7 @@ export function ControlConsole() {
           if (!stop.isPending) setConfirmStop(false)
         }}
         title="确认停止实例"
-        description="会先向所有 shard 发 SIGTERM，超时后 SIGKILL。"
+        description="会向选中的 shard 发 SIGTERM，超时后 SIGKILL。"
         footer={
           <>
             <Button variant="ghost" onClick={() => setConfirmStop(false)} disabled={stop.isPending}>
@@ -212,9 +350,9 @@ export function ControlConsole() {
       >
         <p className="text-sm text-muted">
           当前实例：<span className="font-mono text-ink">{state.data?.cluster ?? '—'}</span>
-          {Object.keys(state.data?.pids ?? {}).length > 0
-            ? `（${Object.keys(state.data?.pids ?? {}).join(', ')}）`
-            : ''}
+        </p>
+        <p className="mt-1 text-sm text-muted">
+          将停止：<span className="font-mono text-ink">{selected.join(', ') || '—'}</span>
         </p>
       </Dialog>
     </Card>

@@ -18,8 +18,8 @@
   --n-2: light-dark(#fcfcfc, #2f3347);
   --n-3: light-dark(#ffffff, #33384c);
   --n-4: light-dark(#ededed, #3c425a);
-  --n-5: light-dark(#8f8f8f, #525a7d);
-  --n-6: light-dark(#6f6f6f, #66709b);
+  --n-5: light-dark(#c4c4c4, #525a7d);
+  --n-6: light-dark(#a8a8a8, #66709b);
 
   --bg: var(--n-0);
   --panel: var(--n-2);

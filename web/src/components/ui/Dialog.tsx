@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type MouseEvent, type ReactNode, type SyntheticEvent } from 'react'
+import { useEffect, useId, useRef, type ReactNode, type SyntheticEvent } from 'react'
 import { XIcon } from '../icons'
 import { cn } from '../../lib/format'
 import { IconButton } from './Button'
@@ -35,11 +35,6 @@ export function Dialog({
 
   function handleCancel(event: SyntheticEvent<HTMLDialogElement>) {
     event.preventDefault()
-    onClose()
-  }
-
-  function handleClick(event: MouseEvent<HTMLDialogElement>) {
-    if (event.target === ref.current) onClose()
   }
 
   return (
@@ -48,7 +43,6 @@ export function Dialog({
       aria-labelledby={titleId}
       className="m-auto max-h-[90vh] w-[calc(100vw-2rem)] bg-transparent p-0"
       onCancel={handleCancel}
-      onClick={handleClick}
     >
       <div
         className={cn(
