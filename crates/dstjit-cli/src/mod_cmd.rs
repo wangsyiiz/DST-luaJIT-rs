@@ -1,0 +1,640 @@
+//! `dstjit mod`：add / list / remove / search。
+//!
+//! 文件统一放在 `<install>/mods/<modid>/`，并在
+//! `<install>/mods/dedicated_server_mods_setup.lua` 登记；只有 `--enable` 才写
+//! `<cluster>/<shard>/modoverrides.lua`。
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::json;
+
+use crate::cluster;
+use crate::log::CliLog;
+use crate::steam;
+use crate::util::{CliError, ServerPaths, default_dir};
+
+pub struct AddOptions {
+    pub modid: String,
+    pub dir: Option<PathBuf>,
+    pub cluster: Option<String>,
+    pub enable: bool,
+    pub shard: Option<String>,
+    pub steamcmd: Option<PathBuf>,
+}
+
+pub struct ListOptions {
+    pub dir: Option<PathBuf>,
+    pub cluster: Option<String>,
+    pub json: bool,
+}
+
+pub struct RemoveOptions {
+    pub modid: String,
+    pub dir: Option<PathBuf>,
+    pub cluster: Option<String>,
+    pub purge_overrides: bool,
+    pub shard: Option<String>,
+}
+
+pub struct SearchOptions {
+    pub keyword: String,
+    pub dir: Option<PathBuf>,
+    pub local_only: bool,
+    pub api_key: Option<String>,
+}
+
+pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
+    let modid = parse_modid(&opts.modid)?;
+    let dir = default_dir(opts.dir);
+    let mods = dir.join("mods");
+    fs::create_dir_all(&mods)
+        .map_err(|e| CliError::install(format!("无法创建 mod 目录 {}: {e}", mods.display())))?;
+    let log = open_log(&dir)?;
+    log.line(
+        "INFO",
+        "mod",
+        "MOD_ADD_BEGIN",
+        &format!("modid={modid} dir={}", dir.display()),
+    );
+
+    let enable_targets = if opts.enable {
+        let cluster = cluster::resolve(&dir, opts.cluster.as_deref())?;
+        let selector = opts.shard.as_deref().unwrap_or("all");
+        Some(
+            cluster::select_shards(&cluster, Some(selector))?
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
+
+    let source = find_local_content(&dir, &modid);
+    let installed = if let Some(source) = source {
+        println!("download=local-cache source={}", source.display());
+        install_content(&source, &mods.join(&modid))?;
+        true
+    } else if let Some(steamcmd) = steam::resolve_steamcmd(opts.steamcmd.as_deref()) {
+        println!("download=steamcmd path={}", steamcmd.display());
+        let source = download_with_steamcmd(&dir, &modid, &steamcmd, &log)?;
+        install_content(&source, &mods.join(&modid))?;
+        true
+    } else {
+        if opts.steamcmd.is_some() {
+            return Err(CliError::install("指定的 steamcmd 不存在或不可执行"));
+        }
+        println!("WARN steamcmd 不可用：只登记 dedicated_server_mods_setup.lua，由服务端自行下载");
+        log.line(
+            "WARN",
+            "mod",
+            "MOD_NO_STEAMCMD",
+            &format!("modid={modid} registered only"),
+        );
+        false
+    };
+
+    if installed {
+        let installed_dir = mods.join(&modid);
+        if !installed_dir.join("modinfo.lua").is_file() {
+            return Err(CliError::install(format!(
+                "下载内容缺 modinfo.lua，保留现场: {}",
+                installed_dir.display()
+            )));
+        }
+    }
+
+    update_setup(&mods, &modid, true)?;
+    let mut enabled = Vec::new();
+    if let Some(targets) = enable_targets {
+        for shard in targets {
+            write_override(&shard.dir, &modid)?;
+            enabled.push(shard.name);
+        }
+    }
+
+    let installed_dir = mods.join(&modid);
+    let name = mod_name(&installed_dir).unwrap_or_default();
+    let size = dir_size(&installed_dir);
+    println!(
+        "mod={modid} name={name} size={size} dir={} setup={} installed={installed} enabled={}",
+        installed_dir.display(),
+        setup_path(&mods).display(),
+        if enabled.is_empty() {
+            "none".to_string()
+        } else {
+            enabled.join(",")
+        }
+    );
+    log.line(
+        "INFO",
+        "mod",
+        "MOD_ADD_OK",
+        &format!(
+            "modid={modid} installed={installed} enabled={}",
+            enabled.join(",")
+        ),
+    );
+    Ok(())
+}
+
+pub fn run_list(opts: ListOptions) -> Result<(), CliError> {
+    let dir = default_dir(opts.dir);
+    let mods = dir.join("mods");
+    let log = open_log(&dir)?;
+    let shards = match cluster::resolve(&dir, opts.cluster.as_deref()) {
+        Ok(cluster) => cluster.shards,
+        Err(e) if opts.cluster.is_none() && !dir.join("DoNotStarveTogether").is_dir() => {
+            println!("WARN 未找到 cluster（{}），只列文件", e.message);
+            Vec::new()
+        }
+        Err(e) => return Err(e),
+    };
+    let modids = list_modids(&mods)?;
+    let mut records = Vec::new();
+    for modid in &modids {
+        let mod_dir = mods.join(modid);
+        let name = mod_name(&mod_dir).unwrap_or_default();
+        let size = dir_size(&mod_dir);
+        let mut states = serde_json::Map::new();
+        let mut text_states = Vec::new();
+        for shard in &shards {
+            let enabled = override_enabled(&shard.dir, modid);
+            states.insert(shard.name.clone(), json!(enabled));
+            text_states.push(format!("{}={}", shard.name, enabled));
+        }
+        records.push(json!({
+            "modid": modid,
+            "name": name,
+            "size": size,
+            "shards": states,
+        }));
+        if !opts.json {
+            println!(
+                "modid={modid} name={name} size={size} shards={}",
+                if text_states.is_empty() {
+                    "n/a".to_string()
+                } else {
+                    text_states.join(",")
+                }
+            );
+        }
+    }
+    if opts.json {
+        println!("{}", serde_json::to_string_pretty(&records).unwrap());
+    }
+    log.line(
+        "INFO",
+        "mod",
+        "MOD_LIST",
+        &format!("mods={} shards={}", modids.len(), shards.len()),
+    );
+    Ok(())
+}
+
+pub fn run_remove(opts: RemoveOptions) -> Result<(), CliError> {
+    let modid = parse_modid(&opts.modid)?;
+    let dir = default_dir(opts.dir);
+    let mods = dir.join("mods");
+    let log = open_log(&dir)?;
+    let targets = if opts.purge_overrides {
+        let cluster = cluster::resolve(&dir, opts.cluster.as_deref())?;
+        let selector = opts.shard.as_deref().unwrap_or("all");
+        Some(
+            cluster::select_shards(&cluster, Some(selector))?
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
+
+    let mod_dir = mods.join(&modid);
+    if mod_dir.exists() {
+        fs::remove_dir_all(&mod_dir)
+            .map_err(|e| CliError::install(format!("删除 {} 失败: {e}", mod_dir.display())))?;
+        println!("removed={}", mod_dir.display());
+    } else {
+        println!("removed=n/a (not present)");
+    }
+    update_setup(&mods, &modid, false)?;
+    println!("setup_updated={}", setup_path(&mods).display());
+
+    if let Some(targets) = targets {
+        for shard in targets {
+            remove_override(&shard.dir, &modid)?;
+            println!("purged_override shard={}", shard.name);
+        }
+    } else {
+        println!("WARN modoverrides 未清理（未指定 --purge-overrides）；条目仍指向已删除的 mod");
+    }
+    log.line("INFO", "mod", "MOD_REMOVE", &format!("modid={modid}"));
+    Ok(())
+}
+
+pub fn run_search(opts: SearchOptions) -> Result<(), CliError> {
+    let dir = default_dir(opts.dir);
+    let mods = dir.join("mods");
+    let keyword = opts.keyword.trim().to_ascii_lowercase();
+    let mut local = Vec::new();
+    for modid in list_modids(&mods)? {
+        let mod_dir = mods.join(&modid);
+        let name = mod_name(&mod_dir).unwrap_or_default();
+        if modid.to_ascii_lowercase().starts_with(&keyword)
+            || name.to_ascii_lowercase().contains(&keyword)
+        {
+            println!("source=local modid={modid} name={name}");
+            local.push(modid);
+        }
+    }
+
+    let api_key = opts
+        .api_key
+        .or_else(|| std::env::var("STEAM_API_KEY").ok())
+        .filter(|key| !key.trim().is_empty());
+    if opts.local_only || api_key.is_none() {
+        println!("只能搜本地（未提供 STEAM_API_KEY）");
+        return Ok(());
+    }
+    let key = api_key.unwrap();
+    let output = Command::new("curl")
+        .arg("-fsS")
+        .arg("--get")
+        .arg("https://api.steampowered.com/IPublishedFileService/QueryFiles/v1/")
+        .arg("--data-urlencode")
+        .arg(format!("key={key}"))
+        .arg("--data-urlencode")
+        .arg("appid=322330")
+        .arg("--data-urlencode")
+        .arg(format!("search_text={}", opts.keyword))
+        .arg("--data-urlencode")
+        .arg("numperpage=20")
+        .arg("--data-urlencode")
+        .arg("return_short_description=false")
+        .output();
+    let output = match output {
+        Ok(output) if output.status.success() => output,
+        Ok(output) => {
+            eprintln!(
+                "steam API failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            return Err(CliError::new(3, ""));
+        }
+        Err(e) => {
+            eprintln!("steam API failed: {e}");
+            return Err(CliError::new(3, ""));
+        }
+    };
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| CliError::new(3, format!("steam API JSON 非法: {e}")))?;
+    let items = value
+        .pointer("/response/publishedfiledetails")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for item in items {
+        let id = item
+            .get("publishedfileid")
+            .and_then(|v| v.as_str())
+            .unwrap_or("n/a");
+        if local.iter().any(|local| local == id) {
+            continue;
+        }
+        let name = item.get("title").and_then(|v| v.as_str()).unwrap_or("n/a");
+        println!("source=steam modid={id} name={name}");
+    }
+    Ok(())
+}
+
+fn open_log(dir: &Path) -> Result<CliLog, CliError> {
+    let lib = ServerPaths::new(dir).lib;
+    CliLog::open(&lib)
+        .map_err(|e| CliError::install(format!("无法创建日志目录 {}: {e}", lib.display())))
+}
+
+fn parse_modid(raw: &str) -> Result<String, CliError> {
+    let raw = raw.trim();
+    if !raw.is_empty() && raw.chars().all(|c| c.is_ascii_digit()) {
+        return Ok(raw.to_string());
+    }
+    for marker in ["?id=", "&id="] {
+        if let Some(pos) = raw.find(marker) {
+            let digits: String = raw[pos + marker.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !digits.is_empty() {
+                return Ok(digits);
+            }
+        }
+    }
+    Err(CliError::usage(format!("非法 modid 或创意工坊 URL: {raw}")))
+}
+
+fn setup_path(mods: &Path) -> PathBuf {
+    mods.join("dedicated_server_mods_setup.lua")
+}
+
+fn update_setup(mods: &Path, modid: &str, add: bool) -> Result<(), CliError> {
+    fs::create_dir_all(mods)?;
+    let path = setup_path(mods);
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    let mut lines: Vec<String> = text.lines().map(ToString::to_string).collect();
+    let is_entry = |line: &str| {
+        let line = line.trim();
+        line.contains(&format!("\"{modid}\""))
+            && (line.contains("ServerModSetup")
+                || line.contains("ServerModCollectionSetup")
+                || line.contains("workshop_download_item"))
+    };
+    if add {
+        if !lines.iter().any(|line| is_entry(line)) {
+            lines.push(format!("ServerModSetup(\"{modid}\")"));
+        }
+    } else {
+        lines.retain(|line| !is_entry(line));
+    }
+    let mut text = lines.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    write_atomic(&path, text.as_bytes())?;
+    Ok(())
+}
+
+fn find_local_content(dir: &Path, modid: &str) -> Option<PathBuf> {
+    let mut candidates = vec![dir.join("steamapps/workshop/content/322330").join(modid)];
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        candidates.push(home.join(format!(
+            ".steam/steam/steamapps/workshop/content/322330/{modid}"
+        )));
+        candidates.push(home.join(format!("Steam/steamapps/workshop/content/322330/{modid}")));
+    }
+    candidates.into_iter().find(|path| path.is_dir())
+}
+
+fn download_with_steamcmd(
+    dir: &Path,
+    modid: &str,
+    steamcmd: &Path,
+    log: &CliLog,
+) -> Result<PathBuf, CliError> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = stamp;
+    let output = Command::new(steamcmd)
+        .arg("+force_install_dir")
+        .arg(dir)
+        .arg("+login")
+        .arg("anonymous")
+        .arg("+workshop_download_item")
+        .arg("322330")
+        .arg(modid)
+        .arg("+quit")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| CliError::steam(format!("无法启动 steamcmd {}: {e}", steamcmd.display())))?;
+    let mut full = String::from_utf8_lossy(&output.stdout).into_owned();
+    full.push_str(&String::from_utf8_lossy(&output.stderr));
+    log.steam_raw(&full);
+    if !output.status.success() {
+        return Err(CliError::steam(format!(
+            "steamcmd workshop_download_item {modid} 失败（exit={:?}）",
+            output.status.code()
+        )));
+    }
+    if let Some(found) = find_local_content(dir, modid) {
+        return Ok(found);
+    }
+    Err(CliError::install(format!(
+        "steamcmd 报告成功但找不到 322330/{modid} 的下载内容"
+    )))
+}
+
+fn install_content(source: &Path, dest: &Path) -> Result<(), CliError> {
+    if source == dest {
+        return Ok(());
+    }
+    let parent = dest
+        .parent()
+        .ok_or_else(|| CliError::install(format!("目标路径没有父目录: {}", dest.display())))?;
+    fs::create_dir_all(parent)?;
+    let staging = parent.join(format!(
+        ".staging-{}-{}",
+        dest.file_name().unwrap().to_string_lossy(),
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&staging);
+    copy_dir_all(source, &staging).map_err(|e| {
+        CliError::install(format!(
+            "复制 mod 内容 {} -> {} 失败: {e}",
+            source.display(),
+            staging.display()
+        ))
+    })?;
+    if !staging.join("modinfo.lua").is_file() {
+        return Err(CliError::install(format!(
+            "下载内容缺 modinfo.lua，保留现场: {}",
+            staging.display()
+        )));
+    }
+    if dest.exists() {
+        let old = parent.join(format!(
+            ".old-{}-{}",
+            dest.file_name().unwrap().to_string_lossy(),
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&old);
+        fs::rename(dest, &old)?;
+        if let Err(e) = fs::rename(&staging, dest) {
+            let _ = fs::rename(&old, dest);
+            return Err(e.into());
+        }
+        let _ = fs::remove_dir_all(&old);
+    } else {
+        fs::rename(&staging, dest)?;
+    }
+    Ok(())
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_override(shard_dir: &Path, modid: &str) -> Result<(), CliError> {
+    let path = shard_dir.join("modoverrides.lua");
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    let needle = format!("[\"{modid}\"]");
+    if text.contains(&needle) {
+        return Ok(());
+    }
+    backup(&path)?;
+    let entry = format!("  {needle} = {{ enabled = true, configuration_options = {{}} }},\n");
+    let text = if let Some(pos) = text.rfind('}') {
+        let before = &text[..pos];
+        let trimmed = before.trim_end();
+        let comma = if trimmed.is_empty() || trimmed.ends_with('{') || trimmed.ends_with(',') {
+            ""
+        } else {
+            ","
+        };
+        format!("{before}{comma}\n{entry}{}", &text[pos..])
+    } else {
+        format!("return {{\n{entry}}}\n")
+    };
+    write_atomic(&path, text.as_bytes())?;
+    Ok(())
+}
+
+fn remove_override(shard_dir: &Path, modid: &str) -> Result<(), CliError> {
+    let path = shard_dir.join("modoverrides.lua");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let needle = format!("[\"{modid}\"]");
+    let text = fs::read_to_string(&path)?;
+    if !text.contains(&needle) {
+        return Ok(());
+    }
+    backup(&path)?;
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.contains(&needle))
+        .collect();
+    let mut out = kept.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    write_atomic(&path, out.as_bytes())?;
+    Ok(())
+}
+
+fn backup(path: &Path) -> Result<(), CliError> {
+    if path.is_file() {
+        let bak = PathBuf::from(format!("{}.bak", path.display()));
+        fs::copy(path, &bak)?;
+    }
+    Ok(())
+}
+
+fn override_enabled(shard_dir: &Path, modid: &str) -> bool {
+    let Ok(text) = fs::read_to_string(shard_dir.join("modoverrides.lua")) else {
+        return false;
+    };
+    let needle = format!("[\"{modid}\"]");
+    let Some(pos) = text.find(&needle) else {
+        return false;
+    };
+    let tail = &text[pos..];
+    let block = tail.split('}').next().unwrap_or(tail);
+    block.contains("enabled")
+        && !block.contains("enabled = false")
+        && !block.contains("enabled=false")
+}
+
+fn list_modids(mods: &Path) -> Result<Vec<String>, CliError> {
+    let entries = match fs::read_dir(mods) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(CliError::install(format!(
+                "读取 {} 失败: {e}",
+                mods.display()
+            )));
+        }
+    };
+    let mut ids = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if path.is_dir() && name.chars().all(|c| c.is_ascii_digit()) {
+            ids.push(name.to_string());
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
+fn mod_name(mod_dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(mod_dir.join("modinfo.lua")).ok()?;
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("name") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(rest) = rest.strip_prefix('=') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let quote = rest.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            continue;
+        }
+        let body = &rest[1..];
+        let value: String = body.chars().take_while(|c| *c != quote).collect();
+        if !value.is_empty() {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_dir() {
+                total += dir_size(&path);
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| CliError::install(format!("路径没有父目录: {}", path.display())))?;
+    fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(
+        ".{}.tmp.{}",
+        path.file_name().unwrap().to_string_lossy(),
+        std::process::id()
+    ));
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all().ok();
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}

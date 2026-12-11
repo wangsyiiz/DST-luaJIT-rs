@@ -164,7 +164,7 @@ dstjit cmd <command...> [--dir] [--cluster] [--shard <name>|master|all] [--wait]
 用途：把一条控制台命令送进 dstjit run 建立的通道。
 通道：<dir>/bin64/lib64/dstjit/console.<cluster>.<shard>；Unix socket 优先，FIFO 次之。
 参数：--dir 省略时取 $DSTJIT_DIR，否则当前目录；--cluster 规则同 A1；
-      command 用空格连接成一行并补换行；--shard 缺省 all（A4）；--wait 默认关闭；
+      command 用空格连接成一行并补换行；--shard 缺省 master（广播必须显式 --shard all）；--wait 默认关闭；
       --timeout 默认 5s，接受 `5s`/`500ms`；--shard all 逐 shard 送并加前缀。
 --wait：发送前记录 DSTJIT_<cluster>_<shard>.log 的偏移；发送后读新增行到超时；
         超时仍无新增 → 如实打印 `无输出`，命令本身仍算已送出（0）。
@@ -218,7 +218,8 @@ dstjit mod remove <modid> [--dir] [--cluster] [--purge-overrides]
 发现：读 <cluster>/cluster.ini 的 [SHARD]；枚举 <cluster>/ 下每个含 server.ini 的子目录，
       一个子目录 = 一个 shard，shard 名 = 目录名；名字/数量不固定，不预设固定分片名。
 选择：--shard <name> 精确匹配目录名；--shard master 解析 server.ini 中 is_master=true 的
-      那个（找不到或不止一个 → 2 并列出候选）；--shard all = 全部；缺省 = all。
+      那个（找不到或不止一个 → 2 并列出候选）；--shard all = 全部。
+      run / mod 缺省 = all；cmd 缺省 = master（15c 订正）。
 命名：日志 <dir>/bin64/lib64/dstjit/DSTJIT_<cluster>_<shard>.log；
       通道 <dir>/bin64/lib64/dstjit/console.<cluster>.<shard>。
 传参：run 对每个 shard 传 --conf_dir <cluster 根绝对路径> -shard <name>，再追加 `--` 后参数。

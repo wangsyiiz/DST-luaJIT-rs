@@ -173,8 +173,10 @@ dependencies = [
  "dstjit-sig",
  "dstjit-vm",
  "env_logger",
+ "libc",
  "log",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

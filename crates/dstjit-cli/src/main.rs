@@ -1,32 +1,153 @@
-//! 离线工具：对目标专服二进制生成/校验签名库。
+//! `dstjit` CLI：steam / install / uninstall / status / doctor，以及
+//! 对目标专服二进制生成/校验签名库。
 //!
-//! 用法（规划）：
-//!   dstjit sign --bin <dontstarve_dedicated_server_nullrenderer_x64> -o signatures_server.json
+//! 签名工具用法：
+//!   dstjit sign --bin <dontstarve_dedicated_server_nullrenderer_x64> --out signatures_server.json
 //!   dstjit verify --db signatures_server.json --bin <...>
 
+mod cluster;
+mod cmd;
+mod doctor;
+mod install;
+mod log;
+mod mod_cmd;
+mod run;
+mod status;
+mod steam;
+mod util;
+
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+
+use util::CliError;
 
 #[derive(Parser, Debug)]
 #[command(
     name = "dstjit",
     version,
-    about = "DST LuaJIT injector tooling (server only)"
+    about = "DST LuaJIT injector tooling (server only)",
+    disable_help_flag = true,
+    disable_version_flag = true
 )]
 struct Cli {
+    /// 打印帮助
+    #[arg(long, global = true, action = clap::ArgAction::Help)]
+    _help: Option<bool>,
+    /// 打印版本
+    #[arg(long, action = clap::ArgAction::Version)]
+    _version: Option<bool>,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
+    /// 服务器 mod：add / list / remove / search
+    Mod {
+        #[command(subcommand)]
+        cmd: ModCmd,
+    },
+    /// 按 shard 前台起服，聚合日志并建立控制台通道
+    Run {
+        /// 服务器根目录
+        #[arg(long)]
+        dir: PathBuf,
+        /// cluster 名（缺省取唯一的 cluster）
+        #[arg(long)]
+        cluster: Option<String>,
+        /// shard 名 / master / all（缺省 all）
+        #[arg(long)]
+        shard: Option<String>,
+        /// VM 选择，覆盖 dstjit.json
+        #[arg(long, value_parser = ["jit", "puc"])]
+        vm: Option<String>,
+        /// 跳过 sign+check
+        #[arg(long)]
+        skip_sign: bool,
+        /// 不建控制台通道
+        #[arg(long)]
+        no_console: bool,
+        /// 透传给服务端的参数（放在 -- 之后）
+        #[arg(last = true, num_args = 0..)]
+        extra: Vec<String>,
+    },
+    /// 向 run 建立的控制台通道发送命令
+    #[command(name = "cmd")]
+    Console {
+        /// 要发送的命令（空格连接成一行）
+        #[arg(required = true, num_args = 1..)]
+        command: Vec<String>,
+        /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// cluster 名
+        #[arg(long)]
+        cluster: Option<String>,
+        /// shard 名 / master / all（缺省 master）
+        #[arg(long)]
+        shard: Option<String>,
+        /// 等待该 shard 日志里的新输出
+        #[arg(long)]
+        wait: bool,
+        /// --wait 超时（如 5s / 500ms）
+        #[arg(long, default_value = "5s")]
+        timeout: String,
+        /// --wait 超时按失败退出 4
+        #[arg(long)]
+        strict: bool,
+    },
+    /// 用 steamcmd 安装或更新 DST 专服
+    Steam {
+        #[command(subcommand)]
+        cmd: SteamCmd,
+    },
+    /// 把发布物装进服务器目录并写 wrapper（幂等）
+    Install {
+        /// 服务器根目录
+        #[arg(long)]
+        dir: PathBuf,
+        /// 发布目录（含 shim/host/libluajit/signatures_server.json）
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// 写入 dstjit.json 的 VM 选择
+        #[arg(long, value_parser = ["jit", "puc"])]
+        vm: Option<String>,
+        /// 允许覆盖冲突入口（*_1 永不被覆盖）
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 恢复原服务器入口并删除 dstjit 目录（幂等）
+    Uninstall {
+        /// 服务器根目录
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// 只读诊断：输出六行状态与一行判定
+    Status {
+        /// 服务器根目录
+        #[arg(long)]
+        dir: PathBuf,
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// 只读环境自检：逐项 PASS/WARN/FAIL
+    Doctor {
+        /// 服务器根目录
+        #[arg(long)]
+        dir: PathBuf,
+        /// steamcmd 路径
+        #[arg(long)]
+        steamcmd: Option<PathBuf>,
+    },
     /// 扫描目标二进制，产出签名库 JSON
     Sign {
         #[arg(long)]
         bin: PathBuf,
         #[arg(
-            short,
             long = "out",
             alias = "output",
             default_value = "signatures_server.json"
@@ -105,10 +226,394 @@ enum Cmd {
     },
 }
 
-fn main() -> anyhow::Result<()> {
+#[derive(Subcommand, Debug)]
+enum ModCmd {
+    /// 下载/登记 mod，可选写入 modoverrides.lua
+    Add(ModAddArgs),
+    /// 列出本地 mod 与各 shard 启用状态
+    List(ModListArgs),
+    /// 删除本地 mod 与 setup 登记
+    Remove(ModRemoveArgs),
+    /// 搜索本地 mod（有 key 时再查 Steam）
+    Search(ModSearchArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct ModAddArgs {
+    /// modid 或创意工坊 URL
+    modid: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// cluster 名（--enable 时需要）
+    #[arg(long)]
+    cluster: Option<String>,
+    /// 写入选中 shard 的 modoverrides.lua
+    #[arg(long)]
+    enable: bool,
+    /// shard 名 / master / all（缺省 all；仅 --enable 使用）
+    #[arg(long)]
+    shard: Option<String>,
+    /// steamcmd 路径
+    #[arg(long)]
+    steamcmd: Option<PathBuf>,
+}
+
+#[derive(clap::Args, Debug)]
+struct ModListArgs {
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// cluster 名
+    #[arg(long)]
+    cluster: Option<String>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct ModRemoveArgs {
+    /// modid
+    modid: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// cluster 名（--purge-overrides 时需要）
+    #[arg(long)]
+    cluster: Option<String>,
+    /// 同时清理 modoverrides.lua（先备份 .bak）
+    #[arg(long)]
+    purge_overrides: bool,
+    /// shard 名 / master / all（缺省 all；仅 --purge-overrides 使用）
+    #[arg(long)]
+    shard: Option<String>,
+}
+
+#[derive(clap::Args, Debug)]
+struct ModSearchArgs {
+    /// 搜索关键字
+    keyword: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// 只搜本地
+    #[arg(long)]
+    local_only: bool,
+    /// Steam Web API key（缺省读 STEAM_API_KEY）
+    #[arg(long)]
+    api_key: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+enum SteamCmd {
+    /// 首次安装专服文件
+    Install(SteamArgs),
+    /// 更新已有专服文件
+    Update(SteamArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct SteamArgs {
+    /// 服务器根目录
+    #[arg(long)]
+    dir: PathBuf,
+    /// Steam app id
+    #[arg(long, default_value_t = 343_050)]
+    app: u32,
+    /// 发布分支；public 表示正式分支，其他值转成 -beta
+    #[arg(long, default_value = "public")]
+    branch: String,
+    /// 传给 steamcmd 做文件校验
+    #[arg(long)]
+    validate: bool,
+    /// steamcmd 路径（默认从 PATH 或常见位置查找）
+    #[arg(long)]
+    steamcmd: Option<PathBuf>,
+    /// 登录用户；仅支持 anonymous
+    #[arg(long, default_value = "anonymous")]
+    user: String,
+    /// 无交互确认
+    #[arg(long)]
+    yes: bool,
+}
+
+fn main() -> ExitCode {
     env_logger::init();
-    let cli = Cli::parse();
+    let argv: Vec<OsString> = std::env::args_os().collect();
+    let cli = Cli::parse_from(normalize_argv(argv));
+    match dispatch(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            if !e.message.is_empty() {
+                eprintln!("dstjit: {}", e.message);
+            }
+            ExitCode::from(e.code)
+        }
+    }
+}
+
+/// 首字母短别名 → 长选项。**只做 argv 文本替换，不注册 clap short**。
+///
+/// 规则见 `docs/17-cli-short-aliases.md`：`--` 之后原样透传；单独的 `-`、数字
+/// （`-1`/`-0.5`）、未知别名与 `-xyz` 不处理，交给 clap 报错。
+fn normalize_argv(argv: Vec<OsString>) -> Vec<OsString> {
+    let key = command_key(&argv);
+    let mut out = Vec::with_capacity(argv.len());
+    let mut passthrough = false;
+    for (index, arg) in argv.into_iter().enumerate() {
+        if index == 0 {
+            out.push(arg);
+            continue;
+        }
+        if !passthrough {
+            if arg.to_str() == Some("--") {
+                passthrough = true;
+                out.push(arg);
+                continue;
+            }
+            if let Some(rewritten) = rewrite_alias(&arg, &key) {
+                out.push(rewritten);
+                continue;
+            }
+        }
+        out.push(arg);
+    }
+    out
+}
+
+/// 第一个非选项参数，`mod`/`steam` 再看第二个非选项参数。
+fn command_key(argv: &[OsString]) -> String {
+    let mut first: Option<(usize, String)> = None;
+    for (index, arg) in argv.iter().enumerate().skip(1) {
+        let Some(text) = arg.to_str() else {
+            continue;
+        };
+        if text == "--" {
+            break;
+        }
+        if text.starts_with('-') {
+            continue;
+        }
+        first = Some((index, text.to_string()));
+        break;
+    }
+    let Some((index, first)) = first else {
+        return String::new();
+    };
+    if first == "mod" || first == "steam" {
+        for arg in &argv[index + 1..] {
+            let Some(text) = arg.to_str() else {
+                continue;
+            };
+            if text == "--" {
+                break;
+            }
+            if text.starts_with('-') {
+                continue;
+            }
+            return format!("{first} {text}");
+        }
+    }
+    first
+}
+
+fn rewrite_alias(arg: &OsString, key: &str) -> Option<OsString> {
+    let text = arg.to_str()?;
+    if text == "-" || !text.starts_with('-') || text.starts_with("--") {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() < 2 {
+        return None;
+    }
+    let letter = bytes[1] as char;
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    if bytes.len() > 2 && bytes[2] != b'=' {
+        return None;
+    }
+    let long = alias_long(key, letter)?;
+    if bytes.len() == 2 {
+        Some(OsString::from(long))
+    } else {
+        Some(OsString::from(format!("{long}{}", &text[2..])))
+    }
+}
+
+fn alias_long(key: &str, letter: char) -> Option<&'static str> {
+    if let Some(found) = command_aliases(key)
+        .iter()
+        .find(|(short, _)| *short == letter)
+    {
+        return Some(found.1);
+    }
+    match letter {
+        'h' => Some("--help"),
+        'v' => Some("--version"),
+        _ => None,
+    }
+}
+
+/// 每个子命令的短别名表；唯一权威版本在 `docs/17-cli-short-aliases.md`。
+fn command_aliases(key: &str) -> &'static [(char, &'static str)] {
+    match key {
+        "run" => &[
+            ('d', "--dir"),
+            ('c', "--cluster"),
+            ('s', "--shard"),
+            ('v', "--vm"),
+            ('k', "--skip-sign"),
+            ('n', "--no-console"),
+        ],
+        "cmd" => &[
+            ('d', "--dir"),
+            ('c', "--cluster"),
+            ('s', "--shard"),
+            ('w', "--wait"),
+            ('t', "--timeout"),
+            ('r', "--strict"),
+        ],
+        "steam install" | "steam update" => &[
+            ('d', "--dir"),
+            ('a', "--app"),
+            ('b', "--branch"),
+            ('v', "--validate"),
+            ('s', "--steamcmd"),
+            ('u', "--user"),
+            ('y', "--yes"),
+        ],
+        "install" => &[
+            ('d', "--dir"),
+            ('f', "--from"),
+            ('v', "--vm"),
+            ('y', "--yes"),
+        ],
+        "uninstall" => &[('d', "--dir")],
+        "status" => &[('d', "--dir"), ('j', "--json")],
+        "doctor" => &[('d', "--dir"), ('s', "--steamcmd")],
+        "sign" => &[
+            ('b', "--bin"),
+            ('o', "--out"),
+            ('c', "--clues"),
+            ('j', "--ref-json"),
+            ('s', "--ref-so"),
+            ('t', "--strict"),
+            ('r', "--report"),
+        ],
+        "verify" => &[('d', "--db"), ('b', "--bin")],
+        "check" => &[('b', "--bin"), ('d', "--db")],
+        "engine" => &[
+            ('b', "--bin"),
+            ('j', "--ref-json"),
+            ('s', "--ref-so"),
+            ('c', "--clues"),
+            ('o', "--out"),
+        ],
+        "exports" => &[('b', "--bin")],
+        "reset-sentinel" => &[('d', "--dir"), ('c', "--config")],
+        "plan" => &[('d', "--db"), ('b', "--base")],
+        "mod add" => &[
+            ('d', "--dir"),
+            ('c', "--cluster"),
+            ('e', "--enable"),
+            ('s', "--shard"),
+            ('t', "--steamcmd"),
+        ],
+        "mod list" => &[('d', "--dir"), ('c', "--cluster"), ('j', "--json")],
+        "mod remove" => &[('d', "--dir"), ('p', "--purge-overrides"), ('s', "--shard")],
+        "mod search" => &[('l', "--local-only"), ('a', "--api-key")],
+        _ => &[],
+    }
+}
+
+fn dispatch(cli: Cli) -> Result<(), CliError> {
     match cli.cmd {
+        Cmd::Mod { cmd } => match cmd {
+            ModCmd::Add(args) => mod_cmd::run_add(mod_cmd::AddOptions {
+                modid: args.modid,
+                dir: args.dir,
+                cluster: args.cluster,
+                enable: args.enable,
+                shard: args.shard,
+                steamcmd: args.steamcmd,
+            }),
+            ModCmd::List(args) => mod_cmd::run_list(mod_cmd::ListOptions {
+                dir: args.dir,
+                cluster: args.cluster,
+                json: args.json,
+            }),
+            ModCmd::Remove(args) => mod_cmd::run_remove(mod_cmd::RemoveOptions {
+                modid: args.modid,
+                dir: args.dir,
+                cluster: args.cluster,
+                purge_overrides: args.purge_overrides,
+                shard: args.shard,
+            }),
+            ModCmd::Search(args) => mod_cmd::run_search(mod_cmd::SearchOptions {
+                keyword: args.keyword,
+                dir: args.dir,
+                local_only: args.local_only,
+                api_key: args.api_key,
+            }),
+        },
+        Cmd::Run {
+            dir,
+            cluster,
+            shard,
+            vm,
+            skip_sign,
+            no_console,
+            extra,
+        } => run::run(run::RunOptions {
+            dir,
+            cluster,
+            shard,
+            vm,
+            skip_sign,
+            no_console,
+            extra,
+        }),
+        Cmd::Console {
+            command,
+            dir,
+            cluster,
+            shard,
+            wait,
+            timeout,
+            strict,
+        } => cmd::run(cmd::CmdOptions {
+            dir,
+            cluster,
+            shard,
+            wait,
+            timeout,
+            strict,
+            command,
+        }),
+        Cmd::Steam { cmd } => {
+            let (action, args) = match cmd {
+                SteamCmd::Install(args) => (steam::SteamAction::Install, args),
+                SteamCmd::Update(args) => (steam::SteamAction::Update, args),
+            };
+            steam::run(steam::SteamOptions {
+                action,
+                dir: args.dir,
+                app: args.app,
+                branch: args.branch,
+                validate: args.validate,
+                steamcmd: args.steamcmd,
+                user: args.user,
+                yes: args.yes,
+            })
+        }
+        Cmd::Install { dir, from, vm, yes } => {
+            install::run_install(install::InstallOptions { dir, from, vm, yes })
+        }
+        Cmd::Uninstall { dir } => install::run_uninstall(&dir),
+        Cmd::Status { dir, json } => status::run(status::StatusOptions { dir, json }),
+        Cmd::Doctor { dir, steamcmd } => doctor::run(doctor::DoctorOptions { dir, steamcmd }),
         Cmd::Sign {
             bin,
             output,
@@ -167,7 +672,10 @@ fn main() -> anyhow::Result<()> {
             let report = dstjit_sig::verify_binary(&bin, &db)?;
             println!("{}", report.summary());
             if !report.ok() {
-                anyhow::bail!("verify FAILED: {}", report.errors.join("; "));
+                return Err(CliError::new(
+                    1,
+                    format!("verify FAILED: {}", report.errors.join("; ")),
+                ));
             }
             Ok(())
         }
@@ -175,7 +683,10 @@ fn main() -> anyhow::Result<()> {
             let report = dstjit_sig::verify_binary(&bin, &db)?;
             println!("{}", report.summary());
             if !report.ok() {
-                anyhow::bail!("check FAILED: {}", report.errors.join("; "));
+                return Err(CliError::new(
+                    1,
+                    format!("check FAILED: {}", report.errors.join("; ")),
+                ));
             }
             Ok(())
         }
@@ -217,7 +728,9 @@ fn main() -> anyhow::Result<()> {
             println!("bind={}", info.bind);
             Ok(())
         }
-        Cmd::ResetSentinel { dir, config } => reset_sentinel(dir, config.as_deref()),
+        Cmd::ResetSentinel { dir, config } => {
+            reset_sentinel(dir, config.as_deref()).map_err(CliError::from)
+        }
         Cmd::Plan { db, base } => {
             let db = dstjit_sig::SignatureDb::load_frozen(&db)?;
             let base = parse_u64(&base)?;
@@ -290,4 +803,115 @@ fn config_sentinel_dir(explicit: Option<&Path>) -> Option<PathBuf> {
 
 fn dstjit_vm_api_filter(name: &str) -> bool {
     name.starts_with("lua_") || name.starts_with("luaL_") || name.starts_with("luaopen_")
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    fn norm(args: &[&str]) -> Vec<String> {
+        normalize_argv(args.iter().map(OsString::from).collect())
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn run_aliases_match_long_options() {
+        assert_eq!(
+            norm(&["dstjit", "run", "-d", "/srv/dst", "-v", "jit", "-s", "all"]),
+            vec![
+                "dstjit", "run", "--dir", "/srv/dst", "--vm", "jit", "--shard", "all"
+            ]
+        );
+        assert_eq!(
+            norm(&["dstjit", "run", "-k", "-n", "--dir", "/x"]),
+            vec![
+                "dstjit",
+                "run",
+                "--skip-sign",
+                "--no-console",
+                "--dir",
+                "/x"
+            ]
+        );
+    }
+
+    #[test]
+    fn equals_form_preserves_value() {
+        assert_eq!(
+            norm(&["dstjit", "cmd", "-d=/tmp/x", "-t=500ms", "hi"]),
+            vec!["dstjit", "cmd", "--dir=/tmp/x", "--timeout=500ms", "hi"]
+        );
+    }
+
+    #[test]
+    fn unknown_and_non_alias_tokens_are_unchanged() {
+        for token in ["-z", "-1", "-0.5", "-", "-xyz", "--", "--dir"] {
+            assert_eq!(
+                norm(&["dstjit", "status", token]),
+                vec!["dstjit", "status", token],
+                "token={token}"
+            );
+        }
+    }
+
+    #[test]
+    fn passthrough_after_double_dash() {
+        assert_eq!(
+            norm(&["dstjit", "run", "--skip-sign", "--", "-s", "foo", "-d=/tmp"]),
+            vec!["dstjit", "run", "--skip-sign", "--", "-s", "foo", "-d=/tmp"]
+        );
+    }
+
+    #[test]
+    fn global_aliases_and_per_command_conflicts() {
+        assert_eq!(norm(&["dstjit", "-v"]), vec!["dstjit", "--version"]);
+        assert_eq!(norm(&["dstjit", "-h"]), vec!["dstjit", "--help"]);
+        assert_eq!(
+            norm(&["dstjit", "sign", "-v"]),
+            vec!["dstjit", "sign", "--version"]
+        );
+        assert_eq!(
+            norm(&["dstjit", "run", "-v", "puc"]),
+            vec!["dstjit", "run", "--vm", "puc"]
+        );
+        assert_eq!(
+            norm(&["dstjit", "install", "-v", "puc"]),
+            vec!["dstjit", "install", "--vm", "puc"]
+        );
+        assert_eq!(
+            norm(&["dstjit", "steam", "install", "-v"]),
+            vec!["dstjit", "steam", "install", "--validate"]
+        );
+    }
+
+    #[test]
+    fn two_level_subcommands_use_their_own_table() {
+        assert_eq!(
+            norm(&["dstjit", "mod", "add", "-d", "/x", "-e", "-s", "Caves"]),
+            vec![
+                "dstjit", "mod", "add", "--dir", "/x", "--enable", "--shard", "Caves"
+            ]
+        );
+        assert_eq!(
+            norm(&["dstjit", "mod", "remove", "-p", "-s", "all"]),
+            vec![
+                "dstjit",
+                "mod",
+                "remove",
+                "--purge-overrides",
+                "--shard",
+                "all"
+            ]
+        );
+    }
+
+    #[test]
+    fn aliases_before_subcommand_are_not_guessed() {
+        assert_eq!(
+            norm(&["dstjit", "-d", "/x", "run"]),
+            vec!["dstjit", "-d", "/x", "run"]
+        );
+    }
 }
