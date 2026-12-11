@@ -69,6 +69,13 @@ impl LastExit {
     }
 }
 
+pub struct StopOutcome {
+    /// 本次实际停掉的 shard。
+    pub stopped: Vec<String>,
+    /// 仅在本次操作把实例全部停掉时写入。
+    pub last_exit: Option<LastExit>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ShardSample {
     pub name: String,
@@ -299,11 +306,47 @@ impl ConsoleState {
 
     /// stop：SIGTERM → 超时 SIGKILL，返回最后一个 `last_exit`。
     pub fn stop(&self, graceful: bool, timeout: Duration) -> Option<LastExit> {
-        let mut guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
-        let instance = guard.take()?;
-        drop(guard);
+        self.stop_selected(None, graceful, timeout)
+            .and_then(|outcome| outcome.last_exit)
+    }
 
-        let mut remaining = instance.children;
+    /// 停指定 shard（`None` = 全部）。`last_exit` 只在全部停掉时写入。
+    pub fn stop_selected(
+        &self,
+        selected: Option<&[String]>,
+        graceful: bool,
+        timeout: Duration,
+    ) -> Option<StopOutcome> {
+        let mut guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
+        let mut instance = guard.take()?;
+        let mut stopping = Vec::new();
+        let mut keep = Vec::new();
+        match selected {
+            None => stopping = instance.children,
+            Some(names) => {
+                for child in instance.children.drain(..) {
+                    if names.iter().any(|name| name == &child.shard) {
+                        stopping.push(child);
+                    } else {
+                        keep.push(child);
+                    }
+                }
+            }
+        }
+        let all_stopped = keep.is_empty();
+        if !all_stopped {
+            instance.children = keep;
+            *guard = Some(instance);
+        }
+        drop(guard);
+        if stopping.is_empty() {
+            return Some(StopOutcome {
+                stopped: Vec::new(),
+                last_exit: None,
+            });
+        }
+
+        let mut remaining = stopping;
         let mut results: Vec<(String, ExitStatus)> = Vec::new();
         if graceful {
             for child in &remaining {
@@ -346,13 +389,19 @@ impl ConsoleState {
             }
         }
 
-        for (shard, status) in results {
-            self.record_exit(&shard, Some(status), "stopped");
+        let stopped: Vec<String> = results.iter().map(|(shard, _)| shard.clone()).collect();
+        let mut last_exit = None;
+        if all_stopped {
+            for (shard, status) in results {
+                self.record_exit(&shard, Some(status), "stopped");
+            }
+            last_exit = self
+                .last_exit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
         }
-        self.last_exit
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        Some(StopOutcome { stopped, last_exit })
     }
 
     fn record_exit(&self, shard: &str, status: Option<ExitStatus>, reason: &str) {

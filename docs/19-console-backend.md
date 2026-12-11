@@ -34,8 +34,8 @@ dstjit serve --dir /srv/dst \
 | GET | `/api/health` | - | `{ok, version, uptime_s}` |
 | GET | `/api/state` | - | `{running, pids, vm, cluster, dir, uptime_s, last_exit}` |
 | GET | `/api/metrics?window=600` | `window` 秒 | `{samples:[{t,cpu_pct,rss_kb,shards:[{name,cpu_pct,rss_kb}]}], interval_s:1}` |
-| POST | `/api/server/start` | `{vm:"jit"\|"puc", shard:"all"\|"<name>", cluster?, skip_sign?}` | `{ok, running, pids, vm, cluster}` |
-| POST | `/api/server/stop` | `{graceful?:true, timeout_s?:10}` | `{ok, last_exit}` |
+| POST | `/api/server/start` | `{vm:"jit"\|"puc", shards?:["Master","Caves"], shard?:"all"\|"master"\|"<name>", cluster?, skip_sign?}` | `{ok, running, pids, shards, vm, cluster}` |
+| POST | `/api/server/stop` | `{graceful?:true, timeout_s?:10, shards?:["Caves"]}` | `{ok, last_exit, shards}` |
 | GET | `/api/logs?shard=<name>&lines=200` | - | `{lines:[...]}` |
 | GET | `/api/mods` | - | `{mods:[{id,name,size_kb,enabled,installed}]}` |
 | POST | `/api/mods/add` | `{id, enable?:bool, shard?:...}` | 单条 mod 记录 + `enabled_now` |
@@ -101,9 +101,21 @@ dstjit serve --dir /srv/dst \
   - `skip_sign=false`（缺省）时先做 sign+check；失败会 `WARN` 并降级 `puc`，
     与 `dstjit run` 一致；`skip_sign=true` 完全跳过。
   - 任一 shard 启动失败会杀掉本次已启动的子进程并返回 500。
-- **停止**：`graceful=true`（缺省）先向所有 shard 发 `SIGTERM`，等待
+  - **shard 粒度**：新字段 `shards`（按名字数组）优先于旧字段 `shard`。
+    `shards` 必须非空、无重复、每个名字都存在，并且**恰好包含一个
+    `is_master` shard**；缺 master、多个 master、空数组、未知名字都返回
+    400，错误信息带候选 shard。只拉起选中的 shard，响应 `shards` 为本次
+    实际启动的 shard 名。
+- **停止**：`graceful=true`（缺省）先向目标 shard 发 `SIGTERM`，等待
   `timeout_s`（缺省 10s）后对仍存活的进程发 `SIGKILL`；
-  `graceful=false` 直接 `SIGKILL`。停止原因与退出码写入 `last_exit`。
+  `graceful=false` 直接 `SIGKILL`。
+  - `shards` 缺省或空数组 = 停全部；给出子集时只停这些 shard，从 `pids`
+    删除对应项，其余 shard 继续运行。
+  - `last_exit` 只在本次操作把实例**全部停掉**时写入，记录本次停止的最后
+    一个 shard；子集停止不写。
+  - 未知 shard 名 → 400；重复 stop 已停的 shard 幂等，返回 200 且
+    `shards` 为本次实际停掉的列表（可能为空）。
+  - 响应 `shards` 为本次实际 stop 的 shard 名。
 - 子进程自行退出时，下一次 `/api/state` 或指标采样会回收它并记录
   `last_exit`；全部退出后实例自动变为 `running=false`。
 

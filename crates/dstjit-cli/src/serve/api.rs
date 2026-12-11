@@ -80,6 +80,7 @@ async fn start(
     let request = StartRequest {
         vm: string_field(&body, "vm"),
         shard: string_field(&body, "shard"),
+        shards: shard_list(&body, "shards")?,
         cluster: string_field(&body, "cluster"),
         skip_sign: body
             .get("skip_sign")
@@ -105,10 +106,12 @@ async fn stop(
         .get("timeout_s")
         .and_then(Value::as_f64)
         .unwrap_or(10.0);
+    let shards = shard_list(&body, "shards")?;
     let state = state.clone();
-    let result = tokio::task::spawn_blocking(move || process::stop(&state, graceful, timeout_s))
-        .await
-        .map_err(|e| ApiError::internal(format!("stop 任务失败: {e}")))??;
+    let result =
+        tokio::task::spawn_blocking(move || process::stop(&state, graceful, timeout_s, shards))
+            .await
+            .map_err(|e| ApiError::internal(format!("stop 任务失败: {e}")))??;
     Ok(Json(result))
 }
 
@@ -246,4 +249,21 @@ fn string_field(body: &Value, key: &str) -> Option<String> {
     body.get(key)
         .and_then(Value::as_str)
         .map(ToString::to_string)
+}
+
+fn shard_list(body: &Value, key: &str) -> Result<Option<Vec<String>>, ApiError> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => {
+            let mut names = Vec::with_capacity(items.len());
+            for item in items {
+                let name = item
+                    .as_str()
+                    .ok_or_else(|| ApiError::bad_request(format!("{key} 必须是字符串数组")))?;
+                names.push(name.to_string());
+            }
+            Ok(Some(names))
+        }
+        Some(_) => Err(ApiError::bad_request(format!("{key} 必须是字符串数组"))),
+    }
 }

@@ -1,5 +1,6 @@
 //! 受控实例的启停：复用 `cluster` 发现与 `run` 的 wrapper/环境变量语义。
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -18,6 +19,8 @@ use crate::util::{ServerPaths, is_wrapper};
 pub struct StartRequest {
     pub vm: Option<String>,
     pub shard: Option<String>,
+    /// 新接口：按名字精确选择 shard；优先于 `shard`。
+    pub shards: Option<Vec<String>>,
     pub cluster: Option<String>,
     pub skip_sign: bool,
 }
@@ -67,11 +70,16 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
             })?
         }
     };
-    let selector = request.shard.as_deref().unwrap_or("all");
-    let selected: Vec<_> = cluster::select_shards(&cluster, Some(selector))?
-        .into_iter()
-        .cloned()
-        .collect();
+    let selected: Vec<cluster::Shard> = match &request.shards {
+        Some(names) => select_named_shards(&cluster, names)?,
+        None => {
+            let selector = request.shard.as_deref().unwrap_or("all");
+            cluster::select_shards(&cluster, Some(selector))?
+                .into_iter()
+                .cloned()
+                .collect()
+        }
+    };
 
     let real = if is_wrapper(&paths.entry) {
         let backup = paths.backup();
@@ -200,22 +208,90 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
         "ok": true,
         "running": true,
         "pids": pids,
+        "shards": selected.iter().map(|shard| shard.name.clone()).collect::<Vec<_>>(),
         "vm": vm,
         "cluster": cluster.name,
     }))
 }
 
 /// 停止受控实例：graceful=true 走 SIGTERM → 超时 SIGKILL；false 直接 SIGKILL。
-pub fn stop(state: &AppState, graceful: bool, timeout_s: f64) -> Result<Value, ApiError> {
+pub fn stop(
+    state: &AppState,
+    graceful: bool,
+    timeout_s: f64,
+    shards: Option<Vec<String>>,
+) -> Result<Value, ApiError> {
     let _lifecycle = state.lifecycle();
+    state.refresh();
     if !state.running() {
         return Err(ApiError::conflict("没有正在运行的受控实例"));
     }
     let timeout = Duration::from_secs_f64(timeout_s.clamp(0.0, 3600.0));
-    let last_exit = state
-        .stop(graceful, timeout)
+    let selected = match shards {
+        Some(names) if !names.is_empty() => {
+            let mut seen = HashSet::new();
+            let names: Vec<String> = names
+                .into_iter()
+                .filter(|name| seen.insert(name.clone()))
+                .collect();
+            let cluster_name = state
+                .current_cluster_name()
+                .ok_or_else(|| ApiError::conflict("没有正在运行的受控实例"))?;
+            let cluster = state.resolve_cluster(Some(&cluster_name))?;
+            let candidates = cluster.candidates();
+            for name in &names {
+                if !cluster.shards.iter().any(|shard| &shard.name == name) {
+                    return Err(ApiError::bad_request(format!(
+                        "未知 shard `{name}`；候选: {candidates}"
+                    )));
+                }
+            }
+            Some(names)
+        }
+        _ => None,
+    };
+    let outcome = state
+        .stop_selected(selected.as_deref(), graceful, timeout)
         .ok_or_else(|| ApiError::conflict("没有正在运行的受控实例"))?;
-    Ok(json!({ "ok": true, "last_exit": last_exit.to_json() }))
+    Ok(json!({
+        "ok": true,
+        "last_exit": outcome.last_exit.map(|exit| exit.to_json()).unwrap_or(Value::Null),
+        "shards": outcome.stopped,
+    }))
+}
+
+fn select_named_shards(
+    cluster: &cluster::Cluster,
+    names: &[String],
+) -> Result<Vec<cluster::Shard>, ApiError> {
+    let candidates = cluster.candidates();
+    if names.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "shards 不能为空；候选: {candidates}"
+        )));
+    }
+    let mut seen = HashSet::new();
+    let mut selected = Vec::new();
+    for name in names {
+        if !seen.insert(name.clone()) {
+            return Err(ApiError::bad_request(format!(
+                "重复的 shard `{name}`；候选: {candidates}"
+            )));
+        }
+        let Some(shard) = cluster.shards.iter().find(|shard| &shard.name == name) else {
+            return Err(ApiError::bad_request(format!(
+                "未知 shard `{name}`；候选: {candidates}"
+            )));
+        };
+        selected.push(shard.clone());
+    }
+    let masters = selected.iter().filter(|shard| shard.is_master).count();
+    if masters != 1 {
+        return Err(ApiError::bad_request(format!(
+            "shards 必须恰好包含一个 is_master shard（实际 {masters}）；候选: {candidates}"
+        )));
+    }
+    Ok(selected)
 }
 
 fn kill_all(children: &mut Vec<ShardChild>) {

@@ -1165,3 +1165,103 @@ fn console_shards_logs_and_cmd_contract() {
     );
     assert_eq!(status, 400, "{body}");
 }
+
+#[test]
+fn start_stop_shard_granularity_contract() {
+    let fixture = Fixture::new_bare("shardgranularity");
+    fixture.add_cluster(
+        "Cluster_Shards",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[
+            ("Master", true, "[SHARD]\nis_master = true\n"),
+            ("Caves", false, "[SHARD]\nis_master = false\n"),
+        ],
+    );
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = serve.http("POST", "/api/saves/Cluster_Shards/apply", Some("{}"));
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master","Caves"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let started = json_body(&body);
+    assert_eq!(started["shards"], json!(["Master", "Caves"]));
+    assert_eq!(started["pids"].as_object().unwrap().len(), 2);
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"shards":["Caves"],"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let stopped = json_body(&body);
+    assert_eq!(stopped["shards"], json!(["Caves"]));
+    assert_eq!(stopped["last_exit"], Value::Null);
+    let (_, body) = serve.http("GET", "/api/state", None);
+    let state = json_body(&body);
+    assert_eq!(state["running"], true);
+    assert!(state["pids"]["Master"].as_u64().is_some());
+    assert!(state["pids"].get("Caves").is_none(), "{state}");
+    assert_eq!(state["last_exit"], Value::Null);
+
+    // 已停的 shard 再停一次是幂等的。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"shards":["Caves"],"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["shards"], json!([]));
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"shards":["Master"],"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let stopped = json_body(&body);
+    assert_eq!(stopped["shards"], json!(["Master"]));
+    assert!(stopped["last_exit"].is_object(), "{stopped}");
+    let (_, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(json_body(&body)["running"], false);
+
+    // 非法选择：缺 master / 空数组 / 未知名字 / 重复名字。
+    for body in [
+        r#"{"vm":"jit","shards":["Caves"],"skip_sign":true}"#,
+        r#"{"vm":"jit","shards":[],"skip_sign":true}"#,
+        r#"{"vm":"jit","shards":["Master","Nope"],"skip_sign":true}"#,
+        r#"{"vm":"jit","shards":["Master","Master"],"skip_sign":true}"#,
+    ] {
+        let (status, response) = serve.http("POST", "/api/server/start", Some(body));
+        assert_eq!(status, 400, "{body} -> {response}");
+        assert!(response.contains("候选"), "{response}");
+    }
+
+    // 旧字段 shard 仍然兼容：master 只拉起 Master。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shard":"master","skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let started = json_body(&body);
+    assert_eq!(started["shards"], json!(["Master"]));
+    assert_eq!(started["pids"].as_object().unwrap().len(), 1);
+
+    let (status, body) = serve.http("POST", "/api/server/stop", Some(r#"{"shards":["Nope"]}"#));
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("候选"), "{body}");
+
+    // 空 stop shards 等价于全部。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"shards":[],"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["shards"], json!(["Master"]));
+    assert!(json_body(&body)["last_exit"].is_object());
+}
