@@ -1,0 +1,359 @@
+//! `dstjit serve` 的共享状态：受控实例、最后退出记录、指标环形缓冲。
+
+use std::collections::VecDeque;
+use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
+use std::process::{Child, ExitStatus};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+use crate::cluster::Cluster;
+
+/// `axum` 状态类型。插件 `register` 收到的 Router 也使用它。
+pub type AppState = Arc<ConsoleState>;
+pub type Router = axum::Router<AppState>;
+
+pub struct ConsoleState {
+    /// 服务器根目录。
+    pub dir: PathBuf,
+    /// 前端 `dist` 目录（可空）。
+    pub static_dir: Option<PathBuf>,
+    /// 指标环形缓冲容量。
+    pub history: usize,
+    /// serve 进程启动时刻。
+    pub started: Instant,
+    /// start/stop 串行化：同一时刻只允许一个受控实例。
+    pub lifecycle: Mutex<()>,
+    instance: Mutex<Option<Instance>>,
+    last_exit: Mutex<Option<LastExit>>,
+    last_vm: Mutex<Option<String>>,
+    last_cluster: Mutex<Option<String>>,
+    metrics: Mutex<MetricsRing>,
+}
+
+pub struct Instance {
+    pub vm: String,
+    pub cluster_name: String,
+    pub started_unix: u64,
+    pub children: Vec<ShardChild>,
+}
+
+pub struct ShardChild {
+    pub shard: String,
+    pub pid: u32,
+    pub child: Child,
+}
+
+#[derive(Clone, Debug)]
+pub struct LastExit {
+    pub shard: String,
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    pub at: u64,
+    pub reason: String,
+}
+
+impl LastExit {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "shard": self.shard,
+            "code": self.code,
+            "signal": self.signal,
+            "at": self.at,
+            "reason": self.reason,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Sample {
+    /// Unix 秒。
+    pub t: u64,
+    pub cpu_pct: f64,
+    pub rss_kb: u64,
+}
+
+impl Sample {
+    pub fn to_json(self) -> Value {
+        json!({ "t": self.t, "cpu_pct": self.cpu_pct, "rss_kb": self.rss_kb })
+    }
+}
+
+struct MetricsRing {
+    samples: VecDeque<Sample>,
+}
+
+impl ConsoleState {
+    pub fn new(dir: PathBuf, static_dir: Option<PathBuf>, history: usize) -> Self {
+        Self {
+            dir,
+            static_dir,
+            history: history.max(1),
+            started: Instant::now(),
+            lifecycle: Mutex::new(()),
+            instance: Mutex::new(None),
+            last_exit: Mutex::new(None),
+            last_vm: Mutex::new(None),
+            last_cluster: Mutex::new(None),
+            metrics: Mutex::new(MetricsRing {
+                samples: VecDeque::with_capacity(history.max(1)),
+            }),
+        }
+    }
+
+    pub fn lifecycle(&self) -> MutexGuard<'_, ()> {
+        self.lifecycle.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn uptime_s(&self) -> u64 {
+        self.started.elapsed().as_secs()
+    }
+
+    pub fn set_last_meta(&self, vm: &str, cluster: &str) {
+        *self.last_vm.lock().unwrap_or_else(|e| e.into_inner()) = Some(vm.to_string());
+        *self.last_cluster.lock().unwrap_or_else(|e| e.into_inner()) = Some(cluster.to_string());
+    }
+
+    pub fn last_cluster_name(&self) -> Option<String> {
+        if let Some(instance) = self
+            .instance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            return Some(instance.cluster_name.clone());
+        }
+        self.last_cluster
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// 用 `--dir` 与指定的 cluster 名解析 cluster；缺省回退到最近一次实例。
+    pub fn resolve_cluster(
+        &self,
+        explicit: Option<&str>,
+    ) -> Result<Cluster, crate::util::CliError> {
+        let fallback = explicit
+            .map(ToString::to_string)
+            .or_else(|| self.last_cluster_name());
+        crate::cluster::resolve(&self.dir, fallback.as_deref())
+    }
+
+    pub fn install_instance(&self, instance: Instance) -> Result<(), Box<Instance>> {
+        let mut guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            return Err(Box::new(instance));
+        }
+        self.set_last_meta(&instance.vm, &instance.cluster_name);
+        *guard = Some(instance);
+        Ok(())
+    }
+
+    /// 回收已退出的子进程，只剩空实例时清空。
+    pub fn refresh(&self) {
+        let mut guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(instance) = guard.as_mut() else {
+            return;
+        };
+        let mut exited = Vec::new();
+        let mut index = 0;
+        while index < instance.children.len() {
+            match instance.children[index].child.try_wait() {
+                Ok(Some(status)) => {
+                    let child = instance.children.remove(index);
+                    exited.push((child.shard, Some(status)));
+                }
+                Ok(None) => index += 1,
+                Err(_) => {
+                    let child = instance.children.remove(index);
+                    exited.push((child.shard, None));
+                }
+            }
+        }
+        if instance.children.is_empty() {
+            *guard = None;
+        }
+        drop(guard);
+        for (shard, status) in exited {
+            self.record_exit(&shard, status, "exited");
+        }
+    }
+
+    /// 当前存活 shard → pid。会先回收已退出进程。
+    pub fn live_pids(&self) -> Vec<(String, u32)> {
+        self.refresh();
+        let guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .map(|instance| {
+                instance
+                    .children
+                    .iter()
+                    .map(|child| (child.shard.clone(), child.pid))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn running(&self) -> bool {
+        self.refresh();
+        self.instance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|instance| !instance.children.is_empty())
+    }
+
+    /// `GET /api/state` 的 JSON。
+    pub fn state_json(&self) -> Value {
+        self.refresh();
+        let guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
+        let last_exit = self
+            .last_exit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(LastExit::to_json)
+            .unwrap_or(Value::Null);
+        match guard.as_ref() {
+            Some(instance) => {
+                let mut pids = serde_json::Map::new();
+                for child in &instance.children {
+                    pids.insert(child.shard.clone(), json!(child.pid));
+                }
+                json!({
+                    "running": !instance.children.is_empty(),
+                    "pids": pids,
+                    "vm": instance.vm,
+                    "cluster": instance.cluster_name,
+                    "dir": self.dir.to_string_lossy(),
+                    "uptime_s": unix_now_secs().saturating_sub(instance.started_unix),
+                    "last_exit": last_exit,
+                })
+            }
+            None => json!({
+                "running": false,
+                "pids": {},
+                "vm": self.last_vm.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                "cluster": self.last_cluster.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                "dir": self.dir.to_string_lossy(),
+                "uptime_s": 0,
+                "last_exit": last_exit,
+            }),
+        }
+    }
+
+    /// stop：SIGTERM → 超时 SIGKILL，返回最后一个 `last_exit`。
+    pub fn stop(&self, graceful: bool, timeout: Duration) -> Option<LastExit> {
+        let mut guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
+        let instance = guard.take()?;
+        drop(guard);
+
+        let mut remaining = instance.children;
+        let mut results: Vec<(String, ExitStatus)> = Vec::new();
+        if graceful {
+            for child in &remaining {
+                unsafe {
+                    libc::kill(child.pid as libc::pid_t, libc::SIGTERM);
+                }
+            }
+            let deadline = Instant::now() + timeout;
+            loop {
+                let mut still = Vec::new();
+                for mut child in remaining {
+                    match child.child.try_wait() {
+                        Ok(Some(status)) => results.push((child.shard, status)),
+                        Ok(None) => still.push(child),
+                        Err(_) => {
+                            let _ = child.child.kill();
+                            if let Ok(status) = child.child.wait() {
+                                results.push((child.shard, status));
+                            }
+                        }
+                    }
+                }
+                remaining = still;
+                if remaining.is_empty() || Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            for child in &mut remaining {
+                let _ = child.child.kill();
+            }
+        } else {
+            for child in &mut remaining {
+                let _ = child.child.kill();
+            }
+        }
+        for mut child in remaining {
+            if let Ok(status) = child.child.wait() {
+                results.push((child.shard, status));
+            }
+        }
+
+        for (shard, status) in results {
+            self.record_exit(&shard, Some(status), "stopped");
+        }
+        self.last_exit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn record_exit(&self, shard: &str, status: Option<ExitStatus>, reason: &str) {
+        let (code, signal) = match status {
+            Some(status) => (status.code(), status.signal()),
+            None => (None, None),
+        };
+        *self.last_exit.lock().unwrap_or_else(|e| e.into_inner()) = Some(LastExit {
+            shard: shard.to_string(),
+            code,
+            signal,
+            at: unix_now_secs(),
+            reason: reason.to_string(),
+        });
+    }
+
+    pub fn push_sample(&self, sample: Sample) {
+        let mut ring = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        ring.samples.push_back(sample);
+        while ring.samples.len() > self.history {
+            ring.samples.pop_front();
+        }
+    }
+
+    /// 最近 `window_s` 秒内的采样（窗口不改变环形缓冲容量）。
+    pub fn metrics_window(&self, window_s: u64) -> Vec<Sample> {
+        let cutoff = unix_now_secs().saturating_sub(window_s);
+        let ring = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        ring.samples
+            .iter()
+            .filter(|sample| sample.t >= cutoff)
+            .copied()
+            .collect()
+    }
+
+    /// 退出时清理受控子进程。
+    pub fn shutdown(&self) {
+        let _lifecycle = self.lifecycle();
+        let _ = self.stop(true, Duration::from_secs(3));
+    }
+
+    /// 日志文件路径：`<lib>/DSTJIT_<cluster>_<shard>.log`。
+    pub fn log_path(&self, cluster: &str, shard: &str) -> PathBuf {
+        crate::util::ServerPaths::new(&self.dir)
+            .lib
+            .join(format!("DSTJIT_{cluster}_{shard}.log"))
+    }
+}
+
+pub fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}

@@ -12,6 +12,7 @@ mod install;
 mod log;
 mod mod_cmd;
 mod run;
+mod serve;
 mod status;
 mod steam;
 mod util;
@@ -98,6 +99,21 @@ enum Cmd {
         /// --wait 超时按失败退出 4
         #[arg(long)]
         strict: bool,
+    },
+    /// 启动 Web 控制台后端（JSON API + 静态托管，无登录）
+    Serve {
+        /// 服务器根目录
+        #[arg(long)]
+        dir: PathBuf,
+        /// 监听地址（缺省 127.0.0.1:8087；对外需显式 0.0.0.0:...）
+        #[arg(long)]
+        bind: Option<String>,
+        /// 前端 dist 目录
+        #[arg(long = "static-dir")]
+        static_dir: Option<PathBuf>,
+        /// 指标环形缓冲点数（缺省 600）
+        #[arg(long, default_value_t = 600)]
+        history: usize,
     },
     /// 用 steamcmd 安装或更新 DST 专服
     Steam {
@@ -591,6 +607,17 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             timeout,
             strict,
             command,
+        }),
+        Cmd::Serve {
+            dir,
+            bind,
+            static_dir,
+            history,
+        } => serve::run(serve::ServeOptions {
+            dir,
+            bind,
+            static_dir,
+            history,
         }),
         Cmd::Steam { cmd } => {
             let (action, args) = match cmd {

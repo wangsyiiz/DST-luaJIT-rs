@@ -1,0 +1,173 @@
+# 19. `dstjit serve`：Web 控制台后端（17a）
+
+`dstjit serve` 是 Web 控制台的**后端进程**：提供 JSON API、受控实例启停、
+1s 指标采样、模组管理、日志读取，并可选托管前端 `dist`。前端在 17b，
+本单不做页面。
+
+无登录、无鉴权（老板要求）。默认只监听回环地址：
+
+```sh
+dstjit serve --dir /srv/dst \
+  [--bind 127.0.0.1:8087] \
+  [--static-dir ./web/dist] \
+  [--history 600]
+```
+
+| 选项 | 缺省 | 说明 |
+| --- | --- | --- |
+| `--dir` | 必填 | DST 专服安装根目录（与 `run`/`mod` 相同） |
+| `--bind` | `127.0.0.1:8087` | `IP:PORT`；只写 IP 时补 `:8087` |
+| `--static-dir` | 无 | 前端 `dist` 目录；`GET /` 返回其中的 `index.html` |
+| `--history` | `600` | 指标环形缓冲点数（每秒一点） |
+
+**安全提示**：绑定非回环地址（如 `--bind 0.0.0.0:8087`）时，启动日志会打印
+一条 `WARN`。因为没有登录，任何能访问该端口的人都能启停专服、改模组。
+对外暴露请自行加反向代理鉴权或防火墙。
+
+## API
+
+所有响应均为 JSON（静态文件与“前端未构建”例外）。错误响应统一为
+`{"error":"..."}`，并带对应 HTTP 状态码（400/404/409/500）。
+
+| 方法 | 路径 | 请求 | 响应 |
+| --- | --- | --- | --- |
+| GET | `/api/health` | - | `{ok, version, uptime_s}` |
+| GET | `/api/state` | - | `{running, pids, vm, cluster, dir, uptime_s, last_exit}` |
+| GET | `/api/metrics?window=600` | `window` 秒 | `{samples:[{t,cpu_pct,rss_kb}], interval_s:1}` |
+| POST | `/api/server/start` | `{vm:"jit"\|"puc", shard:"all"\|"<name>", cluster?, skip_sign?}` | `{ok, running, pids, vm, cluster}` |
+| POST | `/api/server/stop` | `{graceful?:true, timeout_s?:10}` | `{ok, last_exit}` |
+| GET | `/api/logs?shard=<name>&lines=200` | - | `{lines:[...]}` |
+| GET | `/api/mods` | - | `{mods:[{id,name,size_kb,enabled,installed}]}` |
+| POST | `/api/mods/add` | `{id, enable?:bool, shard?:...}` | 单条 mod 记录 + `enabled_now` |
+| DELETE | `/api/mods/{id}?purge_overrides=true&shard=...` | - | `{ok,id,removed,purged}` |
+| GET | `/api/plugins` | - | `{plugins:[]}`（v1 无插件） |
+
+### 状态字段
+
+- `running`：当前是否有存活 shard（`try_wait` 回收后判断）。
+- `pids`：`shard → pid`；停止后为空对象。
+- `vm` / `cluster`：当前实例值；停止后保留最近一次的值。
+- `dir`：`--dir` 绝对化后的路径。
+- `uptime_s`：`/api/health` 的是 serve 进程运行秒数；`/api/state` 的是
+  当前实例运行秒数（停止后为 0）。
+- `last_exit`：`{shard, code, signal, at, reason}`。`reason` 为
+  `exited`（自行退出）或 `stopped`（由 stop 终止）。从未退出时为 `null`。
+
+### 日志
+
+`/api/logs` 读取 `<install>/bin64/lib64/dstjit/DSTJIT_<cluster>_<shard>.log`
+的最后 `lines` 行（默认 200，最大 10000）。文件不存在时返回空数组，不报 500。
+
+## 指标口径
+
+后台线程每 **1s** 采样一次，采样对象是当前存活实例的所有 shard 子进程：
+
+- **CPU%**：读 `/proc/<pid>/stat` 的 `utime + stime`（clock ticks），
+  对两次采样求差，按 `Δticks / HZ / Δt * 100` 归一。`HZ` 取
+  `sysconf(_SC_CLK_TCK)`（通常 100）。**相对单核**：跑满一个核是 100%，
+  多线程可超过 100%。多 shard 时先对 ticks 求和再归一。
+- **rss_kb**：读 `/proc/<pid>/status` 的 `VmRSS`（KB），多 shard 求和。
+- **t**：Unix 秒。
+- **interval_s**：固定 1。
+
+环形缓冲容量由 `--history` 决定（默认 600 点 ≈ 10 分钟）。`window` 只
+过滤返回的采样点，不改变缓冲容量。进程停止后不再产生新采样；旧采样
+仍在缓冲中，直到被新实例的采样挤出。
+
+## 启停语义
+
+- **单实例**：同一时刻只允许一个受控实例。已在运行时再次 `start` 返回
+  `409 Conflict`。
+- **启动**：复用 `run`/`cluster` 的语义：
+  - 入口 `<install>/bin64/dontstarve_dedicated_server_nullrenderer_x64`；
+  - 若入口是 dstjit wrapper，则用 `_1` 真身做签名，但仍执行 wrapper；
+  - 每个 shard 执行 `入口 -shard <name> -conf_dir <cluster> -cluster <name>`；
+  - 环境变量 `DSTJIT_LUA_VM=<jit|puc>`、`DSTJIT_LOG_PATH`、`DSTJIT_CONFIG`；
+  - `vm` 缺省读 `dstjit.json` 的 `lua_vm_type`，再缺省 `jit`；
+  - `skip_sign=false`（缺省）时先做 sign+check；失败会 `WARN` 并降级 `puc`，
+    与 `dstjit run` 一致；`skip_sign=true` 完全跳过。
+  - 任一 shard 启动失败会杀掉本次已启动的子进程并返回 500。
+- **停止**：`graceful=true`（缺省）先向所有 shard 发 `SIGTERM`，等待
+  `timeout_s`（缺省 10s）后对仍存活的进程发 `SIGKILL`；
+  `graceful=false` 直接 `SIGKILL`。停止原因与退出码写入 `last_exit`。
+- 子进程自行退出时，下一次 `/api/state` 或指标采样会回收它并记录
+  `last_exit`；全部退出后实例自动变为 `running=false`。
+
+## 模组
+
+复用 15c 的实现：文件在 `<install>/mods/<id>/`，登记在
+`<install>/mods/dedicated_server_mods_setup.lua`，启用状态写各 shard 的
+`modoverrides.lua`。
+
+- `GET /api/mods`：列出已下载目录与 `ServerModSetup` 已登记的 id；
+  `size_kb` 为目录大小向上取整；`enabled` 为 `shard → bool`。
+- `POST /api/mods/add`：解析数字 id 或创意工坊 URL，写入 setup 登记；
+  `enable=true` 时把选中 shard（缺省 `all`）的 override 置为启用。
+  不下载文件（下载仍走 `dstjit mod add`）；未下载的 mod 以
+  `installed=false` 出现在列表里。
+- `DELETE /api/mods/{id}`：删除目录并去掉 setup 登记；`purge_overrides=true`
+  时同时清理选中 shard 的 `modoverrides.lua`（先备份 `.bak`）。
+
+## 插件接口契约
+
+v1 只有入口，注册表为空，`GET /api/plugins` 返回 `{"plugins":[]}`。
+未注册的插件路径由路由 fallback 返回 404。
+
+```rust
+pub trait ConsolePlugin: Send + Sync {
+    fn name(&self) -> &str;
+    fn register(&self, r: &mut Router);
+}
+
+pub fn register_plugin(p: Box<dyn ConsolePlugin>);
+```
+
+`Router` 是 `axum::Router<AppState>`（`AppState = Arc<ConsoleState>`）。
+`register` 收到的是可变引用，插件用 `std::mem::take` 取走、加路由、再放回：
+
+```rust
+struct MyPlugin;
+
+impl ConsolePlugin for MyPlugin {
+    fn name(&self) -> &str { "my-plugin" }
+    fn register(&self, r: &mut Router) {
+        *r = std::mem::take(r)
+            .route("/api/plugins/my/ping", get(|| async { "pong" }));
+    }
+}
+
+// 在 serve 启动前：
+register_plugin(Box::new(MyPlugin));
+```
+
+约定：
+
+1. 插件路由必须挂在 `/api/plugins/<name>/...` 下，避免与核心 API 冲突。
+2. `name()` 用于 `/api/plugins` 展示，必须稳定且唯一。
+3. v1 的注册表是进程级全局变量；未来若要动态加载，只需在启动前调用
+   `register_plugin`，或在 serve 初始化处读取配置后注册。
+
+## 静态托管
+
+- `--static-dir <dist>`：`GET /` 返回 `<dist>/index.html`。
+- 未提供 `--static-dir`，或目录里没有 `index.html`：`GET /` 返回
+  **200** `text/plain` 的“前端未构建”，不会 500。
+- 其他非 `/api/` 路径按扩展名返回 `dist` 中的文件；拒绝 `..` 与绝对路径，
+  找不到返回 404。`/api/` 下的未知路径始终 404。
+
+## 依赖与测试
+
+- 新增依赖：`axum 0.8`、`tokio 1`（`rt-multi-thread`/`net`/`signal`/`time`/
+  `macros`）。无数据库、无模板引擎。
+- 端到端用例 `crates/dstjit-cli/tests/console_api.rs` 用**假可执行文件**
+  （忙循环 shell 脚本）验证：初始 stopped → start 后 running/pids →
+  重复 start 409 → metrics ≥3 点且 CPU/RSS 为正 → logs → stop 后
+  last_exit；mods 三端点；plugins 空表与未知路径 404；缺 `index.html`
+  时 `/` 为 200 文本；`--bind 0.0.0.0` 启动 stderr 含 `WARN`。
+- 测试通过原始 TCP 发 HTTP/1.1 请求，不引入 HTTP 客户端依赖。
+
+## 17b 会用到什么
+
+前端只需轮询 `/api/state` 与 `/api/metrics`，用
+`/api/server/start|stop` 控制实例，用 `/api/mods*` 管理模组。
+插件页面通过 `/api/plugins` 判断是否启用。

@@ -298,7 +298,7 @@ fn fake_status(code: i32) -> ExitStatus {
     ExitStatus::from_raw(code << 8)
 }
 
-fn configured_vm(lib: &Path) -> Option<String> {
+pub(crate) fn configured_vm(lib: &Path) -> Option<String> {
     let text = fs::read_to_string(lib.join("dstjit.json")).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     let raw = value
@@ -312,7 +312,7 @@ fn configured_vm(lib: &Path) -> Option<String> {
     }
 }
 
-fn sign_and_check(real: &Path, lib: &Path, log: &CliLog) -> Result<(), String> {
+pub(crate) fn sign_and_check(real: &Path, lib: &Path, log: &CliLog) -> Result<(), String> {
     let ref_json = std::env::var_os("DSTJIT_REF_JSON")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_REF_JSON));
@@ -394,7 +394,7 @@ fn make_fifo(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn spawn_reader<R: std::io::Read + Send + 'static>(
+pub(crate) fn spawn_reader<R: std::io::Read + Send + 'static>(
     reader: R,
     log_path: PathBuf,
     label: String,
