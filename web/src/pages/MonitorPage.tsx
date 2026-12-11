@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMediaQuery } from '../lib/useMediaQuery'
 import {
   CartesianGrid,
@@ -51,6 +51,33 @@ export function MonitorPage() {
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches)
 
+  /**
+   * 监控左栏高度：MagicBento 的行高由容器实际高度换算，图表行吃掉剩余空间，
+   * 控制台固定一段（约等于其自然高度）。容器更矮时保留图表最小高度，
+   * 由左栏自己的 overflow-y-auto 承担，绝不撑高整页。
+   */
+  const CONTROL_ROW = 328
+  const leftRef = useRef<HTMLDivElement | null>(null)
+  const [bento, setBento] = useState({ chart: 320, control: CONTROL_ROW })
+  useLayoutEffect(() => {
+    const element = leftRef.current
+    if (!element) return undefined
+    const measure = () => {
+      const height = element.clientHeight
+      if (!height) return
+      const chart = Math.max(240, Math.round(height - CONTROL_ROW - 12))
+      setBento((current) =>
+        current.chart === chart && current.control === CONTROL_ROW
+          ? current
+          : { chart, control: CONTROL_ROW },
+      )
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
   if (state.error && !state.data) {
     return (
       <div className="flex h-full flex-col">
@@ -92,8 +119,11 @@ export function MonitorPage() {
       />
 
       <div className="min-h-0 flex-1 p-4">
-        <div className="grid h-full min-h-0 grid-rows-[minmax(0,1.25fr)_minmax(0,0.9fr)] gap-3 min-[1200px]:grid-cols-[minmax(0,1.4fr)_minmax(340px,0.75fr)] min-[1200px]:grid-rows-1 min-[1400px]:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)_minmax(200px,0.42fr)]">
-          <div className="scroll-slim flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto pr-0.5">
+        <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_minmax(0,1fr)] gap-3 min-[1200px]:grid-cols-[minmax(0,1.4fr)_minmax(340px,0.75fr)] min-[1200px]:grid-rows-1 min-[1400px]:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)_minmax(200px,0.42fr)]">
+          <div
+            ref={leftRef}
+            className="scroll-slim flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto pr-0.5"
+          >
             {state.error ? (
               <ErrorBanner message={describeError(state.error)} onRetry={() => void state.refetch()} />
             ) : null}
@@ -117,7 +147,7 @@ export function MonitorPage() {
                     />
                   ),
                   colSpan: 1,
-                  rowSpan: 2,
+                  rowSpan: 1,
                 },
                 {
                   id: 'rss',
@@ -136,7 +166,7 @@ export function MonitorPage() {
                     />
                   ),
                   colSpan: 1,
-                  rowSpan: 2,
+                  rowSpan: 1,
                 },
                 {
                   id: 'control',
@@ -146,7 +176,7 @@ export function MonitorPage() {
                 },
               ]}
               columns={2}
-              rowHeight={320}
+              rowHeight={bento.chart}
               gap={12}
               radius={12}
               theme={dark ? 'dark' : 'light'}
@@ -162,15 +192,16 @@ export function MonitorPage() {
               intro={effects.motionEnabled}
               disableAnimations={!effects.motionEnabled}
               className="rb-magic-bento"
+              style={{ gridTemplateRows: `${bento.chart}px ${bento.control}px` }}
             />
           </div>
 
-          <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-hidden">
-            <div className="min-h-[560px] min-w-0 flex-1 min-[1200px]:min-h-0">
+          <div className="scroll-slim flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto">
+            <div className="min-h-[240px] min-w-0 flex-1">
               <LogsPanel />
             </div>
             {wide ? null : (
-              <div className="min-h-[240px]">
+              <div className="h-[200px] min-w-0 shrink-0">
                 <RoleConsole />
               </div>
             )}
@@ -256,7 +287,7 @@ function ChartCard({
         : Math.round((last.rss_kb / 1024) * 10) / 10
 
   return (
-    <Card className="flex h-full min-h-[330px] flex-col overflow-hidden">
+    <Card className="flex h-full min-h-0 flex-col overflow-hidden">
       <CardHeader
         title={
           <span className="inline-flex items-center gap-2">
@@ -278,7 +309,7 @@ function ChartCard({
             <ErrorBanner message={error} onRetry={onRetry} />
           </div>
         ) : (
-          <div className="relative h-full min-h-[260px]">
+          <div className="relative h-full min-h-[120px]">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={points} margin={{ top: 4, right: 12, bottom: 0, left: -8 }}>
                 <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />

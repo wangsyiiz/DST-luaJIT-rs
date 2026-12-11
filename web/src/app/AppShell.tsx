@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   ArchiveIcon,
@@ -12,7 +12,6 @@ import {
 } from '../components/icons'
 import { ThemeSwitch } from '../components/ui/ThemeSwitch'
 import { CursorBackdrop } from '../components/ui/CursorBackdrop'
-import LineSidebar from '../components/rb/LineSidebar/LineSidebar'
 import { cn } from '../lib/format'
 import { MOCK_ENABLED, MOCK_CHANGED_EVENT, isMockFailEnabled, setMockFailEnabled } from '../mocks/control'
 import { useEffects } from './effects'
@@ -107,31 +106,61 @@ function MockChip() {
 
 function Sidebar() {
   const location = useLocation()
-  const navigate = useNavigate()
   const effects = useEffects()
   const activeIndex = NAV.findIndex((item) =>
     item.end ? location.pathname === item.to : location.pathname.startsWith(item.to),
   )
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const itemRefs = useRef<(HTMLAnchorElement | null)[]>([])
+  const [marker, setMarker] = useState({ top: 0, height: 0 })
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const item = itemRefs.current[activeIndex >= 0 ? activeIndex : 0]
+      if (!item) return
+      setMarker({ top: item.offsetTop + 7, height: Math.max(0, item.offsetHeight - 14) })
+    }
+    measure()
+    const list = listRef.current
+    if (!list) return undefined
+    const observer = new ResizeObserver(measure)
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [activeIndex])
+
   return (
     <aside className="relative z-10 hidden min-h-0 flex-col gap-1 overflow-auto rounded-xl border border-line bg-transparent p-2 min-[901px]:flex">
-      <LineSidebar
-        key={activeIndex}
-        items={NAV.map((item) => item.label)}
-        defaultActive={activeIndex >= 0 ? activeIndex : 0}
-        onItemClick={(index) => navigate(NAV[index]?.to ?? '/')}
-        ariaLabel="主导航"
-        accentColor="var(--accent)"
-        textColor="var(--text-muted)"
-        markerColor="var(--border-strong)"
-        showIndex={false}
-        fontSize={0.8125}
-        itemGap={4}
-        markerLength={14}
-        proximityRadius={effects.motionEnabled ? 80 : 0}
-        maxShift={effects.motionEnabled ? 4 : 0}
-        smoothing={effects.motionEnabled ? 100 : 1}
-        className="w-full"
-      />
+      <nav ref={listRef} aria-label="主导航" className="relative flex w-full flex-col gap-1">
+        <span
+          aria-hidden="true"
+          className={cn(
+            'pointer-events-none absolute left-0 w-[3px] rounded-full bg-accent',
+            effects.motionEnabled && 'transition-[top,height] duration-200',
+          )}
+          style={{ top: marker.top, height: marker.height }}
+        />
+        {NAV.map(({ to, label, icon: Icon, end }, index) => (
+          <NavLink
+            key={to}
+            to={to}
+            end={end}
+            ref={(element) => {
+              itemRefs.current[index] = element
+            }}
+            className={({ isActive }) =>
+              cn(
+                'flex h-9 min-w-0 items-center gap-2.5 rounded-lg px-2 text-sm transition-colors',
+                isActive
+                  ? 'bg-hover/60 font-semibold text-ink'
+                  : 'text-muted hover:bg-hover/25 hover:text-ink',
+              )
+            }
+          >
+            <Icon size={16} className="shrink-0" />
+            <span className="truncate">{label}</span>
+          </NavLink>
+        ))}
+      </nav>
 
       <div className="mt-auto border-t border-line pt-2">
         <div className="flex items-center gap-2 px-1">

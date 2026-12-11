@@ -144,7 +144,7 @@ export function ControlConsole() {
   }
 
   return (
-    <Card className="overflow-hidden">
+    <Card className="flex h-full min-h-0 flex-col overflow-hidden">
       <CardHeader
         title={
           <span className="inline-flex items-center gap-2">
@@ -179,7 +179,7 @@ export function ControlConsole() {
         }
       />
 
-      <div className="flex flex-col gap-2.5 p-3">
+      <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
         {actionError ? <ErrorBanner message={actionError} /> : null}
         {applyNotice ? (
           <div
