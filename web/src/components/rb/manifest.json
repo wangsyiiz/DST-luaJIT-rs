@@ -1,19 +1,5 @@
 {
   "components": {
-    "BorderGlow": {
-      "variant": "TS-TW",
-      "url": "https://reactbits.dev/r/BorderGlow-TS-TW.json",
-      "sha256": "e7d5bdea8b97698fe34e3a0986f3c6c274b5edcd4290eb3270d3a8a0923e14bd",
-      "fetchedAt": "2026-12-11T18:29:24.154Z",
-      "deps": [],
-      "registryDeps": [],
-      "files": [
-        {
-          "path": "BorderGlow/BorderGlow.tsx",
-          "sha256": "9456a098701f9ab462d3684672091dfe7cda077e0094df02e5bd130f3578ed9b"
-        }
-      ]
-    },
     "LineSidebar": {
       "variant": "TS-TW",
       "url": "https://reactbits.dev/r/LineSidebar-TS-TW.json",

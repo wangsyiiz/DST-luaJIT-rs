@@ -2,13 +2,21 @@ import {
   useEffect,
   useId,
   useState,
+  type ComponentType,
   type CSSProperties,
   type ReactNode,
 } from 'react'
 import { animate } from 'motion/react'
 import { useEffects } from '../../app/effects'
+import { useIsDark } from '../../app/useIsDark'
 import { cn } from '../../lib/format'
-import BorderGlow from '../rb/BorderGlow/BorderGlow'
+import SpotlightCard, { type SpotlightCardProps } from '../rb/SpotlightCard/SpotlightCard'
+
+/**
+ * SpotlightCard 的根 div 没有对外暴露 ref（内部 ref 会被外部传入的 ref 覆盖），
+ * 进场动画用 useId 定位根节点，避免改动 registry 源码。
+ */
+const SpotlightPanel = SpotlightCard as ComponentType<SpotlightCardProps>
 
 export function Card({
   className,
@@ -29,9 +37,10 @@ export function Card({
   radius?: number
 }) {
   const effects = useEffects()
+  const dark = useIsDark()
   // 冻结挂载时的动效开关：数据刷新不重放，之后开关变化也不会补播。
   const [animateIn] = useState(effects.motionEnabled)
-  const showGlow = glow && effects.motionEnabled
+  const useSpotlight = glow && effects.motionEnabled
   const id = useId()
 
   // 进场补间由 motion 驱动（不是手写 keyframes）：200ms、上移 8px、淡入、30ms 错峰。
@@ -64,20 +73,35 @@ export function Card({
     } as CSSProperties,
   }
 
-  if (!showGlow) return <div {...shared}>{children}</div>
+  // 动效关闭或 MagicBento opt-out 时不挂 SpotlightCard（连光效层一起不渲染）。
+  if (!useSpotlight) {
+    return <div {...shared}>{children}</div>
+  }
 
   return (
-    <BorderGlow
+    <SpotlightPanel
       {...shared}
-      bare
-      contentClassName="contents"
-      backgroundColor="transparent"
-      borderRadius={radius ?? 12}
-      colors={['var(--accent)']}
-      className={cn('!border-line', shared.className)}
+      theme={dark ? 'dark' : 'light'}
+      spotlightColor="var(--accent)"
+      spotlightSize={260}
+      softness={0.7}
+      intensity={0.08}
+      borderGlow={0.42}
+      proximity={0}
+      smoothing={0.3}
+      flare={false}
+      grain={0}
+      ambient={false}
+      className={cn(radius === undefined ? '!rounded-xl' : null, shared.className)}
+      style={{
+        '--spotlight-card-surface': 'transparent',
+        '--spotlight-card-shadow': 'none',
+        '--spotlight-card-border': 'transparent',
+        ...shared.style,
+      } as CSSProperties}
     >
       {children}
-    </BorderGlow>
+    </SpotlightPanel>
   )
 }
 
