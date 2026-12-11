@@ -348,6 +348,7 @@ fn cmd_sends_to_all_shards_and_waits() {
             "channel/log not ready for {name}"
         );
     }
+    thread::sleep(Duration::from_millis(100));
 
     let out = dstjit(&[
         "cmd",
@@ -443,6 +444,7 @@ fn cmd_defaults_to_master_not_all() {
             "channel/log not ready for {name}"
         );
     }
+    thread::sleep(Duration::from_millis(100));
 
     let out = dstjit(&[
         "cmd",
@@ -482,6 +484,8 @@ fn cmd_strict_wait_timeout_is_4() {
     let child = spawn_run(&server, &["--skip-sign", "--shard", "master"]);
     let channel = lib(&server).join(format!("console.{CLUSTER}.Master"));
     assert!(wait_until(Duration::from_secs(5), || channel.exists()));
+    // FIFO 文件先于 run 的 console 读线程创建，稍等读端就绪再发。
+    thread::sleep(Duration::from_millis(100));
     let out = dstjit(&[
         "cmd",
         "silent",
