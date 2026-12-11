@@ -121,6 +121,14 @@ pub fn absolutize(path: &Path) -> PathBuf {
         .collect()
 }
 
+/// CLI 的 `--dir` 缺省：显式值 > `$DSTJIT_DIR` > 当前目录。
+pub fn default_dir(explicit: Option<PathBuf>) -> PathBuf {
+    let dir = explicit
+        .or_else(|| std::env::var_os("DSTJIT_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    absolutize(&dir)
+}
+
 pub fn is_wrapper(path: &Path) -> bool {
     std::fs::read_to_string(path)
         .map(|text| text.contains(WRAPPER_MARKER))

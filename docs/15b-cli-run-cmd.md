@@ -102,7 +102,8 @@ dstjit cmd c_save --dir /srv/dst --shard master --wait --strict --timeout 500ms
 
 - 位置参数用空格连接成一行并补换行。
 - `--dir` 省略时取 `$DSTJIT_DIR`，再省略取当前目录。
-- `--cluster` / `--shard` 规则同 run（缺省 all）。
+- `--cluster` 规则同 run；`--shard` 缺省 **master**（15c 订正），广播必须显式
+  `--shard all`。
 - 通道路径：`<dir>/bin64/lib64/dstjit/console.<cluster>.<shard>`。
 - 写 FIFO 使用非阻塞打开；通道不存在、不是 FIFO、或没有 run 在读取 → 退出 2，并提示
   `console channel not found; start the server with dstjit run`，不假装成功。

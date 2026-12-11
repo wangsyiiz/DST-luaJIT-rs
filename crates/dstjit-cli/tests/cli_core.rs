@@ -462,9 +462,23 @@ fn doctor_signature_mismatch_fails_with_detail() {
 #[test]
 fn help_uses_linux_wording() {
     for args in [
+        vec!["sign", "--help"],
+        vec!["verify", "--help"],
+        vec!["check", "--help"],
+        vec!["engine", "--help"],
+        vec!["exports", "--help"],
+        vec!["reset-sentinel", "--help"],
+        vec!["plan", "--help"],
+        vec!["steam", "install", "--help"],
+        vec!["steam", "update", "--help"],
+        vec!["mod", "add", "--help"],
+        vec!["mod", "list", "--help"],
+        vec!["mod", "remove", "--help"],
+        vec!["mod", "search", "--help"],
         vec!["run", "--help"],
         vec!["cmd", "--help"],
         vec!["steam", "--help"],
+        vec!["mod", "--help"],
         vec!["install", "--help"],
         vec!["uninstall", "--help"],
         vec!["status", "--help"],
@@ -477,5 +491,15 @@ fn help_uses_linux_wording() {
         assert!(!lower.contains("exe"), "args={args:?} text={text}");
         assert!(!lower.contains("winmm"), "args={args:?} text={text}");
         assert!(!text.contains("PE"), "args={args:?} text={text}");
+        for line in text.lines() {
+            let trimmed = line.trim_start();
+            let mut chars = trimmed.chars();
+            if chars.next() == Some('-')
+                && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+                && chars.next() == Some(',')
+            {
+                panic!("short option in help for {args:?}: {line}");
+            }
+        }
     }
 }

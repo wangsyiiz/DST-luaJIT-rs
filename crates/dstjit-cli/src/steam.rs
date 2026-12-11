@@ -165,6 +165,7 @@ pub fn run(opts: SteamOptions) -> Result<(), CliError> {
 }
 
 pub(crate) fn resolve_steamcmd(explicit: Option<&Path>) -> Option<PathBuf> {
+    // 顺序：--steamcmd > DSTJIT_STEAMCMD > PATH > 本机约定路径 > 常见位置。
     if let Some(path) = explicit {
         return is_executable(path).then(|| path.to_path_buf());
     }
@@ -173,18 +174,22 @@ pub(crate) fn resolve_steamcmd(explicit: Option<&Path>) -> Option<PathBuf> {
     {
         return Some(path);
     }
-    for candidate in ["/usr/local/bin/steamcmd", "/opt/steamcmd/steamcmd.sh"] {
-        let path = PathBuf::from(candidate);
-        if is_executable(&path) {
-            return Some(path);
-        }
-    }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             let candidate = dir.join("steamcmd");
             if is_executable(&candidate) {
                 return Some(candidate);
             }
+        }
+    }
+    for candidate in [
+        "/home/jerry/source/steamcmd/steamcmd.sh",
+        "/usr/local/bin/steamcmd",
+        "/opt/steamcmd/steamcmd.sh",
+    ] {
+        let path = PathBuf::from(candidate);
+        if is_executable(&path) {
+            return Some(path);
         }
     }
     None

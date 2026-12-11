@@ -34,7 +34,8 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
 
     let paths = ServerPaths::new(&dir);
     let cluster = cluster::resolve(&paths.root, opts.cluster.as_deref())?;
-    let selected = cluster::select_shards(&cluster, opts.shard.as_deref())?;
+    let selector = opts.shard.as_deref().unwrap_or("master");
+    let selected = cluster::select_shards(&cluster, Some(selector))?;
     let log = paths
         .lib
         .is_dir()

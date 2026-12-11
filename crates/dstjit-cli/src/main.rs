@@ -2,7 +2,7 @@
 //! 对目标专服二进制生成/校验签名库。
 //!
 //! 签名工具用法：
-//!   dstjit sign --bin <dontstarve_dedicated_server_nullrenderer_x64> -o signatures_server.json
+//!   dstjit sign --bin <dontstarve_dedicated_server_nullrenderer_x64> --out signatures_server.json
 //!   dstjit verify --db signatures_server.json --bin <...>
 
 mod cluster;
@@ -10,6 +10,7 @@ mod cmd;
 mod doctor;
 mod install;
 mod log;
+mod mod_cmd;
 mod run;
 mod status;
 mod steam;
@@ -26,15 +27,28 @@ use util::CliError;
 #[command(
     name = "dstjit",
     version,
-    about = "DST LuaJIT injector tooling (server only)"
+    about = "DST LuaJIT injector tooling (server only)",
+    disable_help_flag = true,
+    disable_version_flag = true
 )]
 struct Cli {
+    /// 打印帮助
+    #[arg(long, global = true, action = clap::ArgAction::Help)]
+    _help: Option<bool>,
+    /// 打印版本
+    #[arg(long, action = clap::ArgAction::Version)]
+    _version: Option<bool>,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
+    /// 服务器 mod：add / list / remove / search
+    Mod {
+        #[command(subcommand)]
+        cmd: ModCmd,
+    },
     /// 按 shard 前台起服，聚合日志并建立控制台通道
     Run {
         /// 服务器根目录
@@ -71,7 +85,7 @@ enum Cmd {
         /// cluster 名
         #[arg(long)]
         cluster: Option<String>,
-        /// shard 名 / master / all（缺省 all）
+        /// shard 名 / master / all（缺省 master）
         #[arg(long)]
         shard: Option<String>,
         /// 等待该 shard 日志里的新输出
@@ -133,7 +147,6 @@ enum Cmd {
         #[arg(long)]
         bin: PathBuf,
         #[arg(
-            short,
             long = "out",
             alias = "output",
             default_value = "signatures_server.json"
@@ -213,6 +226,85 @@ enum Cmd {
 }
 
 #[derive(Subcommand, Debug)]
+enum ModCmd {
+    /// 下载/登记 mod，可选写入 modoverrides.lua
+    Add(ModAddArgs),
+    /// 列出本地 mod 与各 shard 启用状态
+    List(ModListArgs),
+    /// 删除本地 mod 与 setup 登记
+    Remove(ModRemoveArgs),
+    /// 搜索本地 mod（有 key 时再查 Steam）
+    Search(ModSearchArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct ModAddArgs {
+    /// modid 或创意工坊 URL
+    modid: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// cluster 名（--enable 时需要）
+    #[arg(long)]
+    cluster: Option<String>,
+    /// 写入选中 shard 的 modoverrides.lua
+    #[arg(long)]
+    enable: bool,
+    /// shard 名 / master / all（缺省 all；仅 --enable 使用）
+    #[arg(long)]
+    shard: Option<String>,
+    /// steamcmd 路径
+    #[arg(long)]
+    steamcmd: Option<PathBuf>,
+}
+
+#[derive(clap::Args, Debug)]
+struct ModListArgs {
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// cluster 名
+    #[arg(long)]
+    cluster: Option<String>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct ModRemoveArgs {
+    /// modid
+    modid: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// cluster 名（--purge-overrides 时需要）
+    #[arg(long)]
+    cluster: Option<String>,
+    /// 同时清理 modoverrides.lua（先备份 .bak）
+    #[arg(long)]
+    purge_overrides: bool,
+    /// shard 名 / master / all（缺省 all；仅 --purge-overrides 使用）
+    #[arg(long)]
+    shard: Option<String>,
+}
+
+#[derive(clap::Args, Debug)]
+struct ModSearchArgs {
+    /// 搜索关键字
+    keyword: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// 只搜本地
+    #[arg(long)]
+    local_only: bool,
+    /// Steam Web API key（缺省读 STEAM_API_KEY）
+    #[arg(long)]
+    api_key: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
 enum SteamCmd {
     /// 首次安装专服文件
     Install(SteamArgs),
@@ -261,6 +353,34 @@ fn main() -> ExitCode {
 
 fn dispatch(cli: Cli) -> Result<(), CliError> {
     match cli.cmd {
+        Cmd::Mod { cmd } => match cmd {
+            ModCmd::Add(args) => mod_cmd::run_add(mod_cmd::AddOptions {
+                modid: args.modid,
+                dir: args.dir,
+                cluster: args.cluster,
+                enable: args.enable,
+                shard: args.shard,
+                steamcmd: args.steamcmd,
+            }),
+            ModCmd::List(args) => mod_cmd::run_list(mod_cmd::ListOptions {
+                dir: args.dir,
+                cluster: args.cluster,
+                json: args.json,
+            }),
+            ModCmd::Remove(args) => mod_cmd::run_remove(mod_cmd::RemoveOptions {
+                modid: args.modid,
+                dir: args.dir,
+                cluster: args.cluster,
+                purge_overrides: args.purge_overrides,
+                shard: args.shard,
+            }),
+            ModCmd::Search(args) => mod_cmd::run_search(mod_cmd::SearchOptions {
+                keyword: args.keyword,
+                dir: args.dir,
+                local_only: args.local_only,
+                api_key: args.api_key,
+            }),
+        },
         Cmd::Run {
             dir,
             cluster,

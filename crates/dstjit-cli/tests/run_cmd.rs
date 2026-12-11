@@ -428,6 +428,49 @@ fn cmd_unknown_shard_is_2_and_lists_candidates() {
 }
 
 #[test]
+fn cmd_defaults_to_master_not_all() {
+    let temp = TempDir::new("cmd-default");
+    let server = temp.server();
+    cluster_fixture(&server);
+    fake_entry(&server, ECHO_STDIN);
+    let child = spawn_run(&server, &["--skip-sign", "--vm", "jit"]);
+    for (name, _) in SHARDS {
+        let channel = lib(&server).join(format!("console.{CLUSTER}.{name}"));
+        assert!(
+            wait_until(Duration::from_secs(5), || {
+                channel.exists() && read(&shard_log(&server, name)).contains("READY")
+            }),
+            "channel/log not ready for {name}"
+        );
+    }
+
+    let out = dstjit(&[
+        "cmd",
+        "only",
+        "master",
+        "--dir",
+        server.to_str().unwrap(),
+        "--wait",
+        "--timeout",
+        "2s",
+    ]);
+    let _ = stop_run(child);
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let text = stdout(&out);
+    assert!(text.contains("sent shard=Master"), "text={text}");
+    assert!(!text.contains("sent shard=Caves"), "text={text}");
+    assert!(!text.contains("sent shard=CustomWorld"), "text={text}");
+    assert!(read(&shard_log(&server, "Master")).contains("GOT:only master"));
+    assert!(!read(&shard_log(&server, "Caves")).contains("GOT:only master"));
+}
+
+#[test]
 fn cmd_strict_wait_timeout_is_4() {
     let temp = TempDir::new("cmd-strict");
     let server = temp.server();
