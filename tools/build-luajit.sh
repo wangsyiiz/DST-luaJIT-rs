@@ -8,11 +8,15 @@
 #
 # --with-patches takes a fixed, comma-separated, left-to-right patch list.
 #
-# Source tarball is the coordinator-provided /tmp/luajit-v2.1.tar.gz.
+# Source tarball is the pinned commit archive fetched by tools/fetch-vendor.sh.
+# Override with DSTJIT_LUAJIT_TARBALL (also used by --offline).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TARBALL="${LUAJIT_TARBALL:-/tmp/luajit-v2.1.tar.gz}"
+LUAJIT_COMMIT="b82d612fe6d4d9901e63cb9fb9d7ddd201b03180"
+LUAJIT_SHA256="f3d3ac2702e8fac5e7db30d8ac8092e5180113f769d6f5ae0ac88d1f79c2ae9e"
+TARBALL="${DSTJIT_LUAJIT_TARBALL:-${LUAJIT_TARBALL:-$ROOT/vendor/downloads/luajit-$LUAJIT_COMMIT.tar.gz}}"
+JOBS="${DSTJIT_JOBS:-$(nproc 2>/dev/null || echo 1)}"
 CLEAN="$ROOT/vendor/luajit-2.1"
 PATCHES=""
 
@@ -28,17 +32,29 @@ done
 
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 
-[ -s "$TARBALL" ] || { echo "missing $TARBALL" >&2; exit 1; }
-[ "$(stat -c%s "$TARBALL")" = "1103579" ] || { echo "unexpected tarball size" >&2; exit 1; }
-echo "9d01c03b8af338080f7200239e7fa4d42a69a92c16c78e8d10b3fdbe856a622e  $TARBALL" \
-  | sha256sum -c - >/dev/null
+# Prefer the tree already extracted by tools/fetch-vendor.sh; fall back to the
+# pinned tarball if only that is available.
+if [ -f "$CLEAN/src/luajit_rolling.h" ]; then
+  BASE="$CLEAN"
+else
+  [ -s "$TARBALL" ] || {
+    echo "missing $TARBALL (run tools/fetch-vendor.sh, or set DSTJIT_LUAJIT_TARBALL)" >&2
+    exit 1
+  }
+  actual="$(sha256sum "$TARBALL" | awk '{print $1}')"
+  if [ "$actual" != "$LUAJIT_SHA256" ]; then
+    echo "LuaJIT tarball sha256 mismatch" >&2
+    echo "  文件:        $TARBALL" >&2
+    echo "  期望 sha256: $LUAJIT_SHA256" >&2
+    echo "  实际 sha256: $actual" >&2
+    exit 1
+  fi
+  rm -rf "$CLEAN"
+  mkdir -p "$CLEAN"
+  tar -xzf "$TARBALL" -C "$CLEAN" --strip-components=1
+  BASE="$CLEAN"
+fi
 
-# Always keep vendor/luajit-2.1 pristine.
-rm -rf "$CLEAN"
-mkdir -p "$CLEAN"
-tar -xzf "$TARBALL" -C "$CLEAN" --strip-components=1
-
-SRC="$CLEAN"
 TAG=""
 if [ -n "$PATCHES" ]; then
   IFS=',' read -r -a PATCH_NAMES <<< "$PATCHES"
@@ -55,16 +71,20 @@ if [ -n "$PATCHES" ]; then
   TAG="${PATCHES//,/-}"
   SRC="$ROOT/build/luajit-$TAG-src"
   rm -rf "$SRC"
-  cp -a "$CLEAN" "$SRC"
+  cp -a "$BASE" "$SRC"
   for pf in "${PATCHFILES[@]}"; do
     ( cd "$SRC" && git apply "$pf" )
   done
+else
+  SRC="$ROOT/build/luajit-base-src"
+  rm -rf "$SRC"
+  cp -a "$BASE" "$SRC"
 fi
 
 make -C "$SRC/src" clean >/dev/null 2>&1 || true
 # CCDEBUG=-g and TARGET_STRIP=@: keep .symtab/.debug_info: upstream's Makefile
 # otherwise runs strip on the shared library.
-make -C "$SRC/src" BUILDMODE=shared -j"$(nproc)" \
+make -C "$SRC/src" BUILDMODE=shared -j"$JOBS" \
   CFLAGS="-O2 -g -fPIC" CCDEBUG=-g TARGET_STRIP=@:
 
 mkdir -p "$ROOT/artifacts"
@@ -86,7 +106,7 @@ if [ -z "$PATCHES" ]; then
     --lua-version "$VER" --compiler "gcc 16.2.1 -O2 -g -fPIC"
 fi
 
-readelf -S "$OUT" | grep -q '\.symtab'
+readelf -S "$OUT" | grep '\.symtab' >/dev/null
 echo "built $OUT ($VER${PATCHES:+, patches=$PATCHES})"
 if [ -z "$PATCHES" ]; then
   sha256sum "$OUT" "$ROOT/artifacts/luajit-functions.json"
@@ -94,6 +114,4 @@ else
   sha256sum "$OUT"
 fi
 
-if [ -n "$PATCHES" ]; then
-  rm -rf "$SRC"
-fi
+rm -rf "$SRC"
