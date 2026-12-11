@@ -1,96 +1,95 @@
 import {
   useEffect,
-  useRef,
+  useId,
   useState,
+  type ComponentType,
   type CSSProperties,
   type ReactNode,
-  type RefObject,
 } from 'react'
+import { animate } from 'motion/react'
 import { useEffects } from '../../app/effects'
+import { useIsDark } from '../../app/useIsDark'
 import { cn } from '../../lib/format'
+import SpotlightCard, { type SpotlightCardProps } from '../rb/SpotlightCard/SpotlightCard'
 
 /**
- * 面板光效：读取指针在面板内的位置，写进 CSS 变量。
- * 每帧最多写一次，避免 pointermove 触发 React 重渲染。
+ * SpotlightCard 的根 div 没有对外暴露 ref（内部 ref 会被外部传入的 ref 覆盖），
+ * 进场动画用 useId 定位根节点，避免改动 registry 源码。
  */
-function usePanelGlow(ref: RefObject<HTMLElement | null>, enabled: boolean) {
-  useEffect(() => {
-    const element = ref.current
-    if (!enabled || !element) return undefined
-    let frame = 0
-    let x = -9999
-    let y = -9999
-    const apply = () => {
-      frame = 0
-      element.style.setProperty('--panel-x', `${x}px`)
-      element.style.setProperty('--panel-y', `${y}px`)
-    }
-    const onMove = (event: PointerEvent) => {
-      const rect = element.getBoundingClientRect()
-      if (!rect.width || !rect.height) return
-      x = event.clientX - rect.left
-      y = event.clientY - rect.top
-      if (!frame) frame = requestAnimationFrame(apply)
-    }
-    const onEnter = () => element.style.setProperty('--panel-glow', '1')
-    const onLeave = () => element.style.setProperty('--panel-glow', '0')
-    element.addEventListener('pointermove', onMove, { passive: true })
-    element.addEventListener('pointerenter', onEnter)
-    element.addEventListener('pointerleave', onLeave)
-    return () => {
-      if (frame) cancelAnimationFrame(frame)
-      element.removeEventListener('pointermove', onMove)
-      element.removeEventListener('pointerenter', onEnter)
-      element.removeEventListener('pointerleave', onLeave)
-      element.style.removeProperty('--panel-glow')
-    }
-  }, [ref, enabled])
-}
+const SpotlightPanel = SpotlightCard as ComponentType<SpotlightCardProps>
 
 export function Card({
   className,
   children,
-  as: Tag = 'section',
   glow = true,
   enterIndex = 0,
 }: {
   className?: string
   children: ReactNode
-  as?: 'section' | 'div' | 'article'
   glow?: boolean
   /** 同屏进场错峰序号（每个 30ms），只在首次挂载时生效。 */
   enterIndex?: number
 }) {
   const effects = useEffects()
+  const dark = useIsDark()
   // 冻结挂载时的动效开关：数据刷新不重放，之后开关变化也不会补播。
-  const [animate] = useState(effects.motionEnabled)
-  const glowActive = glow && effects.motionEnabled
-  const ref = useRef<HTMLDivElement | null>(null)
-  usePanelGlow(ref, glowActive)
-  const Component = Tag as 'div'
+  const [animateIn] = useState(effects.motionEnabled)
+  const useSpotlight = glow && effects.motionEnabled
+  const id = useId()
+
+  // 进场补间由 motion 驱动（不是手写 keyframes）：200ms、上移 8px、淡入、30ms 错峰。
+  useEffect(() => {
+    const element = document.getElementById(id)
+    if (!animateIn || !element) return undefined
+    const controls = animate(
+      element,
+      { opacity: 1, y: 0 },
+      {
+        duration: 0.2,
+        delay: Math.min(enterIndex, 8) * 0.03,
+        ease: [0.22, 0.61, 0.36, 1],
+      },
+    )
+    return () => controls.stop()
+  }, [animateIn, enterIndex, id])
+
+  const shared = {
+    id,
+    className: cn('relative isolate overflow-hidden rounded-xl border border-line', className),
+    style: {
+      ...(animateIn ? { opacity: 0, transform: 'translateY(8px)' } : null),
+    } as CSSProperties,
+  }
+
+  // 动效关闭或 MagicBento opt-out 时不挂 SpotlightCard（连光效层一起不渲染）。
+  if (!useSpotlight) {
+    return <div {...shared}>{children}</div>
+  }
 
   return (
-    <Component
-      ref={ref}
-      className={cn(
-        'relative isolate rounded-xl border border-line bg-transparent',
-        animate && 'panel-enter',
-        className,
-      )}
-      style={
-        (animate
-          ? { '--panel-enter-delay': `${Math.min(enterIndex, 8) * 30}ms` }
-          : undefined) as CSSProperties | undefined
-      }
+    <SpotlightPanel
+      {...shared}
+      theme={dark ? 'dark' : 'light'}
+      spotlightColor="var(--accent)"
+      spotlightSize={260}
+      softness={0.7}
+      intensity={0.08}
+      borderGlow={0.42}
+      proximity={0}
+      smoothing={0.3}
+      flare={false}
+      grain={0}
+      ambient={false}
+      className={cn('!rounded-xl !p-0', shared.className)}
+      style={{
+        '--spotlight-card-surface': 'transparent',
+        '--spotlight-card-shadow': 'none',
+        '--spotlight-card-border': 'transparent',
+        ...shared.style,
+      } as CSSProperties}
     >
-      {glowActive ? (
-        <>
-          <span aria-hidden="true" className="panel-glow-inner" />
-          <span aria-hidden="true" className="panel-glow-border" />
-        </>
-      ) : null}
       {children}
-    </Component>
+    </SpotlightPanel>
   )
 }
 

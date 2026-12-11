@@ -12,9 +12,11 @@ import {
 } from '../components/icons'
 import { ThemeSwitch } from '../components/ui/ThemeSwitch'
 import { CursorBackdrop } from '../components/ui/CursorBackdrop'
+import { Toggle } from '../components/ui/Field'
 import { cn } from '../lib/format'
 import { MOCK_ENABLED, MOCK_CHANGED_EVENT, isMockFailEnabled, setMockFailEnabled } from '../mocks/control'
 import { useEffects } from './effects'
+import { useCursorFx } from './cursorFx'
 
 const NAV = [
   { to: '/', label: '监控', icon: MonitorIcon, end: true },
@@ -60,9 +62,31 @@ function Topbar() {
       <Brand />
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {MOCK_ENABLED ? <MockChip /> : null}
+        <CursorFxSwitch />
         <ThemeSwitch />
       </div>
     </header>
+  )
+}
+
+function CursorFxSwitch() {
+  const effects = useEffects()
+  const cursorFx = useCursorFx()
+  const disabled = !effects.motionEnabled
+  const title = disabled
+    ? '光标特效不可用：全局「动效」已关闭，或系统开启了减少动态效果'
+    : cursorFx.enabled
+      ? '关闭光标特效（SplashCursor）'
+      : '打开光标特效（SplashCursor）'
+  return (
+    <span className="mr-1 inline-flex items-center" title={title}>
+      <Toggle
+        checked={cursorFx.enabled}
+        onChange={cursorFx.setEnabled}
+        disabled={disabled}
+        label={disabled ? '光标特效（不可用：全局动效已关闭或系统减少动态效果）' : '光标特效'}
+      />
+    </span>
   )
 }
 

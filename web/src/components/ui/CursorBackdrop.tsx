@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useEffects } from '../../app/effects'
+import { useCursorFx } from '../../app/cursorFx'
 import { useIsDark } from '../../app/useIsDark'
 import { useMediaQuery } from '../../lib/useMediaQuery'
 
@@ -15,6 +16,7 @@ const SplashCursor = lazy(() => import('../rb/SplashCursor/SplashCursor'))
  */
 export function CursorBackdrop() {
   const { motionEnabled } = useEffects()
+  const cursorFx = useCursorFx()
   const finePointer = useMediaQuery('(pointer: fine)')
   const dark = useIsDark()
   const [hidden, setHidden] = useState(
@@ -27,7 +29,7 @@ export function CursorBackdrop() {
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [])
 
-  if (!motionEnabled || !finePointer || hidden) return null
+  if (!motionEnabled || !cursorFx.enabled || !finePointer || hidden) return null
 
   // 反色：dark → 纯白，light → 纯黑；只换 palette，不重建 WebGL canvas。
   const colors = [dark ? '#ffffff' : '#000000']
@@ -46,7 +48,7 @@ export function CursorBackdrop() {
         clickSplash
         theme={dark ? 'dark' : 'light'}
         className="pointer-events-none"
-        style={{ opacity: dark ? 0.22 : 0.3 }}
+        style={{ opacity: 0.1 }}
       />
     </Suspense>
   )

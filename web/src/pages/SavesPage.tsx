@@ -1,30 +1,35 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useActiveSaveQuery, useSavesQuery } from '../app/queries'
-import { useEffects } from '../app/effects'
-import { ArchiveIcon, RefreshIcon } from '../components/icons'
+import { ArchiveIcon, RefreshIcon, SearchIcon, XIcon } from '../components/icons'
 import { Badge, StatusDot } from '../components/ui/Badge'
 import { Button, IconButton } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
+import { TextInput } from '../components/ui/Field'
 import { PageHeader } from '../components/ui/PageHeader'
-import ScrollStack, { ScrollStackItem } from '../components/rb/ScrollStack/ScrollStack'
 import { EmptyState, ErrorBanner, ErrorState, SkeletonRows } from '../components/ui/State'
 import { toast } from '../components/ui/toast'
 import { SaveConfigPanel } from '../features/saves/SaveConfigPanel'
 import { api } from '../lib/api/endpoints'
 import { describeError } from '../lib/api/client'
 import type { SaveEntry } from '../lib/api/types'
+import { useDebouncedValue } from '../lib/useDebouncedValue'
 import { cn, formatMB, formatTimeAgo, formatUnixTime } from '../lib/format'
 
 export function SavesPage() {
   const queryClient = useQueryClient()
   const saves = useSavesQuery()
   const active = useActiveSaveQuery()
-  const effects = useEffects()
   const [selected, setSelected] = useState<string | null>(null)
+  const [search, setSearch] = useState('')
+  const listRef = useRef<HTMLDivElement | null>(null)
   const [notice, setNotice] = useState<{ tone: 'success' | 'warn'; text: string } | null>(null)
 
   const list = saves.data ?? []
+  const debouncedSearch = useDebouncedValue(search, 250).trim().toLowerCase()
+  const filteredList = debouncedSearch
+    ? list.filter((save) => save.cluster.toLowerCase().includes(debouncedSearch))
+    : list
   const derived =
     selected && list.some((save) => save.cluster === selected)
       ? selected
@@ -38,6 +43,12 @@ export function SavesPage() {
         ...selectedSave.shards.map((shard) => ({ key: shard.name, shard: shard.name })),
       ]
     : []
+
+  function focusRow(index: number) {
+    const rows = listRef.current?.querySelectorAll<HTMLButtonElement>('[data-save-row]')
+    if (!rows || rows.length === 0) return
+    rows[Math.max(0, Math.min(rows.length - 1, index))]?.focus()
+  }
 
   const apply = useMutation({
     mutationFn: (cluster: string) => api.applySave(cluster),
@@ -127,7 +138,48 @@ export function SavesPage() {
                   subtitle={`${list.length} 个 Cluster_* · 每 5s 刷新`}
                   aside={<Badge tone="neutral">{list.filter((save) => save.active).length} active</Badge>}
                 />
-                <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-2">
+                <div className="shrink-0 border-b border-line p-2">
+                  <div className="relative">
+                    <SearchIcon
+                      size={14}
+                      className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-faint"
+                    />
+                    <TextInput
+                      value={search}
+                      placeholder="搜索 cluster…"
+                      aria-label="搜索存档"
+                      className="pr-8 pl-8"
+                      onChange={(event) => setSearch(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'ArrowDown') {
+                          event.preventDefault()
+                          focusRow(0)
+                        } else if (event.key === 'Enter' && filteredList.length > 0) {
+                          event.preventDefault()
+                          setSelected(filteredList[0].cluster)
+                          focusRow(0)
+                        } else if (event.key === 'Escape') {
+                          setSearch('')
+                        }
+                      }}
+                    />
+                    {search ? (
+                      <button
+                        type="button"
+                        aria-label="清空搜索"
+                        title="清空搜索"
+                        onClick={() => setSearch('')}
+                        className="absolute top-1/2 right-1.5 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-faint hover:bg-hover/30 hover:text-ink"
+                      >
+                        <XIcon size={13} />
+                      </button>
+                    ) : null}
+                  </div>
+                  <p className="mt-1.5 px-0.5 text-xs text-faint">
+                    匹配 {filteredList.length} / 共 {list.length}
+                  </p>
+                </div>
+                <div ref={listRef} className="scroll-slim min-h-0 flex-1 overflow-y-auto p-2">
                   {saves.isPending ? (
                     <SkeletonRows rows={5} />
                   ) : list.length === 0 ? (
@@ -136,16 +188,29 @@ export function SavesPage() {
                       title="saves-root 下没有 Cluster_*"
                       description="用 dstjit serve --saves-root 指向包含 Cluster_* 的目录；也可以先用一份现成存档。"
                     />
+                  ) : filteredList.length === 0 ? (
+                    <EmptyState
+                      icon={<SearchIcon size={32} />}
+                      title="没有匹配的存档"
+                      description={`没有 cluster 名包含 “${search.trim()}”。`}
+                      action={
+                        <Button size="sm" variant="secondary" onClick={() => setSearch('')}>
+                          清空搜索
+                        </Button>
+                      }
+                    />
                   ) : (
                     <div className="flex flex-col gap-1.5">
-                      {list.map((save) => (
+                      {filteredList.map((save, index) => (
                         <SaveRow
                           key={save.cluster}
+                          index={index}
                           save={save}
                           selected={save.cluster === derived}
                           applying={apply.isPending && apply.variables === save.cluster}
                           onSelect={() => setSelected(save.cluster)}
                           onApply={() => apply.mutate(save.cluster)}
+                          onNavigate={focusRow}
                         />
                       ))}
                     </div>
@@ -188,34 +253,13 @@ export function SavesPage() {
                       )}
                     </div>
                   </div>
-                  {effects.motionEnabled ? (
-                    <ScrollStack
-                      useWindowScroll={false}
-                      smoothScroll
-                      snap={false}
-                      className="min-h-0 flex-1 rb-save-stack"
-                      itemDistance={48}
-                      itemStackDistance={12}
-                      stackPosition="8%"
-                      itemScale={0.02}
-                      baseScale={0.96}
-                      dimAmount={0.08}
-                    >
-                      {configPanels.map((panel) => (
-                        <ScrollStackItem key={panel.key} itemClassName="rb-scroll-card">
-                          <SaveConfigPanel cluster={selectedSave.cluster} shard={panel.shard} />
-                        </ScrollStackItem>
-                      ))}
-                    </ScrollStack>
-                  ) : (
-                    <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2">
-                      {configPanels.map((panel) => (
-                        <div key={panel.key} className="rounded-xl border border-line bg-transparent">
-                          <SaveConfigPanel cluster={selectedSave.cluster} shard={panel.shard} />
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2">
+                    {configPanels.map((panel) => (
+                      <div key={panel.key} className="shrink-0 rounded-xl border border-line bg-transparent">
+                        <SaveConfigPanel cluster={selectedSave.cluster} shard={panel.shard} />
+                      </div>
+                    ))}
+                  </div>
                 </Card>
               ) : (
                 <Card enterIndex={1} className="grid min-h-0 place-items-center overflow-hidden">
@@ -235,17 +279,21 @@ export function SavesPage() {
 }
 
 function SaveRow({
+  index,
   save,
   selected,
   applying,
   onSelect,
   onApply,
+  onNavigate,
 }: {
+  index: number
   save: SaveEntry
   selected: boolean
   applying: boolean
   onSelect: () => void
   onApply: () => void
+  onNavigate: (index: number) => void
 }) {
   return (
     <div
@@ -255,7 +303,21 @@ function SaveRow({
       )}
     >
       <div className="flex items-start gap-2 p-2.5">
-        <button type="button" className="min-w-0 flex-1 text-left" onClick={onSelect}>
+        <button
+          type="button"
+          data-save-row={index}
+          className="min-w-0 flex-1 rounded text-left focus-visible:outline-2 focus-visible:outline-offset-2"
+          onClick={onSelect}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              onNavigate(index + 1)
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              onNavigate(index - 1)
+            }
+          }}
+        >
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-sm font-semibold text-ink">{save.cluster}</span>
             {save.active ? <Badge tone="success">ACTIVE</Badge> : null}

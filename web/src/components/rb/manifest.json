@@ -59,6 +59,20 @@
         }
       ]
     },
+    "SpotlightCard": {
+      "variant": "TS-TW",
+      "url": "https://reactbits.dev/r/SpotlightCard-TS-TW.json",
+      "sha256": "ef2fd151095297f09701f6abfcb9797bb7433f76c680260bffe38e5d37578684",
+      "fetchedAt": "2026-12-11T17:23:45.910Z",
+      "deps": [],
+      "registryDeps": [],
+      "files": [
+        {
+          "path": "SpotlightCard/SpotlightCard.tsx",
+          "sha256": "7bfc92a741303bcbc1af53504d8b93928bf23ff62d274e979cf57a431aa8d42f"
+        }
+      ]
+    },
     "StarBorder": {
       "variant": "TS-TW",
       "url": "https://reactbits.dev/r/StarBorder-TS-TW.json",
