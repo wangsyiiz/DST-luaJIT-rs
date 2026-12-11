@@ -46,6 +46,23 @@ export type MetricShard = {
   name: string
   cpu_pct: number
   rss_kb: number
+  /** 按核心拆分；缺省时 CPU 图回退到 shard 总值。 */
+  cores?: MetricCore[]
+}
+
+export type MetricCore = {
+  core: number
+  cpu_pct: number
+}
+
+export type ConnectResponse = {
+  cluster: string
+  world_name: string
+  ip: string
+  port: number
+  command: string
+  max_players: number
+  shard: string
 }
 
 export type MetricsResponse = {

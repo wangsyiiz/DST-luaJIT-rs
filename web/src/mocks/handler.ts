@@ -7,6 +7,7 @@ import {
   clusterValues,
   consoleCmd,
   consoleShards,
+  connectInfo,
   configValues,
   MOCK_ITEMS,
   mockPlayers,
@@ -103,6 +104,11 @@ export async function mockRequest(
   if (group === 'metrics' && method === 'GET') {
     const window = Number(url.searchParams.get('window') ?? 600)
     return ok(metrics(window))
+  }
+
+  if (group === 'connect' && method === 'GET') {
+    const info = connectInfo()
+    return info ? ok(info) : err(404, 'no active instance')
   }
 
   if (group === 'logs' && method === 'GET') {

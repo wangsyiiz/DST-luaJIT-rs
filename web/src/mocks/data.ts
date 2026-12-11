@@ -157,6 +157,18 @@ export function metrics(window: number): MetricsResponse {
           name,
           cpu_pct: Math.max(1, Math.round(cpu * ratio * 10) / 10),
           rss_kb: Math.round(rssKb * ratio),
+          cores: (() => {
+            const shardCpu = Math.max(1, Math.round(cpu * ratio * 10) / 10)
+            const coreCount = names.length === 1 ? 4 : 2
+            return Array.from({ length: coreCount }, (_, core) => {
+              const share = 1 / coreCount
+              const wobble = 1 + 0.35 * Math.sin(i / (7 + core * 3) + core * 1.7)
+              return {
+                core,
+                cpu_pct: Math.max(0.1, Math.round(shardCpu * share * wobble * 10) / 10),
+              }
+            })
+          })(),
         },
       ]
     })
@@ -168,6 +180,22 @@ export function metrics(window: number): MetricsResponse {
     })
   }
   return { samples, interval_s: 1 }
+}
+
+/** /api/connect 的 mock：没有运行中的实例时返回 null（handler 转 404）。 */
+export function connectInfo() {
+  if (!server.running || !server.activeCluster) return null
+  const ip = '127.0.0.1'
+  const port = 10999
+  return {
+    cluster: server.activeCluster,
+    world_name: 'DSTJIT World',
+    ip,
+    port,
+    command: `c_connect("${ip}", ${port})`,
+    max_players: 8,
+    shard: 'Master',
+  }
 }
 
 const LOG_TEMPLATES: Array<[level: string, text: string]> = [

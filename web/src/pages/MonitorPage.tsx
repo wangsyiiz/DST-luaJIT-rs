@@ -2,7 +2,6 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import { useMediaQuery } from '../lib/useMediaQuery'
 import {
   CartesianGrid,
-  Legend,
   Line,
   LineChart,
   ResponsiveContainer,
@@ -119,7 +118,7 @@ export function MonitorPage() {
       />
 
       <div className="min-h-0 flex-1 p-4">
-        <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_minmax(0,1fr)] gap-3 min-[1200px]:grid-cols-[minmax(0,1.4fr)_minmax(340px,0.75fr)] min-[1200px]:grid-rows-1 min-[1400px]:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)_minmax(200px,0.42fr)]">
+        <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_minmax(0,1fr)] gap-3 min-[1200px]:grid-cols-[minmax(0,1.4fr)_minmax(340px,0.75fr)] min-[1200px]:grid-rows-1 min-[1400px]:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)_minmax(330px,0.5fr)]">
           <div
             ref={leftRef}
             className="scroll-slim flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto pr-0.5"
@@ -137,7 +136,7 @@ export function MonitorPage() {
                       id="chart-cpu"
                       enterIndex={0}
                       title="CPU"
-                      subtitle="每个 shard 一条线；相对单核，100% = 一个核跑满"
+                      subtitle="每个核心一条线；相对单核，100% = 一个核跑满"
                       icon={<CpuIcon size={15} />}
                       samples={metrics.data?.samples}
                       dataKey="cpu"
@@ -221,37 +220,116 @@ export function MonitorPage() {
   )
 }
 
-type ChartPoint = Record<string, number | null>
+type ChartPoint = { t: number } & Record<string, number | null>
 
-function chartSeries(samples: MetricSample[]) {
-  const names: string[] = []
+type ChartSeries = {
+  key: string
+  label: string
+  color: string
+  shard: string
+  core?: number
+}
+
+/** 固定 shard 顺序表：已知 shard 的颜色下标永远固定，其余按名字排序追加。 */
+const SHARD_ORDER = ['Master', 'Caves']
+const CORE_COLORS = CHART_COLORS
+
+function shardColor(name: string, ordered: string[]) {
+  const known = SHARD_ORDER.indexOf(name)
+  const index = known >= 0 ? known : SHARD_ORDER.length + ordered.indexOf(name)
+  return CHART_COLORS[Math.max(0, index) % CHART_COLORS.length]
+}
+
+function orderedShardNames(samples: MetricSample[]) {
+  const names = new Set<string>()
   for (const sample of samples) {
-    for (const shard of sample.shards ?? []) {
-      if (!names.includes(shard.name)) names.push(shard.name)
-    }
+    for (const shard of sample.shards ?? []) names.add(shard.name)
   }
-  return names
+  return [...names].sort((left, right) => {
+    const li = SHARD_ORDER.indexOf(left)
+    const ri = SHARD_ORDER.indexOf(right)
+    if (li >= 0 && ri >= 0) return li - ri
+    if (li >= 0) return -1
+    if (ri >= 0) return 1
+    return left.localeCompare(right)
+  })
+}
+
+function formatClock(unixSec: number) {
+  const date = new Date(unixSec * 1000)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+function timeTicks(samples: MetricSample[]) {
+  if (samples.length === 0) return { domain: [0, 1], ticks: [] as number[] }
+  const min = samples[0].t
+  const max = samples[samples.length - 1].t
+  const span = Math.max(0, max - min)
+  const step = span <= 300 ? 60 : span <= 900 ? 300 : 600
+  const ticks: number[] = []
+  for (let t = Math.ceil(min / step) * step; t <= max; t += step) ticks.push(t)
+  if (ticks.length < 2) ticks.push(min, max)
+  const unique = [...new Set(ticks)].sort((left, right) => left - right)
+  return { domain: min === max ? [min - 30, max + 30] : [min, max], ticks: unique }
 }
 
 function useChartData(samples: MetricSample[] | undefined, dataKey: 'cpu' | 'rss') {
   return useMemo(() => {
     const list = samples ?? []
-    const series = chartSeries(list)
-    if (series.length === 0) return { points: [] as ChartPoint[], series }
-    const lastT = list[list.length - 1].t
+    const shardNames = orderedShardNames(list)
+    const hasCores = list.some((sample) =>
+      (sample.shards ?? []).some((shard) => (shard.cores?.length ?? 0) > 0),
+    )
+
+    let series: ChartSeries[] = []
+    if (dataKey === 'rss' || !hasCores) {
+      series = shardNames.map((name) => ({
+        key: name,
+        label: name,
+        color: shardColor(name, shardNames),
+        shard: name,
+      }))
+    } else {
+      for (const shardName of shardNames) {
+        const cores = new Set<number>()
+        for (const sample of list) {
+          const shard = sample.shards?.find((item) => item.name === shardName)
+          for (const core of shard?.cores ?? []) cores.add(core.core)
+        }
+        for (const core of [...cores].sort((left, right) => left - right)) {
+          const key = shardNames.length > 1 ? `${shardName}:c${core}` : `c${core}`
+          series.push({
+            key,
+            label: key,
+            color: CORE_COLORS[core % CORE_COLORS.length],
+            shard: shardName,
+            core,
+          })
+        }
+      }
+    }
+
     const points: ChartPoint[] = list.map((sample) => {
-      const point: ChartPoint = { rel: sample.t - lastT }
-      for (const name of series) {
-        const shard = sample.shards?.find((item) => item.name === name)
-        point[name] = shard
-          ? dataKey === 'cpu'
-            ? Math.round(shard.cpu_pct * 10) / 10
-            : Math.round((shard.rss_kb / 1024) * 10) / 10
-          : null
+      const point: ChartPoint = { t: sample.t }
+      for (const item of series) {
+        const shard = sample.shards?.find((entry) => entry.name === item.shard)
+        if (!shard) {
+          point[item.key] = null
+        } else if (dataKey === 'rss') {
+          point[item.key] = Math.round((shard.rss_kb / 1024) * 10) / 10
+        } else if (item.core !== undefined) {
+          const core = shard.cores?.find((entry) => entry.core === item.core)
+          point[item.key] = core ? Math.round(core.cpu_pct * 10) / 10 : null
+        } else {
+          point[item.key] = Math.round(shard.cpu_pct * 10) / 10
+        }
       }
       return point
     })
-    return { points, series }
+
+    const { domain, ticks } = timeTicks(list)
+    return { points, series, domain, ticks }
   }, [samples, dataKey])
 }
 
@@ -280,7 +358,16 @@ function ChartCard({
   error: string | null
   onRetry: () => void
 }) {
-  const { points, series } = useChartData(samples, dataKey)
+  const { points, series, domain, ticks } = useChartData(samples, dataKey)
+  const [hidden, setHidden] = useState<Set<string>>(() => new Set())
+  const visibleSeries = series.filter((item) => !hidden.has(item.key))
+  const toggleSeries = (key: string) =>
+    setHidden((current) => {
+      const next = new Set(current)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
   const list = samples ?? []
   const last = [...list].reverse().find((sample) => (sample.shards?.length ?? 0) > 0) ?? null
   const latest =
@@ -313,16 +400,39 @@ function ChartCard({
             <ErrorBanner message={error} onRetry={onRetry} />
           </div>
         ) : (
-          <div className="relative h-full min-h-[120px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={points} margin={{ top: 4, right: 12, bottom: 0, left: -8 }}>
+          <div className="flex h-full min-h-[120px] flex-col">
+            {series.length > 0 ? (
+              <div className="scroll-slim mb-1 flex max-h-10 flex-wrap justify-end gap-x-3 gap-y-1 overflow-y-auto pr-1 text-xs text-muted">
+                {series.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => toggleSeries(item.key)}
+                    title={item.label}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 whitespace-nowrap',
+                      hidden.has(item.key) && 'opacity-40',
+                    )}
+                  >
+                    <span
+                      className="inline-block h-[2px] w-3 rounded-full"
+                      style={{ background: item.color }}
+                    />
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <div className="relative min-h-0 flex-1">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={points} margin={{ top: 4, right: 12, bottom: 0, left: -8 }}>
                 <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
                 <XAxis
-                  dataKey="rel"
+                  dataKey="t"
                   type="number"
-                  domain={[-WINDOW_SECONDS, 0]}
-                  ticks={[-600, -450, -300, -150, 0]}
-                  tickFormatter={(value: number) => (value === 0 ? 'now' : `${value}s`)}
+                  domain={domain}
+                  ticks={ticks}
+                  tickFormatter={(value: number) => formatClock(value)}
                   stroke="var(--text-faint)"
                   tick={{ fill: 'var(--text-faint)', fontSize: 11 }}
                   tickLine={false}
@@ -346,7 +456,7 @@ function ChartCard({
                     fontSize: 12,
                     color: 'var(--text)',
                   }}
-                  labelFormatter={(value) => `相对 ${value}s`}
+                  labelFormatter={(value) => formatClock(Number(value))}
                   formatter={(value, name) => [
                     value === null || value === undefined
                       ? '—'
@@ -354,22 +464,13 @@ function ChartCard({
                     String(name),
                   ]}
                 />
-                {series.length > 0 ? (
-                  <Legend
-                    verticalAlign="top"
-                    align="right"
-                    height={22}
-                    iconType="plainline"
-                    wrapperStyle={{ fontSize: 11, color: 'var(--text-muted)' }}
-                  />
-                ) : null}
-                {series.map((name, index) => (
+                {visibleSeries.map((item) => (
                   <Line
-                    key={name}
+                    key={item.key}
                     type="monotone"
-                    dataKey={name}
-                    name={name}
-                    stroke={CHART_COLORS[index % CHART_COLORS.length]}
+                    dataKey={item.key}
+                    name={item.label}
+                    stroke={item.color}
                     strokeWidth={1.7}
                     dot={false}
                     connectNulls={false}
@@ -377,20 +478,21 @@ function ChartCard({
                     activeDot={{ r: 3, stroke: 'var(--surface)', strokeWidth: 2 }}
                   />
                 ))}
-              </LineChart>
-            </ResponsiveContainer>
-            {series.length === 0 ? (
-              <div className="pointer-events-none absolute inset-0 grid place-items-center">
-                <span
-                  className={cn(
-                    'rounded-md border border-line bg-canvas/80 px-2.5 py-1 text-sm text-faint',
-                    pending && 'animate-pulse-soft',
-                  )}
-                >
-                  {pending ? '读取采样中…' : '暂无 shard 采样；启动实例后按 shard 显示折线'}
-                </span>
-              </div>
-            ) : null}
+                </LineChart>
+              </ResponsiveContainer>
+              {series.length === 0 ? (
+                <div className="pointer-events-none absolute inset-0 grid place-items-center">
+                  <span
+                    className={cn(
+                      'rounded-md border border-line bg-canvas/80 px-2.5 py-1 text-sm text-faint',
+                      pending && 'animate-pulse-soft',
+                    )}
+                  >
+                    {pending ? '读取采样中…' : '暂无 shard 采样；启动实例后按 shard 显示折线'}
+                  </span>
+                </div>
+              ) : null}
+            </div>
           </div>
         )}
       </div>

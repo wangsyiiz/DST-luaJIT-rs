@@ -6,6 +6,7 @@ import type {
   ConsoleCmdRequest,
   ConsoleCmdResponse,
   ConsoleShardsResponse,
+  ConnectResponse,
   DeleteModResponse,
   HealthResponse,
   ItemsResponse,
@@ -59,6 +60,10 @@ export const api = {
 
   consoleShards(signal?: AbortSignal) {
     return request<ConsoleShardsResponse>('GET', '/api/console/shards', { signal })
+  },
+
+  connect(signal?: AbortSignal) {
+    return request<ConnectResponse>('GET', '/api/connect', { signal })
   },
 
   consoleCmd(body: ConsoleCmdRequest) {

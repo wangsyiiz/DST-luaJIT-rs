@@ -1,9 +1,16 @@
-import { useMemo, useState, type ReactNode } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSavesQuery, useStateQuery } from '../../app/queries'
-import { ArchiveIcon, PlayIcon, PowerIcon, StopIcon } from '../../components/icons'
+import {
+  ArchiveIcon,
+  CheckIcon,
+  CopyIcon,
+  PlayIcon,
+  PowerIcon,
+  StopIcon,
+} from '../../components/icons'
 import { Badge, StatusDot } from '../../components/ui/Badge'
-import { Button } from '../../components/ui/Button'
+import { Button, IconButton } from '../../components/ui/Button'
 import { Card, CardHeader } from '../../components/ui/Card'
 import { Dialog } from '../../components/ui/Dialog'
 import { Checkbox, TextInput } from '../../components/ui/Field'
@@ -13,7 +20,7 @@ import { toast } from '../../components/ui/toast'
 import { ApiError, describeError } from '../../lib/api/client'
 import { api } from '../../lib/api/endpoints'
 import { resolveCssColor } from '../../lib/cssColor'
-import { formatMB, formatUnixTime, formatUptime } from '../../lib/format'
+import { cn, formatMB, formatUnixTime, formatUptime } from '../../lib/format'
 import { useEffects } from '../../app/effects'
 import { useIsDark } from '../../app/useIsDark'
 import StarBorder from '../../components/rb/StarBorder/StarBorder'
@@ -65,6 +72,13 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
   const state = useStateQuery()
   const savesQuery = useSavesQuery()
   const { activeCluster, shards, selected, toggle, selectAll, loading } = useShardSelection()
+  const connect = useQuery({
+    queryKey: ['connect', activeCluster],
+    queryFn: ({ signal }) => api.connect(signal),
+    enabled: activeCluster !== null,
+    retry: false,
+  })
+  const connectInfo = connect.isSuccess ? (connect.data ?? null) : null
   const [vmOverride, setVmOverride] = useState<Vm | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirmStop, setConfirmStop] = useState(false)
@@ -74,6 +88,22 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
   const [applyNotice, setApplyNotice] = useState<{ tone: 'success' | 'warn'; text: string } | null>(
     null,
   )
+  const [copied, setCopied] = useState(false)
+  const copyTimer = useRef<number | undefined>(undefined)
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), [])
+
+  async function copyConnectCommand() {
+    if (!connectInfo) return
+    try {
+      await navigator.clipboard.writeText(connectInfo.command)
+      setCopied(true)
+      window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopied(false), 2000)
+    } catch {
+      toast.error('复制失败')
+    }
+  }
 
   const running = state.data?.running ?? false
   const activeEntry = savesQuery.data?.find((save) => save.cluster === activeCluster) ?? null
@@ -143,11 +173,56 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
   }
 
   return (
-    <Card
-      glow={false}
-      enterIndex={enterIndex}
-      className="flex h-full min-h-0 flex-col overflow-hidden"
+    <div
+      className={cn(
+        'grid h-full min-h-0 gap-3',
+        connectInfo
+          ? 'grid-rows-[auto_auto] content-start overflow-y-auto min-[1200px]:grid-cols-[minmax(180px,0.6fr)_minmax(0,1.4fr)] min-[1200px]:grid-rows-1 min-[1200px]:content-normal min-[1200px]:overflow-visible'
+          : 'grid-rows-1',
+      )}
     >
+      {connectInfo ? (
+        <Card
+          glow={false}
+          enterIndex={enterIndex}
+          className="flex min-h-[160px] flex-col overflow-hidden min-[1200px]:min-h-0"
+        >
+          <CardHeader title="当前存档" subtitle={connectInfo.cluster} />
+          <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 text-xs text-faint">世界名</span>
+              <span className="min-w-0 truncate text-sm text-ink" title={connectInfo.world_name}>
+                {connectInfo.world_name}
+              </span>
+            </div>
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 text-xs text-faint">连接命令</span>
+              <code
+                className="min-w-0 flex-1 truncate font-mono text-sm text-ink"
+                title={connectInfo.command}
+              >
+                {connectInfo.command}
+              </code>
+              <IconButton
+                label={copied ? '已复制' : '复制连接命令'}
+                onClick={() => void copyConnectCommand()}
+              >
+                {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+              </IconButton>
+            </div>
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 text-xs text-faint">最大玩家数</span>
+              <span className="text-sm text-ink">{connectInfo.max_players}</span>
+            </div>
+          </div>
+        </Card>
+      ) : null}
+
+      <Card
+        glow={false}
+        enterIndex={enterIndex}
+        className="flex h-full min-h-[280px] flex-col overflow-hidden min-[1200px]:min-h-0"
+      >
       <CardHeader
         title={
           <span className="inline-flex items-center gap-2">
@@ -405,6 +480,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
           将停止：<span className="font-mono text-ink">{selected.join(', ') || '—'}</span>
         </p>
       </Dialog>
-    </Card>
+      </Card>
+    </div>
   )
 }
