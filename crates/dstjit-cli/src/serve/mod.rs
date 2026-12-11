@@ -17,6 +17,7 @@ mod plugins;
 mod process;
 mod save_config;
 mod saves;
+mod scheduler;
 mod state;
 mod static_files;
 
@@ -67,12 +68,20 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
         opts.history
     };
     let saves_root = opts.saves_root.clone().unwrap_or_else(saves::default_root);
+    let dir = absolutize(&opts.dir);
+    let scheduler = scheduler::Scheduler::load(
+        crate::util::ServerPaths::new(&dir)
+            .lib
+            .join("schedules.json"),
+    );
     let state: AppState = Arc::new(ConsoleState::new(
-        absolutize(&opts.dir),
+        dir,
+        scheduler.clone(),
         absolutize(&saves_root),
         opts.static_dir.as_deref().map(absolutize),
         history,
     ));
+    scheduler.spawn_loop(state.clone());
     metrics::spawn_sampler(state.clone());
 
     let mut router = api::router();

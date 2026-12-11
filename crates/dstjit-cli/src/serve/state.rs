@@ -18,6 +18,8 @@ pub type Router = axum::Router<AppState>;
 pub struct ConsoleState {
     /// 服务器根目录。
     pub dir: PathBuf,
+    /// 定时任务。
+    pub scheduler: Arc<crate::serve::scheduler::Scheduler>,
     /// 存档根目录（`Cluster_*` 所在目录）。
     pub saves_root: PathBuf,
     /// 前端 `dist` 目录（可空）。
@@ -121,12 +123,14 @@ struct MetricsRing {
 impl ConsoleState {
     pub fn new(
         dir: PathBuf,
+        scheduler: Arc<crate::serve::scheduler::Scheduler>,
         saves_root: PathBuf,
         static_dir: Option<PathBuf>,
         history: usize,
     ) -> Self {
         Self {
             dir,
+            scheduler,
             saves_root,
             static_dir,
             history: history.max(1),

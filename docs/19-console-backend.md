@@ -44,6 +44,11 @@ dstjit serve --dir /srv/dst \
 | POST | `/api/players/give` | `{userid, prefab, count?, shard?}` | `{result, userid, prefab, count, shard}` |
 | POST | `/api/players/kick` | `{userid, shard?}` | `{result, userid, shard}` |
 | GET | `/api/items` | - | `{count, items:[...]}`（详见 docs/24） |
+| GET | `/api/schedules` | - | `{schedules:[...]}`（详见 docs/25） |
+| POST | `/api/schedules` | `{name, cron, script, target, enabled?}` | 新记录 |
+| PUT/DELETE | `/api/schedules/{id}` | 部分字段 / - | 记录 / `{ok:true}` |
+| POST | `/api/schedules/{id}/run` | - | `{status, error}` |
+| GET | `/api/schedules/preview?cron=&count=3` | - | `{next:[unix,...]}` |
 | GET | `/api/plugins` | - | `{plugins:[]}`（v1 无插件） |
 
 ### 状态字段

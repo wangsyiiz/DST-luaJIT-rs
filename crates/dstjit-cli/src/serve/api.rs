@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
@@ -11,7 +11,7 @@ use crate::serve::error::ApiError;
 use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
 use crate::serve::{
-    config_api, console, items, mods, players, plugins, save_config, saves, static_files,
+    config_api, console, items, mods, players, plugins, save_config, saves, scheduler, static_files,
 };
 
 pub fn router() -> StateRouter {
@@ -46,6 +46,13 @@ pub fn router() -> StateRouter {
         .route("/api/players/give", post(give_item))
         .route("/api/players/kick", post(kick_player))
         .route("/api/items", get(list_items))
+        .route("/api/schedules", get(list_schedules).post(create_schedule))
+        .route("/api/schedules/preview", get(preview_schedules))
+        .route(
+            "/api/schedules/{id}",
+            put(update_schedule).delete(delete_schedule),
+        )
+        .route("/api/schedules/{id}/run", post(run_schedule))
         .route("/api/plugins", get(list_plugins))
         .route("/", get(static_files::index))
         .fallback(static_files::fallback)
@@ -288,6 +295,56 @@ async fn kick_player(
 
 async fn list_items() -> Result<Json<Value>, ApiError> {
     Ok(Json(items::value()?))
+}
+
+async fn list_schedules(State(state): State<AppState>) -> Json<Value> {
+    Json(state.scheduler.list())
+}
+
+async fn create_schedule(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.scheduler.create(&body)?))
+}
+
+async fn update_schedule(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.scheduler.update(&id, &body)?))
+}
+
+async fn delete_schedule(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.scheduler.delete(&id)?))
+}
+
+async fn run_schedule(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let state = state.clone();
+    let result = tokio::task::spawn_blocking(move || state.scheduler.run_now(&state, &id))
+        .await
+        .map_err(|e| ApiError::internal(format!("run schedule task failed: {e}")))??;
+    Ok(Json(result))
+}
+
+async fn preview_schedules(
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let cron = query.get("cron").map(String::as_str).unwrap_or("");
+    let count = match query.get("count") {
+        None => 3,
+        Some(value) => value
+            .parse::<usize>()
+            .map_err(|_| ApiError::bad_request("count must be an integer"))?,
+    };
+    Ok(Json(scheduler::Scheduler::preview(cron, count)?))
 }
 
 fn string_field(body: &Value, key: &str) -> Option<String> {

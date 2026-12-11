@@ -1663,3 +1663,254 @@ fn items_api_reads_catalog_and_reports_missing() {
     assert_eq!(status, 200, "{body}");
     assert!(json_body(&body)["count"].as_u64().is_some_and(|n| n > 1000));
 }
+
+#[test]
+fn schedules_crud_preview_and_persistence() {
+    let fixture = Fixture::new_bare("schedules");
+    fixture.add_cluster(
+        "Cluster_Sched",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[("Master", true, "[SHARD]\nis_master = true\n")],
+    );
+    let server = fixture.server();
+    let saves_root = fixture.saves_root();
+    {
+        let serve = Serve::spawn(&server, &saves_root, &[]);
+        let (status, body) = serve.http(
+            "POST",
+            "/api/schedules",
+            Some(
+                r#"{"name":"每天凌晨存档","cron":"0 4 * * *","script":"c_save()","target":{"shard":"master"},"enabled":true}"#,
+            ),
+        );
+        assert_eq!(status, 200, "{body}");
+        let created = json_body(&body);
+        let id = created["id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("sch_"), "{created}");
+        assert_eq!(id.len(), 12, "{created}");
+        assert_eq!(created["type"], "lua");
+        assert!(created["next_run"].as_i64().is_some_and(|t| t > 0));
+        assert_eq!(created["last_run"], Value::Null);
+
+        let (status, body) = serve.http("GET", "/api/schedules", None);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(json_body(&body)["schedules"].as_array().unwrap().len(), 1);
+
+        let (status, body) = serve.http(
+            "PUT",
+            &format!("/api/schedules/{id}"),
+            Some(r#"{"name":"改名","cron":"*/5 * * * *","enabled":false}"#),
+        );
+        assert_eq!(status, 200, "{body}");
+        let updated = json_body(&body);
+        assert_eq!(updated["name"], "改名");
+        assert_eq!(updated["cron"], "*/5 * * * *");
+        assert_eq!(updated["enabled"], false);
+        assert_eq!(updated["next_run"], Value::Null);
+        assert!(updated["updated_at"].as_i64().is_some());
+
+        let (status, body) = serve.http(
+            "PUT",
+            &format!("/api/schedules/{id}"),
+            Some(r#"{"enabled":true}"#),
+        );
+        assert_eq!(status, 200, "{body}");
+        let updated = json_body(&body);
+        assert_eq!(updated["enabled"], true);
+        assert!(updated["next_run"].as_i64().is_some_and(|t| t > 0));
+        assert_eq!(updated["script"], "c_save()");
+
+        for payload in [
+            r#"{"name":"bad","cron":"not a cron","script":"c_save()","target":{"shard":"master"}}"#,
+            r#"{"name":"bad","cron":"","script":"c_save()","target":{"shard":"master"}}"#,
+            r#"{"name":"bad","cron":"0 4 * * *","script":"c_save()","target":{"shard":"master"},"type":"shell"}"#,
+            r#"{"name":"","cron":"0 4 * * *","script":"c_save()","target":{"shard":"master"}}"#,
+        ] {
+            let (status, body) = serve.http("POST", "/api/schedules", Some(payload));
+            assert_eq!(status, 400, "{payload} -> {body}");
+        }
+
+        let (status, body) = serve.http(
+            "GET",
+            "/api/schedules/preview?cron=0%204%20*%20*%20*&count=3",
+            None,
+        );
+        assert_eq!(status, 200, "{body}");
+        let next = json_body(&body)["next"].as_array().cloned().unwrap();
+        assert_eq!(next.len(), 3);
+        let times: Vec<i64> = next.iter().map(|t| t.as_i64().unwrap()).collect();
+        assert!(times[0] < times[1] && times[1] < times[2], "{times:?}");
+
+        let (status, _) = serve.http(
+            "GET",
+            "/api/schedules/preview?cron=*%20*%20*%20*&count=11",
+            None,
+        );
+        assert_eq!(status, 400);
+        let (status, body) = serve.http("GET", "/api/schedules/preview?cron=bad&count=3", None);
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(json_body(&body)["error"], "invalid cron");
+
+        let (status, _) = serve.http("DELETE", &format!("/api/schedules/{id}"), None);
+        assert_eq!(status, 200);
+        let (_, body) = serve.http("GET", "/api/schedules", None);
+        assert_eq!(json_body(&body)["schedules"].as_array().unwrap().len(), 0);
+
+        let (status, body) = serve.http(
+            "POST",
+            "/api/schedules",
+            Some(
+                r#"{"name":"持久化","cron":"0 4 * * *","script":"c_save()","target":{"shard":"master"}}"#,
+            ),
+        );
+        assert_eq!(status, 200, "{body}");
+    }
+
+    let serve = Serve::spawn(&server, &saves_root, &[]);
+    let (status, body) = serve.http("GET", "/api/schedules", None);
+    assert_eq!(status, 200, "{body}");
+    let list = json_body(&body)["schedules"].as_array().cloned().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["name"], "持久化");
+    assert!(list[0]["next_run"].as_i64().is_some());
+}
+
+#[test]
+fn schedules_run_now_skipped_disabled_and_triggered() {
+    let fixture = Fixture::new_bare("schedrun");
+    fixture.add_cluster(
+        "Cluster_Sched",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[
+            ("Master", true, "[SHARD]\nis_master = true\n"),
+            ("Caves", false, "[SHARD]\nis_master = false\n"),
+        ],
+    );
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Sched/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master","Caves"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    let master_fifo = lib.join("console.Cluster_Sched.Master");
+    mkfifo(&master_fifo);
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/schedules",
+        Some(
+            r#"{"name":"run-now","cron":"0 4 * * *","script":"local x=1\nc_save();","target":{"shard":"master"}}"#,
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let run_id = json_body(&body)["id"].as_str().unwrap().to_string();
+    let next_before = json_body(&body)["next_run"].as_i64();
+
+    let reader = read_fifo_once(master_fifo.clone());
+    thread::sleep(Duration::from_millis(100));
+    let (status, body) = serve.http("POST", &format!("/api/schedules/{run_id}/run"), Some("{}"));
+    assert_eq!(status, 200, "{body}");
+    let run_result = json_body(&body);
+    assert_eq!(run_result["status"], "ok");
+    assert_eq!(run_result["error"], Value::Null);
+    assert_eq!(reader.join().unwrap(), "local x=1; c_save()\n");
+
+    let (_, body) = serve.http("GET", "/api/schedules", None);
+    let record = json_body(&body)["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == run_id)
+        .cloned()
+        .unwrap();
+    assert_eq!(record["last_run"]["status"], "ok");
+    assert_eq!(record["next_run"].as_i64(), next_before);
+
+    // Caves 没有 FIFO：run-now 记 skipped。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/schedules",
+        Some(
+            r#"{"name":"missing-channel","cron":"0 4 * * *","script":"c_save()","target":{"shard":"Caves"}}"#,
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let missing_id = json_body(&body)["id"].as_str().unwrap().to_string();
+    let (status, body) = serve.http(
+        "POST",
+        &format!("/api/schedules/{missing_id}/run"),
+        Some("{}"),
+    );
+    assert_eq!(status, 200, "{body}");
+    let result = json_body(&body);
+    assert_eq!(result["status"], "skipped");
+    assert_eq!(result["error"], "console channel not found");
+    let (_, body) = serve.http("GET", "/api/schedules", None);
+    let record = json_body(&body)["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == missing_id)
+        .cloned()
+        .unwrap();
+    assert_eq!(record["last_run"]["status"], "skipped");
+    assert_eq!(record["last_run"]["error"], "console channel not found");
+
+    // disabled 的每秒任务不应触发。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/schedules",
+        Some(
+            r#"{"name":"disabled","cron":"* * * * * *","script":"c_save()","target":{"shard":"master"},"enabled":false}"#,
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let disabled_id = json_body(&body)["id"].as_str().unwrap().to_string();
+    thread::sleep(Duration::from_millis(2100));
+    let (_, body) = serve.http("GET", "/api/schedules", None);
+    let record = json_body(&body)["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == disabled_id)
+        .cloned()
+        .unwrap();
+    assert_eq!(record["last_run"], Value::Null);
+
+    // 每秒任务在 ~2s 内触发并更新 next_run。
+    spawn_silent_responder(master_fifo.clone());
+    thread::sleep(Duration::from_millis(100));
+    let (status, body) = serve.http(
+        "POST",
+        "/api/schedules",
+        Some(
+            r#"{"name":"every-second","cron":"* * * * * *","script":"c_save()","target":{"shard":"master"}}"#,
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let every_id = json_body(&body)["id"].as_str().unwrap().to_string();
+    let triggered = wait_for_json(&serve, "/api/schedules", Duration::from_secs(4), |value| {
+        value["schedules"]
+            .as_array()
+            .and_then(|list| {
+                list.iter()
+                    .find(|record| record["id"].as_str() == Some(every_id.as_str()))
+            })
+            .is_some_and(|record| record["last_run"].is_object())
+    });
+    let record = triggered["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"].as_str() == Some(every_id.as_str()))
+        .cloned()
+        .unwrap();
+    assert_eq!(record["last_run"]["status"], "ok");
+    assert!(record["next_run"].as_i64().is_some_and(|t| t > 0));
+}
