@@ -76,7 +76,9 @@ class Slot:
     def cb(self, L, reqp, out, out_len, ud):
         self.calls += 1
         req = reqp.contents
-        self.req = req
+        # `req` points at the C callback's stack frame; snapshot it before
+        # returning or later field reads are stale (layout/argv dependent).
+        self.req = Req.from_buffer_copy(reqp.contents)
         self.source = ctypes.string_at(req.source, req.source_len) if req.source else b""
         self.chunkname = ctypes.string_at(req.chunkname, req.chunkname_len) if req.chunkname else b""
         if self.ret == 0:
