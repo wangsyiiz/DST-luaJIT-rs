@@ -5,6 +5,8 @@ import {
   DOCTOR,
   clusterSchema,
   clusterValues,
+  consoleCmd,
+  consoleShards,
   configValues,
   logs,
   metrics,
@@ -103,6 +105,19 @@ export async function mockRequest(
     return ok(logs(shard, lines))
   }
 
+  if (group === 'console' && rest[0] === 'shards' && method === 'GET') {
+    return ok(consoleShards())
+  }
+
+  if (group === 'console' && rest[0] === 'cmd' && method === 'POST') {
+    const record = (body ?? {}) as Record<string, unknown>
+    const text = typeof record.text === 'string' ? record.text : ''
+    const shard = typeof record.shard === 'string' ? record.shard : ''
+    const result = consoleCmd(text, shard)
+    if ('error' in result) return err(result.error.status, result.error.message)
+    return ok(result.result)
+  }
+
   if (group === 'server' && rest[0] === 'start' && method === 'POST') {
     const record = (body ?? {}) as Record<string, unknown>
     if (!server.activeCluster) return err(409, 'select a save first')
@@ -151,6 +166,8 @@ export async function mockRequest(
           installed: false,
         }
         server.mods.push(mod)
+      } else {
+        mod.installed = true
       }
       if (enable) for (const target of targets) mod.enabled[target] = true
       return ok({ ...mod, enabled_now: enable ? targets : [] })

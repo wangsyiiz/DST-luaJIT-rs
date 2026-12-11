@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useActiveSaveQuery, useSavesQuery } from '../app/queries'
-import { PuzzleIcon, RefreshIcon, TrashIcon } from '../components/icons'
+import { DownloadIcon, PuzzleIcon, RefreshIcon, TrashIcon } from '../components/icons'
 import { Badge } from '../components/ui/Badge'
 import { Button, IconButton } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
@@ -40,6 +40,8 @@ export function ModsPage() {
   const [addError, setAddError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<ModRecord | null>(null)
   const [purge, setPurge] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [downloadingId, setDownloadingId] = useState<string | null>(null)
 
   const effectivePicked = picked.filter((name) => shards.includes(name))
   const targets = enable ? (allShards ? ['all'] : effectivePicked) : []
@@ -85,7 +87,18 @@ export function ModsPage() {
       setPurge(false)
       await queryClient.invalidateQueries({ queryKey: ['mods'] })
     },
-    onError: (error) => setAddError(describeError(error)),
+    onError: (error) => setDeleteError(describeError(error)),
+  })
+
+  const download = useMutation({
+    mutationFn: (mod: ModRecord) => api.addMod({ id: mod.id, enable: false }),
+    onMutate: (mod) => setDownloadingId(mod.id),
+    onSuccess: async (result) => {
+      toast.success(`已安装 ${result.id}`)
+      await queryClient.invalidateQueries({ queryKey: ['mods'] })
+    },
+    onError: (error) => toast.error(`下载失败：${describeError(error)}`),
+    onSettled: () => setDownloadingId(null),
   })
 
   function submitAdd() {
@@ -129,16 +142,17 @@ export function ModsPage() {
 
           <Card className="overflow-hidden">
             <CardHeader title="新增模组" subtitle="写 setup 登记；enable=true 时同时写选中 shard 的 override" />
-            <div className="grid gap-3 p-3.5 md:grid-cols-[minmax(0,1fr)_auto]">
-              <div className="grid gap-3">
-                <Field
-                  label="modid / 创意工坊 URL"
-                  error={addError}
-                  hint="例如 378160973 或 https://steamcommunity.com/sharedfiles/filedetails/?id=378160973"
-                >
+            <div className="grid gap-3 p-3.5">
+              <Field
+                label="modid / 创意工坊 URL"
+                error={addError}
+                hint="例如 378160973 或 https://steamcommunity.com/sharedfiles/filedetails/?id=378160973"
+              >
+                <div className="flex flex-wrap items-center gap-2">
                   <TextInput
                     value={modid}
                     placeholder="378160973"
+                    className="min-w-[220px] flex-1"
                     onChange={(event) => {
                       setModid(event.target.value)
                       setAddError(null)
@@ -147,51 +161,48 @@ export function ModsPage() {
                       if (event.key === 'Enter') submitAdd()
                     }}
                   />
-                </Field>
-                <div className="flex flex-wrap items-center gap-4">
-                  <label className="flex items-center gap-2 text-sm text-ink">
-                    <Toggle checked={enable} onChange={setEnable} label="添加后启用" />
-                    添加后启用
-                  </label>
-                  <Checkbox
-                    checked={allShards}
-                    onChange={(next) => {
-                      setAllShards(next)
-                      if (next) setPicked([])
-                    }}
-                    label="全部 shard"
-                    disabled={!enable}
-                  />
-                  <div className={cn('flex flex-wrap items-center gap-3', !enable && 'opacity-50')}>
-                    {shards.map((name) => (
-                      <Checkbox
-                        key={name}
-                        checked={allShards || effectivePicked.includes(name)}
-                        disabled={!enable || allShards}
-                        onChange={(next) => {
-                          setAllShards(false)
-                          setPicked((prev) =>
-                            next
-                              ? [...new Set([...prev, name])]
-                              : prev.filter((item) => item !== name),
-                          )
-                        }}
-                        label={name}
-                      />
-                    ))}
-                  </div>
+                  <Button
+                    variant="primary"
+                    loading={add.isPending}
+                    onClick={submitAdd}
+                    disabled={modid.trim() === ''}
+                  >
+                    添加
+                  </Button>
                 </div>
-              </div>
-              <div className="flex items-start md:items-center">
-                <Button
-                  variant="primary"
-                  loading={add.isPending}
-                  onClick={submitAdd}
-                  disabled={modid.trim() === ''}
-                  className="w-full md:w-auto"
-                >
-                  添加
-                </Button>
+              </Field>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex items-center gap-2 text-sm text-ink">
+                  <Toggle checked={enable} onChange={setEnable} label="添加后启用" />
+                  添加后启用
+                </label>
+                <Checkbox
+                  checked={allShards}
+                  onChange={(next) => {
+                    setAllShards(next)
+                    if (next) setPicked([])
+                  }}
+                  label="全部 shard"
+                  disabled={!enable}
+                />
+                <div className={cn('flex flex-wrap items-center gap-3', !enable && 'opacity-50')}>
+                  {shards.map((name) => (
+                    <Checkbox
+                      key={name}
+                      checked={allShards || effectivePicked.includes(name)}
+                      disabled={!enable || allShards}
+                      onChange={(next) => {
+                        setAllShards(false)
+                        setPicked((prev) =>
+                          next
+                            ? [...new Set([...prev, name])]
+                            : prev.filter((item) => item !== name),
+                        )
+                      }}
+                      label={name}
+                    />
+                  ))}
+                </div>
               </div>
             </div>
           </Card>
@@ -248,8 +259,7 @@ export function ModsPage() {
                                 {shard} {mod.enabled[shard] ? '开' : '关'}
                               </span>
                             ))}
-                            {Object.keys(mod.enabled).length === 0 &&
-                            (shards.length === 0 ? true : shards.length === 0) ? (
+                            {Object.keys(mod.enabled).length === 0 && shards.length === 0 ? (
                               <span className="text-xs text-faint">—</span>
                             ) : null}
                           </div>
@@ -260,18 +270,30 @@ export function ModsPage() {
                           </Badge>
                         </td>
                         <td className="px-3 py-2 text-right">
-                          <Button
-                            size="sm"
-                            variant="danger"
-                            icon={<TrashIcon size={13} />}
-                            onClick={() => {
-                              setDeleting(mod)
-                              setPurge(false)
-                              setAddError(null)
-                            }}
-                          >
-                            删除
-                          </Button>
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={<DownloadIcon size={13} />}
+                              loading={downloadingId === mod.id}
+                              disabled={mod.installed || downloadingId !== null}
+                              onClick={() => download.mutate(mod)}
+                            >
+                              {mod.installed ? '已下载' : '下载'}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              icon={<TrashIcon size={13} />}
+                              onClick={() => {
+                                setDeleting(mod)
+                                setPurge(false)
+                                setDeleteError(null)
+                              }}
+                            >
+                              删除
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -282,9 +304,9 @@ export function ModsPage() {
           </Card>
 
           <p className="text-xs text-faint">
-            新增只写 <code className="font-mono">dedicated_server_mods_setup.lua</code> 与{' '}
-            <code className="font-mono">modoverrides.lua</code> 的 enabled；下载仍由{' '}
-            <code className="font-mono">dstjit mod add</code> 完成。
+            新增写 <code className="font-mono">dedicated_server_mods_setup.lua</code> 与{' '}
+            <code className="font-mono">modoverrides.lua</code> 的 enabled；每行「下载」调用{' '}
+            <code className="font-mono">POST /api/mods/add {"{id, enable:false}"}</code>，只安装不启用。
           </p>
         </div>
       </div>
@@ -310,6 +332,7 @@ export function ModsPage() {
         }
       >
         <div className="grid gap-3">
+          {deleteError ? <ErrorBanner message={deleteError} /> : null}
           <div className="rounded-lg border border-line bg-raised px-3 py-2">
             <p className="font-mono text-sm text-ink">{deleting?.id}</p>
             <p className="mt-0.5 text-sm text-muted">{deleting?.name || '（无名字）'}</p>

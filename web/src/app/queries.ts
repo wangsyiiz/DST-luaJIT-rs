@@ -53,6 +53,14 @@ export function useLogsQuery(shard: string | null, lines = 200) {
   })
 }
 
+export function useConsoleShardsQuery() {
+  return useQuery({
+    queryKey: ['console-shards'],
+    queryFn: ({ signal }) => api.consoleShards(signal),
+    refetchInterval: 2000,
+  })
+}
+
 export function useConfigQuery() {
   return useQuery({
     queryKey: ['config'],

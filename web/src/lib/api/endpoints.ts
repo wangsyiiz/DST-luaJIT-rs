@@ -3,6 +3,9 @@ import type {
   ActiveSaveResponse,
   ApplySaveResponse,
   ConfigValuesResponse,
+  ConsoleCmdRequest,
+  ConsoleCmdResponse,
+  ConsoleShardsResponse,
   DeleteModResponse,
   HealthResponse,
   JsonValue,
@@ -42,6 +45,14 @@ export const api = {
       query: { shard, lines },
       signal,
     })
+  },
+
+  consoleShards(signal?: AbortSignal) {
+    return request<ConsoleShardsResponse>('GET', '/api/console/shards', { signal })
+  },
+
+  consoleCmd(body: ConsoleCmdRequest) {
+    return request<ConsoleCmdResponse>('POST', '/api/console/cmd', { body })
   },
 
   start(body: StartRequest) {

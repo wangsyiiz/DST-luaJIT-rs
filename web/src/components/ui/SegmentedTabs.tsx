@@ -1,6 +1,13 @@
 import { cn } from '../../lib/format'
+import { StatusDot, type Tone } from './Badge'
 
-export type TabItem = { value: string; label: string; badge?: string }
+export type TabItem = {
+  value: string
+  label: string
+  badge?: string
+  dot?: Extract<Tone, 'success' | 'neutral' | 'warn' | 'danger' | 'info'>
+  pulse?: boolean
+}
 
 export function SegmentedTabs({
   items,
@@ -36,12 +43,17 @@ export function SegmentedTabs({
             className={cn(
               'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm whitespace-nowrap transition-colors',
               active
-                ? 'bg-surface text-ink shadow-sm'
+                ? 'bg-accent font-medium text-on-accent shadow-sm'
                 : 'text-muted hover:bg-hover hover:text-ink',
             )}
           >
+            {item.dot ? <StatusDot tone={item.dot} pulse={item.pulse} /> : null}
             {item.label}
-            {item.badge ? <span className="text-xs text-faint">{item.badge}</span> : null}
+            {item.badge ? (
+              <span className={cn('text-xs', active ? 'text-on-accent/70' : 'text-faint')}>
+                {item.badge}
+              </span>
+            ) : null}
           </button>
         )
       })}

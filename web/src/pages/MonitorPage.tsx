@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import {
   Area,
   AreaChart,
@@ -8,7 +8,12 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { useMetricsQuery, useSavesQuery, useStateQuery, useActiveSaveQuery, shardNames, useLogsQuery } from '../app/queries'
+import {
+  useActiveSaveQuery,
+  useMetricsQuery,
+  useSavesQuery,
+  useStateQuery,
+} from '../app/queries'
 import {
   ClockIcon,
   CpuIcon,
@@ -18,12 +23,12 @@ import {
   TerminalIcon,
 } from '../components/icons'
 import { Badge, StatusDot } from '../components/ui/Badge'
-import { Button, IconButton } from '../components/ui/Button'
+import { Button } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
-import { SegmentedTabs } from '../components/ui/SegmentedTabs'
-import { EmptyState, ErrorBanner, ErrorState, SkeletonRows } from '../components/ui/State'
-import { Toggle } from '../components/ui/Field'
+import { ErrorBanner, ErrorState } from '../components/ui/State'
+import { ControlConsole } from '../features/control/ControlConsole'
+import { LogsPanel } from '../features/monitor/LogsPanel'
 import { describeError } from '../lib/api/client'
 import type { MetricSample } from '../lib/api/types'
 import { cn, formatDuration, formatNumber, formatUnixTime } from '../lib/format'
@@ -37,18 +42,13 @@ export function MonitorPage() {
   const active = useActiveSaveQuery()
 
   const activeCluster = active.data ?? null
-  const shards = useMemo(
-    () => shardNames(saves.data, state.data?.pids, activeCluster),
-    [saves.data, state.data?.pids, activeCluster],
-  )
-  const [selectedShard, setSelectedShard] = useState<string | null>(null)
-  const shard = selectedShard && shards.includes(selectedShard) ? selectedShard : (shards[0] ?? null)
-  const logs = useLogsQuery(shard)
+  const statusCluster = activeCluster ?? state.data?.cluster ?? null
+  const running = state.data?.running ?? false
 
   if (state.error && !state.data) {
     return (
       <div className="flex h-full flex-col">
-        <PageHeader eyebrow="Monitor" title="监控" description="实例状态、CPU / RSS 与最近日志" />
+        <PageHeader eyebrow="Monitor" title="监控" description="实例状态、CPU / RSS、启停与日志" />
         <div className="min-h-0 flex-1 p-4">
           <ErrorState message={describeError(state.error)} onRetry={() => void state.refetch()} />
         </div>
@@ -56,14 +56,12 @@ export function MonitorPage() {
     )
   }
 
-  const running = state.data?.running ?? false
-
   return (
     <div className="flex h-full flex-col">
       <PageHeader
         eyebrow="Monitor"
         title="监控"
-        description="实例状态、CPU / RSS 与最近日志；状态与指标每秒刷新。"
+        description="状态、CPU / RSS、启停控制与日志；状态与指标每秒刷新。"
         actions={
           <>
             <Badge tone={running ? 'success' : 'neutral'}>
@@ -72,12 +70,14 @@ export function MonitorPage() {
             </Badge>
             <Button
               size="sm"
-              variant="ghost"
+              variant="secondary"
               loading={state.isFetching}
               icon={<RefreshIcon size={13} />}
               onClick={() => {
                 void state.refetch()
                 void metrics.refetch()
+                void active.refetch()
+                void saves.refetch()
               }}
             >
               刷新
@@ -86,88 +86,94 @@ export function MonitorPage() {
         }
       />
 
-      <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4">
-        <div className="mx-auto flex max-w-[1500px] flex-col gap-3">
-          {state.error ? (
-            <ErrorBanner message={describeError(state.error)} onRetry={() => void state.refetch()} />
-          ) : null}
+      <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4 min-[1200px]:overflow-hidden">
+        <div className="grid h-full min-h-0 gap-3 min-[1200px]:grid-cols-[minmax(0,1.45fr)_minmax(390px,0.8fr)]">
+          <div className="scroll-slim flex min-h-0 min-w-0 flex-col gap-3 min-[1200px]:overflow-y-auto min-[1200px]:pr-0.5">
+            {state.error ? (
+              <ErrorBanner message={describeError(state.error)} onRetry={() => void state.refetch()} />
+            ) : null}
 
-          <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-5">
-            <StatCard
-              label="实例状态"
-              value={running ? 'running' : 'stopped'}
-              sub={running ? '受控实例存活' : '没有存活的 shard'}
-              icon={<StatusDot tone={running ? 'success' : 'neutral'} pulse={running} />}
-              tone={running ? 'success' : 'neutral'}
-            />
-            <StatCard
-              label="Active Cluster"
-              value={activeCluster ?? '未选择'}
-              sub={state.data?.cluster && state.data.cluster !== activeCluster ? `运行中：${state.data.cluster}` : 'console.json 中已应用'}
-              icon={<ServerIcon size={15} />}
-            />
-            <StatCard
-              label="VM"
-              value={state.data?.vm ?? '—'}
-              sub={state.data?.vm === 'puc' ? '游戏自带 PUC 5.1' : 'LuaJIT'}
-              icon={<CpuIcon size={15} />}
-            />
-            <StatCard
-              label="Uptime"
-              value={state.data ? formatDuration(state.data.uptime_s) : '—'}
-              sub={running ? '当前实例运行时长' : '停止后归零'}
-              icon={<ClockIcon size={15} />}
-            />
-            <StatCard
-              label="Last Exit"
-              value={state.data?.last_exit ? `${state.data.last_exit.shard} · ${state.data.last_exit.reason}` : '尚无'}
-              sub={
-                state.data?.last_exit
-                  ? `${formatUnixTime(state.data.last_exit.at)} · code=${state.data.last_exit.code ?? '—'}`
-                  : '本次 serve 尚未记录退出'
-              }
-              icon={<TerminalIcon size={15} />}
-            />
+            <div className="grid gap-2.5 sm:grid-cols-2 min-[1200px]:grid-cols-5">
+              <StatCard
+                label="实例状态"
+                value={running ? 'running' : 'stopped'}
+                sub={running ? '受控实例存活' : '没有存活的 shard'}
+                icon={<StatusDot tone={running ? 'success' : 'neutral'} pulse={running} />}
+                tone={running ? 'success' : 'neutral'}
+              />
+              <StatCard
+                label="Active Cluster"
+                value={statusCluster ?? '未选择'}
+                sub={
+                  state.data?.cluster && state.data.cluster !== activeCluster
+                    ? `运行中：${state.data.cluster}`
+                    : 'console.json 中已应用'
+                }
+                icon={<ServerIcon size={15} />}
+              />
+              <StatCard
+                label="VM"
+                value={state.data?.vm ?? '—'}
+                sub={state.data?.vm === 'puc' ? '游戏自带 PUC 5.1' : 'LuaJIT'}
+                icon={<CpuIcon size={15} />}
+              />
+              <StatCard
+                label="Uptime"
+                value={state.data ? formatDuration(state.data.uptime_s) : '—'}
+                sub={running ? '当前实例运行时长' : '停止后归零'}
+                icon={<ClockIcon size={15} />}
+              />
+              <StatCard
+                label="Last Exit"
+                value={
+                  state.data?.last_exit
+                    ? `${state.data.last_exit.shard} · ${state.data.last_exit.reason}`
+                    : '尚无'
+                }
+                sub={
+                  state.data?.last_exit
+                    ? `${formatUnixTime(state.data.last_exit.at)} · code=${state.data.last_exit.code ?? '—'}`
+                    : '本次 serve 尚未记录退出'
+                }
+                icon={<TerminalIcon size={15} />}
+              />
+            </div>
+
+            <div className="grid gap-3 lg:grid-cols-2">
+              <ChartCard
+                id="chart-cpu"
+                title="CPU"
+                subtitle="相对单核；100% = 一个核跑满"
+                icon={<CpuIcon size={15} />}
+                samples={metrics.data?.samples}
+                dataKey="cpu"
+                unit="%"
+                tone="cpu"
+                pending={metrics.isPending}
+                error={metrics.error ? describeError(metrics.error) : null}
+                onRetry={() => void metrics.refetch()}
+              />
+              <ChartCard
+                id="chart-rss"
+                title="RSS"
+                subtitle="所有 shard 的常驻内存求和"
+                icon={<MemoryIcon size={15} />}
+                samples={metrics.data?.samples}
+                dataKey="rss"
+                unit="MB"
+                tone="rss"
+                pending={metrics.isPending}
+                error={metrics.error ? describeError(metrics.error) : null}
+                onRetry={() => void metrics.refetch()}
+              />
+            </div>
+
+            <ControlConsole />
           </div>
 
-          <div className="grid gap-3 xl:grid-cols-2">
-            <ChartCard
-              id="chart-cpu"
-              title="CPU"
-              subtitle="相对单核；100% = 一个核跑满"
-              icon={<CpuIcon size={15} />}
-              samples={metrics.data?.samples}
-              dataKey="cpu"
-              unit="%"
-              tone="cpu"
-              pending={metrics.isPending}
-              error={metrics.error ? describeError(metrics.error) : null}
-              onRetry={() => void metrics.refetch()}
-            />
-            <ChartCard
-              id="chart-rss"
-              title="RSS"
-              subtitle="所有 shard 的常驻内存求和"
-              icon={<MemoryIcon size={15} />}
-              samples={metrics.data?.samples}
-              dataKey="rss"
-              unit="MB"
-              tone="rss"
-              pending={metrics.isPending}
-              error={metrics.error ? describeError(metrics.error) : null}
-              onRetry={() => void metrics.refetch()}
-            />
+          <div className="min-h-[560px] min-w-0 min-[1200px]:h-full min-[1200px]:min-h-0">
+            <LogsPanel />
           </div>
-
-          <LogsCard
-            shards={shards}
-            shard={shard}
-            onShard={setSelectedShard}
-            lines={logs.data?.lines ?? []}
-            pending={logs.isPending}
-            error={logs.error ? describeError(logs.error) : null}
-            onRetry={() => void logs.refetch()}
-          />
         </div>
       </div>
     </div>
@@ -264,7 +270,7 @@ function ChartCard({
           </span>
         }
       />
-      <div id={id} className="relative h-[220px] px-2 pt-2 pb-1">
+      <div id={id} className="relative h-[210px] px-2 pt-2 pb-1">
         {error ? (
           <div className="p-2">
             <ErrorBanner message={error} onRetry={onRetry} />
@@ -329,109 +335,16 @@ function ChartCard({
             </ResponsiveContainer>
             {points.length === 0 ? (
               <div className="pointer-events-none absolute inset-0 grid place-items-center">
-                <span className={cn('rounded-md border border-line bg-surface/90 px-2.5 py-1 text-sm text-faint', pending && 'animate-pulse-soft')}>
+                <span
+                  className={cn(
+                    'rounded-md border border-line bg-surface/90 px-2.5 py-1 text-sm text-faint',
+                    pending && 'animate-pulse-soft',
+                  )}
+                >
                   {pending ? '读取采样中…' : '暂无采样；启动实例后每秒产生一个点'}
                 </span>
               </div>
             ) : null}
-          </div>
-        )}
-      </div>
-    </Card>
-  )
-}
-
-const LEVEL_CLASS: Record<string, string> = {
-  ERROR: 'text-danger-text',
-  WARN: 'text-warn-text',
-  INFO: 'text-ink',
-  DEBUG: 'text-faint',
-  TRACE: 'text-faint',
-}
-
-function LogsCard({
-  shards,
-  shard,
-  onShard,
-  lines,
-  pending,
-  error,
-  onRetry,
-}: {
-  shards: string[]
-  shard: string | null
-  onShard: (next: string) => void
-  lines: string[]
-  pending: boolean
-  error: string | null
-  onRetry: () => void
-}) {
-  const [follow, setFollow] = useState(true)
-  const bodyRef = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    if (!follow) return
-    const element = bodyRef.current
-    if (element) element.scrollTop = element.scrollHeight
-  }, [lines, follow, shard])
-
-  return (
-    <Card className="overflow-hidden">
-      <CardHeader
-        title="最近日志"
-        subtitle="最近 200 行 · 按 shard 切换 · 2s 刷新"
-        aside={
-          <>
-            {shards.length > 0 ? (
-              <SegmentedTabs
-                ariaLabel="选择 shard"
-                items={shards.map((name) => ({ value: name, label: name }))}
-                value={shard ?? shards[0]}
-                onChange={onShard}
-              />
-            ) : null}
-            <label className="flex items-center gap-1.5 text-xs text-muted">
-              <Toggle checked={follow} onChange={setFollow} label="自动跟随最新日志" />
-              跟随
-            </label>
-            <IconButton label="刷新日志" onClick={onRetry}>
-              <RefreshIcon size={14} />
-            </IconButton>
-          </>
-        }
-      />
-      <div
-        ref={bodyRef}
-        className="scroll-slim h-[300px] overflow-auto bg-raised font-mono text-xs leading-[1.75]"
-      >
-        {shards.length === 0 ? (
-          <EmptyState
-            icon={<TerminalIcon size={36} />}
-            title="还没有可用的 shard"
-            description="先在「存档」页应用一个存档；启动实例后这里会显示各 shard 的日志。"
-          />
-        ) : error ? (
-          <div className="p-3">
-            <ErrorBanner message={error} onRetry={onRetry} />
-          </div>
-        ) : pending ? (
-          <SkeletonRows rows={6} />
-        ) : lines.length === 0 ? (
-          <div className="grid h-full place-items-center text-sm text-faint">
-            日志文件还不存在；启动实例后会自动生成。
-          </div>
-        ) : (
-          <div className="min-w-max py-1.5">
-            {lines.map((line, index) => {
-              const match = line.match(/\b(ERROR|WARN|INFO|DEBUG|TRACE)\b/)
-              const level = match?.[1] ?? ''
-              return (
-                <div key={`${index}-${line.slice(0, 24)}`} className="flex gap-3 px-3 hover:bg-hover/60">
-                  <span className="w-9 shrink-0 text-right text-faint select-none">{index + 1}</span>
-                  <span className={cn('whitespace-pre', LEVEL_CLASS[level] ?? 'text-muted')}>{line}</span>
-                </div>
-              )
-            })}
           </div>
         )}
       </div>

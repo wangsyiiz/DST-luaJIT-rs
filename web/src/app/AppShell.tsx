@@ -7,7 +7,7 @@ import {
   LogoMark,
   MonitorIcon,
   MoonIcon,
-  PowerIcon,
+  PlugIcon,
   PuzzleIcon,
   SettingsIcon,
   SunIcon,
@@ -19,9 +19,9 @@ import { useTheme } from './theme-context'
 
 const NAV = [
   { to: '/', label: '监控', icon: MonitorIcon, end: true },
-  { to: '/control', label: '启停', icon: PowerIcon },
   { to: '/mods', label: '模组', icon: PuzzleIcon },
   { to: '/saves', label: '存档', icon: ArchiveIcon },
+  { to: '/plugins', label: '插件', icon: PlugIcon },
 ]
 
 export function AppShell() {

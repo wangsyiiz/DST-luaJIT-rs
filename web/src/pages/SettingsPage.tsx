@@ -204,13 +204,6 @@ export function SettingsPage() {
             )}
           </Card>
 
-          <Card className="overflow-hidden">
-            <CardHeader title="插件" subtitle="v1 只有接口占位，不做功能" />
-            <div className="p-3.5 text-sm text-muted">
-              后端返回 <code className="font-mono text-xs">{"{plugins:[]}"}</code>；插件路由约定挂在{' '}
-              <code className="font-mono text-xs">/api/plugins/&lt;name&gt;/...</code>。本页不做插件管理。
-            </div>
-          </Card>
         </div>
       </div>
 

@@ -9,10 +9,11 @@ const VARIANTS: Record<Variant, string> = {
   primary:
     'border-transparent bg-accent text-on-accent hover:opacity-90 active:opacity-80',
   secondary:
-    'border-line bg-surface text-ink hover:bg-hover hover:border-line-strong',
-  ghost: 'border-transparent bg-transparent text-muted hover:bg-hover hover:text-ink',
+    'border-line-strong bg-surface text-ink hover:border-accent/45 hover:bg-hover',
+  ghost:
+    'border-transparent bg-transparent text-muted hover:bg-hover hover:text-ink active:bg-hover active:text-ink',
   danger:
-    'border-line bg-surface text-danger-text hover:bg-danger/10 hover:border-danger/40',
+    'border-danger/40 bg-surface text-danger-text hover:border-danger/60 hover:bg-danger/15',
 }
 
 const SIZES: Record<Size, string> = {
@@ -44,7 +45,7 @@ export function Button({
       disabled={disabled || loading}
       className={cn(
         'inline-flex shrink-0 items-center justify-center rounded-lg border font-medium whitespace-nowrap transition-[background-color,border-color,opacity,transform] duration-150 select-none',
-        'disabled:cursor-not-allowed disabled:opacity-45 active:scale-[0.985]',
+        'disabled:cursor-not-allowed disabled:opacity-50 active:scale-[0.985]',
         VARIANTS[variant],
         SIZES[size],
         className,
@@ -69,7 +70,7 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cn(
-        'inline-flex size-8 items-center justify-center rounded-lg border border-transparent text-muted transition-colors duration-150 hover:bg-hover hover:text-ink active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40',
+        'inline-flex size-8 items-center justify-center rounded-lg border border-line/70 bg-raised text-muted transition-[background-color,border-color,color,transform] duration-150 hover:border-line-strong hover:bg-hover hover:text-ink active:scale-[0.97] active:bg-hover active:text-ink disabled:pointer-events-none disabled:opacity-40',
         className,
       )}
       {...rest}

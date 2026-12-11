@@ -40,6 +40,8 @@ Mock 模式在 `src/mocks/`：
   （`Master` / `Caves`）；
 - 600 点 CPU / RSS 采样、200 行日志、4 个 mod、完整的 cluster.ini / server.ini /
   dstjit.json schema 与可写状态；
+- `/api/console/shards` 与 `/api/console/cmd`：shard tab、通道缺失 409、空命令 400、
+  命令回显（`> c_save()` / Saving…）；
 - 右上角 `MOCK` 徽标是**故障注入开关**：点一次让所有 `/api` 返回 500，页面进入错误态；
   再点一次恢复。状态存在 `localStorage`（`dstjit.mock.backend500`）。
 
@@ -73,13 +75,23 @@ dstjit serve \
 
 | 路由 | 页面 |
 | --- | --- |
-| `#/` | 监控：状态卡、CPU%、RSS、最近 200 行日志（按 shard 切换） |
-| `#/control` | 启停：以 active_cluster 启动（JIT / PUC）、停止；未应用存档时禁用并引导 |
+| `#/` | 监控 + 启停：状态卡、CPU%、RSS、启停控制台（JIT / PUC、启动 / 停止）；右栏日志（shard tabs、逐行格式化、快捷命令输入区） |
 | `#/mods` | 模组：列表、新增（modid + 启用 + shard 多选）、删除（purge overrides） |
 | `#/saves` | 存档：多存档列表 / active 高亮 / apply；cluster.ini 与各 shard server.ini 表单 |
-| `#/settings` | 右上角齿轮入口：dstjit.json 表单、doctor 结果、插件占位、主题 |
+| `#/plugins` | 插件占位：正在施工；将来插件从这里挂载 |
+| `#/settings` | 右上角齿轮入口：dstjit.json 表单、doctor 结果、主题 |
 
-侧边栏固定只有四项（监控 / 启停 / 模组 / 存档）；配置管理只在 Settings。
+侧边栏固定只有四项（监控 / 模组 / 存档 / 插件）；配置管理只在 Settings。
+旧的 `#/control` 会重定向到 `#/`。
+
+日志右栏按 `/api/console/shards` 分 shard tab，tab 上带运行中状态点；每行解析
+时间戳 / 级别 / 来源 / 消息体后着色，解析失败降级为原文。底部命令区：
+
+- 功能栏目前只有一个图标按钮「快捷命令」，带条数徽标与 tooltip；点击展开列表，
+  点命令只填入输入框、不直接发送。
+- `input | 添加快捷命令 | 发送`。快捷命令存 `localStorage['dstjit.quickcmds']`；
+  空/重复不添加。autocomplete 来源 = 快捷命令 + 本次会话命令 + 常见 DST 命令。
+- 发送调用 `POST /api/console/cmd`；409（channel 缺失）与 400（空命令）显示后端原文。
 
 ## 目录
 
@@ -101,9 +113,11 @@ src/
 
 ## 与后端契约
 
-按 `docs/19-console-backend.md` 与 `docs/20-console-saves-config.md`（17a/17c）实现：
+按 `docs/19-console-backend.md`、`docs/20-console-saves-config.md` 与
+`docs/23-console-cmd-api.md`（17a/17c/17d）实现：
 
 - `/api/health` `/api/state` `/api/metrics?window=600` `/api/logs?shard&lines`
+- `/api/console/shards` `/api/console/cmd`
 - `/api/server/start|stop`
 - `/api/mods` `/api/mods/add` `DELETE /api/mods/{id}`
 - `/api/saves`（数组）`/api/saves/active`（未应用时 404）`/api/saves/{cluster}/apply`

@@ -80,6 +80,12 @@ function SchemaField({
   const readonly = isReadonly(field)
   const options = fieldOptions(field)
   const label = field.label || field.key
+  const labelNode = (
+    <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+      <span>{label}</span>
+      <code className="font-mono text-xs font-normal text-faint">{field.key}</code>
+    </span>
+  )
 
   let control: ReactNode
   if (readonly) {
@@ -170,7 +176,7 @@ function SchemaField({
 
   return (
     <Field
-      label={label}
+      label={labelNode}
       hint={field.help}
       error={error}
       danger={field.danger}
@@ -179,10 +185,7 @@ function SchemaField({
       htmlFor={id}
       className={wide ? 'sm:col-span-2' : undefined}
     >
-      <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">{control}</div>
-        <code className="hidden shrink-0 text-xs text-faint sm:block">{field.key}</code>
-      </div>
+      <div className="min-w-0">{control}</div>
     </Field>
   )
 }

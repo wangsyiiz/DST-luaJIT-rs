@@ -41,7 +41,7 @@ export function SavesPage() {
         tone: result.restart_required ? 'warn' : 'success',
         text: result.restart_required
           ? `已应用 ${result.active_cluster}${result.message ? `：${result.message}` : '；先停再启才会生效。'}`
-          : `已应用 ${result.active_cluster}。启停页现在会以它启动。`,
+          : `已应用 ${result.active_cluster}。监控页的启停控制台现在会以它启动。`,
       })
       toast.success(`已应用存档 ${result.active_cluster}`)
       await queryClient.invalidateQueries({ queryKey: ['saves'] })
@@ -58,7 +58,7 @@ export function SavesPage() {
       <PageHeader
         eyebrow="Saves"
         title="存档"
-        description="saves-root 下的 Cluster_*；应用后启停页会使用 active_cluster。"
+        description="saves-root 下的 Cluster_*；应用后监控页的启停控制台会使用 active_cluster。"
         actions={
           <>
             <Badge tone={active.data ? 'success' : 'warn'}>
@@ -104,7 +104,7 @@ export function SavesPage() {
           ) : null}
           {!active.data && !active.isPending ? (
             <div className="rounded-lg border border-warn/35 border-l-[3px] bg-surface px-3.5 py-2.5 text-base text-ink">
-              当前没有已应用的存档；启停页的启动按钮会保持禁用。在右侧列表点「应用」选择一个 Cluster_*。
+              当前没有已应用的存档；监控页的启动按钮会保持禁用。在右侧列表点「应用」选择一个 Cluster_*。
             </div>
           ) : null}
 

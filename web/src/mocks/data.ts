@@ -1,4 +1,6 @@
 import type {
+  ConsoleCmdResponse,
+  ConsoleShardsResponse,
   DoctorItem,
   FieldSchema,
   JsonValue,
@@ -174,7 +176,59 @@ export function logs(shard: string, lines: number): LogsResponse {
     const masterText = shard === 'Master' && i % 57 === 0 ? ' world: The Constant loaded' : ''
     result.push(`${stamp} ${level.padEnd(5)} [${shard}] ${text}${shardText}${masterText}`)
   }
-  return { lines: result }
+  const cluster = server.activeCluster ?? server.cluster ?? 'Cluster_Alpha'
+  return {
+    cluster,
+    shard,
+    path: `/srv/dst/bin64/lib64/dstjit/DSTJIT_${cluster}_${shard}.log`,
+    lines: result,
+  }
+}
+
+export function consoleShards(): ConsoleShardsResponse {
+  const cluster = server.activeCluster ?? null
+  if (!cluster) return { cluster: null, shards: [] }
+  return {
+    cluster,
+    shards: SHARDS.map((shard) => ({
+      name: shard.name,
+      is_master: shard.is_master,
+      channel_ready: server.running && Boolean(server.pids[shard.name]),
+      log_path: `/srv/dst/bin64/lib64/dstjit/DSTJIT_${cluster}_${shard.name}.log`,
+      log_exists: server.running,
+    })),
+  }
+}
+
+export type ConsoleCmdResult =
+  | { result: ConsoleCmdResponse }
+  | { error: { status: number; message: string } }
+
+export function consoleCmd(text: string, shard: string): ConsoleCmdResult {
+  const command = text.trim()
+  if (!command) return { error: { status: 400, message: 'text is empty' } }
+  if (!server.running || !server.pids[shard]) {
+    return {
+      error: {
+        status: 409,
+        message: 'console channel not found',
+      },
+    }
+  }
+
+  const lines = [`> ${command}`]
+  if (command.includes('c_save')) {
+    lines.push('[console] Saving...', '[console] Save complete')
+  } else if (command.includes('c_shutdown')) {
+    lines.push('[console] Shutdown requested')
+  } else if (command.includes('c_listallplayers')) {
+    lines.push('[console] 1 players connected', '  1  Wilson <host>')
+  } else if (command.includes('c_reset')) {
+    lines.push('[console] World reset requested')
+  } else {
+    lines.push(`[console] command dispatched to ${shard}`)
+  }
+  return { result: { sent: [{ shard, ok: true, lines }], error: null } }
 }
 
 /* ── cluster.ini ────────────────────────────────────────────────────── */

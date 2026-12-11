@@ -45,7 +45,39 @@ export type MetricsResponse = {
 }
 
 export type LogsResponse = {
+  cluster?: string | null
+  shard?: string
+  path?: string
   lines: string[]
+}
+
+export type ConsoleShard = {
+  name: string
+  is_master: boolean
+  channel_ready: boolean
+  log_path: string
+  log_exists: boolean
+}
+
+export type ConsoleShardsResponse = {
+  cluster: string | null
+  shards: ConsoleShard[]
+}
+
+export type ConsoleCmdRequest = {
+  text: string
+  shard: string
+}
+
+export type ConsoleCmdSent = {
+  shard: string
+  ok: boolean
+  lines: string[]
+}
+
+export type ConsoleCmdResponse = {
+  sent: ConsoleCmdSent[]
+  error: string | null
 }
 
 export type ModRecord = {

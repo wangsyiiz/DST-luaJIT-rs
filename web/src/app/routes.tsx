@@ -1,8 +1,8 @@
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from './AppShell'
 import { MonitorPage } from '../pages/MonitorPage'
-import { ControlPage } from '../pages/ControlPage'
 import { ModsPage } from '../pages/ModsPage'
+import { PluginsPage } from '../pages/PluginsPage'
 import { SavesPage } from '../pages/SavesPage'
 import { SettingsPage } from '../pages/SettingsPage'
 
@@ -16,9 +16,10 @@ export function AppRouter() {
       <Routes>
         <Route element={<AppShell />}>
           <Route index element={<MonitorPage />} />
-          <Route path="control" element={<ControlPage />} />
+          <Route path="control" element={<Navigate to="/" replace />} />
           <Route path="mods" element={<ModsPage />} />
           <Route path="saves" element={<SavesPage />} />
+          <Route path="plugins" element={<PluginsPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
