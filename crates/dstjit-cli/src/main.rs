@@ -16,6 +16,7 @@ mod status;
 mod steam;
 mod util;
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -339,7 +340,8 @@ struct SteamArgs {
 
 fn main() -> ExitCode {
     env_logger::init();
-    let cli = Cli::parse();
+    let argv: Vec<OsString> = std::env::args_os().collect();
+    let cli = Cli::parse_from(normalize_argv(argv));
     match dispatch(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -348,6 +350,181 @@ fn main() -> ExitCode {
             }
             ExitCode::from(e.code)
         }
+    }
+}
+
+/// 首字母短别名 → 长选项。**只做 argv 文本替换，不注册 clap short**。
+///
+/// 规则见 `docs/17-cli-short-aliases.md`：`--` 之后原样透传；单独的 `-`、数字
+/// （`-1`/`-0.5`）、未知别名与 `-xyz` 不处理，交给 clap 报错。
+fn normalize_argv(argv: Vec<OsString>) -> Vec<OsString> {
+    let key = command_key(&argv);
+    let mut out = Vec::with_capacity(argv.len());
+    let mut passthrough = false;
+    for (index, arg) in argv.into_iter().enumerate() {
+        if index == 0 {
+            out.push(arg);
+            continue;
+        }
+        if !passthrough {
+            if arg.to_str() == Some("--") {
+                passthrough = true;
+                out.push(arg);
+                continue;
+            }
+            if let Some(rewritten) = rewrite_alias(&arg, &key) {
+                out.push(rewritten);
+                continue;
+            }
+        }
+        out.push(arg);
+    }
+    out
+}
+
+/// 第一个非选项参数，`mod`/`steam` 再看第二个非选项参数。
+fn command_key(argv: &[OsString]) -> String {
+    let mut first: Option<(usize, String)> = None;
+    for (index, arg) in argv.iter().enumerate().skip(1) {
+        let Some(text) = arg.to_str() else {
+            continue;
+        };
+        if text == "--" {
+            break;
+        }
+        if text.starts_with('-') {
+            continue;
+        }
+        first = Some((index, text.to_string()));
+        break;
+    }
+    let Some((index, first)) = first else {
+        return String::new();
+    };
+    if first == "mod" || first == "steam" {
+        for arg in &argv[index + 1..] {
+            let Some(text) = arg.to_str() else {
+                continue;
+            };
+            if text == "--" {
+                break;
+            }
+            if text.starts_with('-') {
+                continue;
+            }
+            return format!("{first} {text}");
+        }
+    }
+    first
+}
+
+fn rewrite_alias(arg: &OsString, key: &str) -> Option<OsString> {
+    let text = arg.to_str()?;
+    if text == "-" || !text.starts_with('-') || text.starts_with("--") {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() < 2 {
+        return None;
+    }
+    let letter = bytes[1] as char;
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    if bytes.len() > 2 && bytes[2] != b'=' {
+        return None;
+    }
+    let long = alias_long(key, letter)?;
+    if bytes.len() == 2 {
+        Some(OsString::from(long))
+    } else {
+        Some(OsString::from(format!("{long}{}", &text[2..])))
+    }
+}
+
+fn alias_long(key: &str, letter: char) -> Option<&'static str> {
+    if let Some(found) = command_aliases(key)
+        .iter()
+        .find(|(short, _)| *short == letter)
+    {
+        return Some(found.1);
+    }
+    match letter {
+        'h' => Some("--help"),
+        'v' => Some("--version"),
+        _ => None,
+    }
+}
+
+/// 每个子命令的短别名表；唯一权威版本在 `docs/17-cli-short-aliases.md`。
+fn command_aliases(key: &str) -> &'static [(char, &'static str)] {
+    match key {
+        "run" => &[
+            ('d', "--dir"),
+            ('c', "--cluster"),
+            ('s', "--shard"),
+            ('v', "--vm"),
+            ('k', "--skip-sign"),
+            ('n', "--no-console"),
+        ],
+        "cmd" => &[
+            ('d', "--dir"),
+            ('c', "--cluster"),
+            ('s', "--shard"),
+            ('w', "--wait"),
+            ('t', "--timeout"),
+            ('r', "--strict"),
+        ],
+        "steam install" | "steam update" => &[
+            ('d', "--dir"),
+            ('a', "--app"),
+            ('b', "--branch"),
+            ('v', "--validate"),
+            ('s', "--steamcmd"),
+            ('u', "--user"),
+            ('y', "--yes"),
+        ],
+        "install" => &[
+            ('d', "--dir"),
+            ('f', "--from"),
+            ('v', "--vm"),
+            ('y', "--yes"),
+        ],
+        "uninstall" => &[('d', "--dir")],
+        "status" => &[('d', "--dir"), ('j', "--json")],
+        "doctor" => &[('d', "--dir"), ('s', "--steamcmd")],
+        "sign" => &[
+            ('b', "--bin"),
+            ('o', "--out"),
+            ('c', "--clues"),
+            ('j', "--ref-json"),
+            ('s', "--ref-so"),
+            ('t', "--strict"),
+            ('r', "--report"),
+        ],
+        "verify" => &[('d', "--db"), ('b', "--bin")],
+        "check" => &[('b', "--bin"), ('d', "--db")],
+        "engine" => &[
+            ('b', "--bin"),
+            ('j', "--ref-json"),
+            ('s', "--ref-so"),
+            ('c', "--clues"),
+            ('o', "--out"),
+        ],
+        "exports" => &[('b', "--bin")],
+        "reset-sentinel" => &[('d', "--dir"), ('c', "--config")],
+        "plan" => &[('d', "--db"), ('b', "--base")],
+        "mod add" => &[
+            ('d', "--dir"),
+            ('c', "--cluster"),
+            ('e', "--enable"),
+            ('s', "--shard"),
+            ('t', "--steamcmd"),
+        ],
+        "mod list" => &[('d', "--dir"), ('c', "--cluster"), ('j', "--json")],
+        "mod remove" => &[('d', "--dir"), ('p', "--purge-overrides"), ('s', "--shard")],
+        "mod search" => &[('l', "--local-only"), ('a', "--api-key")],
+        _ => &[],
     }
 }
 
@@ -626,4 +803,115 @@ fn config_sentinel_dir(explicit: Option<&Path>) -> Option<PathBuf> {
 
 fn dstjit_vm_api_filter(name: &str) -> bool {
     name.starts_with("lua_") || name.starts_with("luaL_") || name.starts_with("luaopen_")
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    fn norm(args: &[&str]) -> Vec<String> {
+        normalize_argv(args.iter().map(OsString::from).collect())
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn run_aliases_match_long_options() {
+        assert_eq!(
+            norm(&["dstjit", "run", "-d", "/srv/dst", "-v", "jit", "-s", "all"]),
+            vec![
+                "dstjit", "run", "--dir", "/srv/dst", "--vm", "jit", "--shard", "all"
+            ]
+        );
+        assert_eq!(
+            norm(&["dstjit", "run", "-k", "-n", "--dir", "/x"]),
+            vec![
+                "dstjit",
+                "run",
+                "--skip-sign",
+                "--no-console",
+                "--dir",
+                "/x"
+            ]
+        );
+    }
+
+    #[test]
+    fn equals_form_preserves_value() {
+        assert_eq!(
+            norm(&["dstjit", "cmd", "-d=/tmp/x", "-t=500ms", "hi"]),
+            vec!["dstjit", "cmd", "--dir=/tmp/x", "--timeout=500ms", "hi"]
+        );
+    }
+
+    #[test]
+    fn unknown_and_non_alias_tokens_are_unchanged() {
+        for token in ["-z", "-1", "-0.5", "-", "-xyz", "--", "--dir"] {
+            assert_eq!(
+                norm(&["dstjit", "status", token]),
+                vec!["dstjit", "status", token],
+                "token={token}"
+            );
+        }
+    }
+
+    #[test]
+    fn passthrough_after_double_dash() {
+        assert_eq!(
+            norm(&["dstjit", "run", "--skip-sign", "--", "-s", "foo", "-d=/tmp"]),
+            vec!["dstjit", "run", "--skip-sign", "--", "-s", "foo", "-d=/tmp"]
+        );
+    }
+
+    #[test]
+    fn global_aliases_and_per_command_conflicts() {
+        assert_eq!(norm(&["dstjit", "-v"]), vec!["dstjit", "--version"]);
+        assert_eq!(norm(&["dstjit", "-h"]), vec!["dstjit", "--help"]);
+        assert_eq!(
+            norm(&["dstjit", "sign", "-v"]),
+            vec!["dstjit", "sign", "--version"]
+        );
+        assert_eq!(
+            norm(&["dstjit", "run", "-v", "puc"]),
+            vec!["dstjit", "run", "--vm", "puc"]
+        );
+        assert_eq!(
+            norm(&["dstjit", "install", "-v", "puc"]),
+            vec!["dstjit", "install", "--vm", "puc"]
+        );
+        assert_eq!(
+            norm(&["dstjit", "steam", "install", "-v"]),
+            vec!["dstjit", "steam", "install", "--validate"]
+        );
+    }
+
+    #[test]
+    fn two_level_subcommands_use_their_own_table() {
+        assert_eq!(
+            norm(&["dstjit", "mod", "add", "-d", "/x", "-e", "-s", "Caves"]),
+            vec![
+                "dstjit", "mod", "add", "--dir", "/x", "--enable", "--shard", "Caves"
+            ]
+        );
+        assert_eq!(
+            norm(&["dstjit", "mod", "remove", "-p", "-s", "all"]),
+            vec![
+                "dstjit",
+                "mod",
+                "remove",
+                "--purge-overrides",
+                "--shard",
+                "all"
+            ]
+        );
+    }
+
+    #[test]
+    fn aliases_before_subcommand_are_not_guessed() {
+        assert_eq!(
+            norm(&["dstjit", "-d", "/x", "run"]),
+            vec!["dstjit", "-d", "/x", "run"]
+        );
+    }
 }
