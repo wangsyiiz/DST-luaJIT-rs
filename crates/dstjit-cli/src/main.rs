@@ -1,12 +1,23 @@
-//! 离线工具：对目标专服二进制生成/校验签名库。
+//! `dstjit` CLI：steam / install / uninstall / status / doctor，以及
+//! 对目标专服二进制生成/校验签名库。
 //!
-//! 用法（规划）：
+//! 签名工具用法：
 //!   dstjit sign --bin <dontstarve_dedicated_server_nullrenderer_x64> -o signatures_server.json
 //!   dstjit verify --db signatures_server.json --bin <...>
 
+mod doctor;
+mod install;
+mod log;
+mod status;
+mod steam;
+mod util;
+
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+
+use util::CliError;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -21,6 +32,50 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
+    /// 用 steamcmd 安装或更新 DST 专服
+    Steam {
+        #[command(subcommand)]
+        cmd: SteamCmd,
+    },
+    /// 把发布物装进服务器目录并写 wrapper（幂等）
+    Install {
+        /// 服务器根目录
+        #[arg(long)]
+        dir: PathBuf,
+        /// 发布目录（含 shim/host/libluajit/signatures_server.json）
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// 写入 dstjit.json 的 VM 选择
+        #[arg(long, value_parser = ["jit", "puc"])]
+        vm: Option<String>,
+        /// 允许覆盖冲突入口（*_1 永不被覆盖）
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 恢复原服务器入口并删除 dstjit 目录（幂等）
+    Uninstall {
+        /// 服务器根目录
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// 只读诊断：输出六行状态与一行判定
+    Status {
+        /// 服务器根目录
+        #[arg(long)]
+        dir: PathBuf,
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// 只读环境自检：逐项 PASS/WARN/FAIL
+    Doctor {
+        /// 服务器根目录
+        #[arg(long)]
+        dir: PathBuf,
+        /// steamcmd 路径
+        #[arg(long)]
+        steamcmd: Option<PathBuf>,
+    },
     /// 扫描目标二进制，产出签名库 JSON
     Sign {
         #[arg(long)]
@@ -105,10 +160,77 @@ enum Cmd {
     },
 }
 
-fn main() -> anyhow::Result<()> {
+#[derive(Subcommand, Debug)]
+enum SteamCmd {
+    /// 首次安装专服文件
+    Install(SteamArgs),
+    /// 更新已有专服文件
+    Update(SteamArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct SteamArgs {
+    /// 服务器根目录
+    #[arg(long)]
+    dir: PathBuf,
+    /// Steam app id
+    #[arg(long, default_value_t = 343_050)]
+    app: u32,
+    /// 发布分支；public 表示正式分支，其他值转成 -beta
+    #[arg(long, default_value = "public")]
+    branch: String,
+    /// 传给 steamcmd 做文件校验
+    #[arg(long)]
+    validate: bool,
+    /// steamcmd 路径（默认从 PATH 或常见位置查找）
+    #[arg(long)]
+    steamcmd: Option<PathBuf>,
+    /// 登录用户；仅支持 anonymous
+    #[arg(long, default_value = "anonymous")]
+    user: String,
+    /// 无交互确认
+    #[arg(long)]
+    yes: bool,
+}
+
+fn main() -> ExitCode {
     env_logger::init();
     let cli = Cli::parse();
+    match dispatch(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            if !e.message.is_empty() {
+                eprintln!("dstjit: {}", e.message);
+            }
+            ExitCode::from(e.code)
+        }
+    }
+}
+
+fn dispatch(cli: Cli) -> Result<(), CliError> {
     match cli.cmd {
+        Cmd::Steam { cmd } => {
+            let (action, args) = match cmd {
+                SteamCmd::Install(args) => (steam::SteamAction::Install, args),
+                SteamCmd::Update(args) => (steam::SteamAction::Update, args),
+            };
+            steam::run(steam::SteamOptions {
+                action,
+                dir: args.dir,
+                app: args.app,
+                branch: args.branch,
+                validate: args.validate,
+                steamcmd: args.steamcmd,
+                user: args.user,
+                yes: args.yes,
+            })
+        }
+        Cmd::Install { dir, from, vm, yes } => {
+            install::run_install(install::InstallOptions { dir, from, vm, yes })
+        }
+        Cmd::Uninstall { dir } => install::run_uninstall(&dir),
+        Cmd::Status { dir, json } => status::run(status::StatusOptions { dir, json }),
+        Cmd::Doctor { dir, steamcmd } => doctor::run(doctor::DoctorOptions { dir, steamcmd }),
         Cmd::Sign {
             bin,
             output,
@@ -167,7 +289,10 @@ fn main() -> anyhow::Result<()> {
             let report = dstjit_sig::verify_binary(&bin, &db)?;
             println!("{}", report.summary());
             if !report.ok() {
-                anyhow::bail!("verify FAILED: {}", report.errors.join("; "));
+                return Err(CliError::new(
+                    1,
+                    format!("verify FAILED: {}", report.errors.join("; ")),
+                ));
             }
             Ok(())
         }
@@ -175,7 +300,10 @@ fn main() -> anyhow::Result<()> {
             let report = dstjit_sig::verify_binary(&bin, &db)?;
             println!("{}", report.summary());
             if !report.ok() {
-                anyhow::bail!("check FAILED: {}", report.errors.join("; "));
+                return Err(CliError::new(
+                    1,
+                    format!("check FAILED: {}", report.errors.join("; ")),
+                ));
             }
             Ok(())
         }
@@ -217,7 +345,9 @@ fn main() -> anyhow::Result<()> {
             println!("bind={}", info.bind);
             Ok(())
         }
-        Cmd::ResetSentinel { dir, config } => reset_sentinel(dir, config.as_deref()),
+        Cmd::ResetSentinel { dir, config } => {
+            reset_sentinel(dir, config.as_deref()).map_err(CliError::from)
+        }
         Cmd::Plan { db, base } => {
             let db = dstjit_sig::SignatureDb::load_frozen(&db)?;
             let base = parse_u64(&base)?;
