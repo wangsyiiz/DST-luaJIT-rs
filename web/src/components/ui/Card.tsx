@@ -11,7 +11,7 @@ export function Card({
   as?: 'section' | 'div' | 'article'
 }) {
   return (
-    <Tag className={cn('rounded-xl border border-line bg-surface', className)}>{children}</Tag>
+    <Tag className={cn('rounded-xl border border-line bg-transparent', className)}>{children}</Tag>
   )
 }
 

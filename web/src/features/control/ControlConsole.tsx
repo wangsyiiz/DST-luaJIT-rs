@@ -79,7 +79,7 @@ export function ControlConsole() {
         aside={
           <div className="flex items-center gap-2">
             {running ? (
-              <span className="inline-flex h-7 items-center rounded-md border border-line bg-raised px-2 font-mono text-sm font-semibold text-ink">
+              <span className="inline-flex h-7 items-center rounded-md border border-line bg-transparent px-2 font-mono text-sm font-semibold text-ink">
                 {vm.toUpperCase()}
               </span>
             ) : (
@@ -111,14 +111,14 @@ export function ControlConsole() {
           />
         ) : null}
         {restartPending ? (
-          <div className="rounded-lg border border-warn/35 border-l-[3px] bg-surface px-3 py-2 text-sm text-ink">
+          <div className="rounded-lg border border-warn/35 border-l-[3px] bg-transparent px-3 py-2 text-sm text-ink">
             已应用 <span className="font-mono">{activeCluster}</span>，但当前实例仍在{' '}
             <span className="font-mono">{state.data?.cluster}</span> 上运行；需先停止再启动。
           </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-raised px-3 py-2.5">
-          <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-surface text-ink">
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-transparent px-3 py-2.5">
+          <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-transparent text-ink">
             <PowerIcon size={17} />
           </span>
           <div className="min-w-0">
@@ -138,7 +138,7 @@ export function ControlConsole() {
 
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {activeCluster ? (
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2 py-1 text-sm text-ink">
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-transparent px-2 py-1 text-sm text-ink">
                 <ArchiveIcon size={13} className="text-faint" />
                 <span className="font-mono">{activeCluster}</span>
               </span>
@@ -147,7 +147,7 @@ export function ControlConsole() {
                 <span className="text-xs text-warn-text">未选择存档</span>
                 <Link
                   to="/saves"
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 text-sm text-ink hover:bg-hover"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-line-strong bg-transparent px-2.5 text-sm text-ink hover:bg-hover/30"
                 >
                   去存档页
                   <ArrowRightIcon size={12} />

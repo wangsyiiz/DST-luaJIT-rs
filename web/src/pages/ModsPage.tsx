@@ -134,7 +134,7 @@ export function ModsPage() {
             <ErrorBanner message={describeError(mods.error)} onRetry={() => void mods.refetch()} />
           ) : null}
           {!active.data && !active.isPending ? (
-            <div className="rounded-lg border border-warn/35 border-l-[3px] bg-surface px-3.5 py-2.5 text-base text-ink">
+            <div className="rounded-lg border border-warn/35 border-l-[3px] bg-transparent px-3.5 py-2.5 text-base text-ink">
               未应用存档：后端无法解析 shard，列表里的启用状态可能为空；新增启用也会被后端拒绝。
               先在「存档」页应用一个 Cluster_*。
             </div>
@@ -226,7 +226,7 @@ export function ModsPage() {
             ) : (
               <div className="scroll-slim overflow-x-auto">
                 <table className="w-full min-w-[720px] text-sm">
-                  <thead className="bg-raised text-xs tracking-wide text-faint">
+                  <thead className="bg-transparent text-xs tracking-wide text-faint">
                     <tr className="border-b border-line">
                       <th className="px-3 py-2 text-left font-medium">ID</th>
                       <th className="px-3 py-2 text-left font-medium">名字</th>
@@ -238,7 +238,7 @@ export function ModsPage() {
                   </thead>
                   <tbody className="divide-y divide-line">
                     {mods.data?.mods.map((mod) => (
-                      <tr key={mod.id} className="hover:bg-hover/60">
+                      <tr key={mod.id} className="hover:bg-hover/25">
                         <td className="px-3 py-2 font-mono text-xs text-muted">{mod.id}</td>
                         <td className="max-w-[220px] truncate px-3 py-2 text-ink" title={mod.name}>
                           {mod.name || <span className="text-faint">（modinfo 未给名字）</span>}
@@ -253,7 +253,7 @@ export function ModsPage() {
                                   'rounded border px-1.5 py-px text-xs',
                                   mod.enabled[shard]
                                     ? 'border-success/30 bg-success/10 text-success-text'
-                                    : 'border-line bg-raised text-faint',
+                                    : 'border-line bg-transparent text-faint',
                                 )}
                               >
                                 {shard} {mod.enabled[shard] ? '开' : '关'}
@@ -333,7 +333,7 @@ export function ModsPage() {
       >
         <div className="grid gap-3">
           {deleteError ? <ErrorBanner message={deleteError} /> : null}
-          <div className="rounded-lg border border-line bg-raised px-3 py-2">
+          <div className="rounded-lg border border-line bg-transparent px-3 py-2">
             <p className="font-mono text-sm text-ink">{deleting?.id}</p>
             <p className="mt-0.5 text-sm text-muted">{deleting?.name || '（无名字）'}</p>
           </div>

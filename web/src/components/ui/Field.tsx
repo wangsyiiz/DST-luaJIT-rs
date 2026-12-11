@@ -57,7 +57,7 @@ export function Field({
 }
 
 const CONTROL =
-  'h-8 w-full rounded-lg border border-line-strong bg-raised px-2.5 text-base text-ink transition-colors placeholder:text-faint hover:border-line-strong focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-55'
+  'h-8 w-full rounded-lg border border-line-strong bg-transparent px-2.5 text-base text-ink transition-colors placeholder:text-faint hover:border-line-strong focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-55'
 
 export function TextInput({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return <input className={cn(CONTROL, className)} {...props} />
@@ -105,7 +105,7 @@ export function Toggle({
         'relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full border transition-colors duration-150',
         checked
           ? 'border-transparent bg-accent'
-          : 'border-line-strong bg-surface',
+          : 'border-line-strong bg-transparent',
         disabled && 'cursor-not-allowed opacity-50',
       )}
     >

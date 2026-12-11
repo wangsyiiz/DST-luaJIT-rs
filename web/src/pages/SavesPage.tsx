@@ -85,8 +85,8 @@ export function SavesPage() {
               className={cn(
                 'flex items-start gap-2 rounded-lg border px-3.5 py-2.5 text-base text-ink',
                 notice.tone === 'warn'
-                  ? 'border-warn/35 border-l-[3px] bg-surface'
-                  : 'border-success/35 border-l-[3px] bg-surface',
+                  ? 'border-warn/35 border-l-[3px] bg-transparent'
+                  : 'border-success/35 border-l-[3px] bg-transparent',
               )}
             >
               {notice.text}
@@ -103,7 +103,7 @@ export function SavesPage() {
             <ErrorBanner message={describeError(saves.error)} onRetry={() => void saves.refetch()} />
           ) : null}
           {!active.data && !active.isPending ? (
-            <div className="rounded-lg border border-warn/35 border-l-[3px] bg-surface px-3.5 py-2.5 text-base text-ink">
+            <div className="rounded-lg border border-warn/35 border-l-[3px] bg-transparent px-3.5 py-2.5 text-base text-ink">
               当前没有已应用的存档；监控页的启动按钮会保持禁用。在右侧列表点「应用」选择一个 Cluster_*。
             </div>
           ) : null}
@@ -232,7 +232,7 @@ function SaveRow({
     <div
       className={cn(
         'rounded-lg border transition-colors',
-        selected ? 'border-accent/40 bg-hover' : 'border-line bg-raised hover:bg-hover',
+        selected ? 'border-accent/40 bg-hover/40' : 'border-line bg-transparent hover:bg-hover/25',
       )}
     >
       <div className="flex items-start gap-2 p-2.5">
@@ -254,7 +254,7 @@ function SaveRow({
             {save.shards.map((shard) => (
               <span
                 key={shard.name}
-                className="rounded border border-line bg-surface px-1.5 py-px font-mono text-xs text-muted"
+                className="rounded border border-line bg-transparent px-1.5 py-px font-mono text-xs text-muted"
               >
                 {shard.name}
                 {shard.is_master ? ' · master' : ''}

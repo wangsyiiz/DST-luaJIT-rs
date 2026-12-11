@@ -27,7 +27,7 @@ export function SegmentedTabs({
       role="tablist"
       aria-label={ariaLabel}
       className={cn(
-        'inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-line bg-raised p-0.5',
+        'inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-line bg-transparent p-0.5',
         className,
       )}
     >
@@ -44,7 +44,7 @@ export function SegmentedTabs({
               'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm whitespace-nowrap transition-colors',
               active
                 ? 'bg-accent font-medium text-on-accent shadow-sm'
-                : 'text-muted hover:bg-hover hover:text-ink',
+                : 'text-muted hover:bg-hover/30 hover:text-ink',
             )}
           >
             {item.dot ? <StatusDot tone={item.dot} pulse={item.pulse} /> : null}

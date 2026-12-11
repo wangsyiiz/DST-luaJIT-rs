@@ -98,7 +98,7 @@ function SchemaField({
       )
     } else if (field.type === 'map') {
       control = (
-        <pre className="scroll-slim max-h-32 overflow-auto rounded-lg border border-line bg-raised px-2.5 py-2 font-mono text-xs text-faint">
+        <pre className="scroll-slim max-h-32 overflow-auto rounded-lg border border-line bg-transparent px-2.5 py-2 font-mono text-xs text-faint">
           {JSON.stringify(value ?? {}, null, 2)}
         </pre>
       )
@@ -279,7 +279,7 @@ export function KeyValueEditor({
 
 export function WriteResultPanel({ result }: { result: WriteResponse }) {
   return (
-    <div className="rounded-lg border border-line bg-raised px-3 py-2.5">
+    <div className="rounded-lg border border-line bg-transparent px-3 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone="success">已保存</Badge>
         {result.restart_required ? (
@@ -350,7 +350,7 @@ export function DangerConfirmDialog({
     >
       <ul className="grid gap-2">
         {fields.map((field) => (
-          <li key={field.key} className="rounded-lg border border-line bg-raised px-3 py-2">
+          <li key={field.key} className="rounded-lg border border-line bg-transparent px-3 py-2">
             <p className="text-sm font-medium text-ink">{field.label || field.key}</p>
             <p className="mt-1 text-sm text-muted">
               <span className="font-mono text-faint">{formatValue(current[field.key])}</span>

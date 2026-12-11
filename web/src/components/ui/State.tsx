@@ -48,7 +48,7 @@ export function ErrorBanner({
     <div
       role="alert"
       className={cn(
-        'flex items-start gap-2.5 rounded-lg border border-danger/35 border-l-[3px] bg-surface px-3.5 py-2.5 text-base text-ink',
+        'flex items-start gap-2.5 rounded-lg border border-danger/35 border-l-[3px] bg-transparent px-3.5 py-2.5 text-base text-ink',
         className,
       )}
     >

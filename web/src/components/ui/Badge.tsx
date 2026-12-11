@@ -4,12 +4,12 @@ import { cn } from '../../lib/format'
 export type Tone = 'neutral' | 'success' | 'danger' | 'warn' | 'info' | 'accent'
 
 const TONES: Record<Tone, string> = {
-  neutral: 'border-line bg-raised text-muted',
+  neutral: 'border-line bg-transparent text-muted',
   success: 'border-success/30 bg-success/10 text-success-text',
   danger: 'border-danger/35 bg-danger/10 text-danger-text',
   warn: 'border-warn/35 bg-warn/10 text-warn-text',
   info: 'border-info/35 bg-info/10 text-info-text',
-  accent: 'border-line-strong bg-hover text-ink',
+  accent: 'border-line-strong bg-hover/40 text-ink',
 }
 
 export function Badge({

@@ -16,9 +16,9 @@ const LEVEL_TONE: Record<string, string> = {
   FATAL: 'border-danger/30 bg-danger/10 text-danger-text',
   CRITICAL: 'border-danger/30 bg-danger/10 text-danger-text',
   WARN: 'border-warn/30 bg-warn/10 text-warn-text',
-  INFO: 'border-line bg-raised text-muted',
-  DEBUG: 'border-line bg-raised text-faint',
-  TRACE: 'border-line bg-raised text-faint',
+  INFO: 'border-line bg-transparent text-muted',
+  DEBUG: 'border-line bg-transparent text-faint',
+  TRACE: 'border-line bg-transparent text-faint',
 }
 
 export function LogsPanel() {
@@ -92,7 +92,7 @@ export function LogsPanel() {
 
       <div
         ref={bodyRef}
-        className="scroll-slim min-h-0 flex-1 overflow-auto bg-raised font-mono text-xs leading-[1.7]"
+        className="scroll-slim min-h-0 flex-1 overflow-auto bg-transparent font-mono text-xs leading-[1.7]"
       >
         {shardsQuery.error ? (
           <div className="p-3">
@@ -142,7 +142,7 @@ export function LogsPanel() {
 function LogRow({ index, line }: { index: number; line: string }) {
   const parsed = formatLogLine(line)
   return (
-    <div className="flex items-start gap-2 px-2.5 py-0.5 hover:bg-hover/60">
+    <div className="flex items-start gap-2 px-2.5 py-0.5 hover:bg-hover/25">
       <span className="w-9 shrink-0 text-right text-faint select-none">{index + 1}</span>
       {parsed.parsed ? <FormattedLine parsed={parsed} /> : (
         <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-muted">{parsed.raw}</span>
@@ -160,7 +160,7 @@ function FormattedLine({ parsed }: { parsed: ParsedLogLine }) {
       <span
         className={cn(
           'mt-px inline-flex h-[17px] w-[48px] shrink-0 items-center justify-center rounded border text-[10px] leading-none',
-          LEVEL_TONE[parsed.level ?? ''] ?? 'border-line bg-raised text-faint',
+          LEVEL_TONE[parsed.level ?? ''] ?? 'border-line bg-transparent text-faint',
         )}
       >
         {parsed.level ?? 'LOG'}

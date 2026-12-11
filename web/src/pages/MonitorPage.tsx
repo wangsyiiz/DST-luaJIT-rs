@@ -282,7 +282,7 @@ function ChartCard({
               <div className="pointer-events-none absolute inset-0 grid place-items-center">
                 <span
                   className={cn(
-                    'rounded-md border border-line bg-surface/90 px-2.5 py-1 text-sm text-faint',
+                    'rounded-md border border-line bg-canvas/80 px-2.5 py-1 text-sm text-faint',
                     pending && 'animate-pulse-soft',
                   )}
                 >

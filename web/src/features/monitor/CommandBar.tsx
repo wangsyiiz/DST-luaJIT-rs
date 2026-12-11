@@ -204,7 +204,7 @@ export function CommandBar({ shard, shards }: { shard: string | null; shards: Co
         </div>
       ) : null}
       {output.length > 0 ? (
-        <div className="scroll-slim max-h-28 overflow-y-auto border-b border-line bg-raised px-3 py-2 font-mono text-xs leading-[1.7]">
+        <div className="scroll-slim max-h-28 overflow-y-auto border-b border-line bg-transparent px-3 py-2 font-mono text-xs leading-[1.7]">
           {sent.map((item) => (
             <div key={item.shard} className="mb-1 flex items-center gap-2 last:mb-0">
               <Badge tone={item.ok ? 'success' : 'danger'}>{item.shard}</Badge>
@@ -282,7 +282,7 @@ export function CommandBar({ shard, shards }: { shard: string | null; shards: Co
             aria-label="命令发送 shard"
             disabled={shards.length === 0}
             onChange={(event) => setCommandShard(event.target.value || null)}
-            className="h-6 rounded-md border border-line bg-raised px-1.5 font-mono text-xs text-ink hover:border-line-strong focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-55"
+            className="h-6 rounded-md border border-line bg-transparent px-1.5 font-mono text-xs text-ink hover:border-line-strong focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-55"
           >
             {shards.length === 0 ? <option value="">无可用 shard</option> : null}
             {shards.map((item) => (
@@ -312,7 +312,7 @@ export function CommandBar({ shard, shards }: { shard: string | null; shards: Co
             }}
             onFocus={() => setSuggestOpen(true)}
             onKeyDown={onKeyDown}
-            className="h-8 w-full rounded-lg border border-line-strong bg-raised px-2.5 font-mono text-sm text-ink transition-colors placeholder:text-faint hover:border-line-strong focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-55"
+            className="h-8 w-full rounded-lg border border-line-strong bg-transparent px-2.5 font-mono text-sm text-ink transition-colors placeholder:text-faint hover:border-line-strong focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-55"
           />
           {suggestOpen && commandShard && suggestions.length > 0 ? (
             <div className="absolute bottom-full left-0 z-30 mb-1 w-full overflow-hidden rounded-lg border border-line bg-surface shadow-xl">

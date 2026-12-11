@@ -9,11 +9,11 @@ const VARIANTS: Record<Variant, string> = {
   primary:
     'border-transparent bg-accent text-on-accent hover:opacity-90 active:opacity-80',
   secondary:
-    'border-line-strong bg-surface text-ink hover:border-accent/45 hover:bg-hover',
+    'border-line-strong bg-transparent text-ink hover:border-accent/45 hover:bg-hover/30',
   ghost:
-    'border-transparent bg-transparent text-muted hover:bg-hover hover:text-ink active:bg-hover active:text-ink',
+    'border-transparent bg-transparent text-muted hover:bg-hover/30 hover:text-ink active:bg-hover/40 active:text-ink',
   danger:
-    'border-danger/40 bg-surface text-danger-text hover:border-danger/60 hover:bg-danger/15',
+    'border-danger/40 bg-transparent text-danger-text hover:border-danger/60 hover:bg-danger/10',
 }
 
 const SIZES: Record<Size, string> = {
@@ -70,7 +70,7 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cn(
-        'inline-flex size-8 items-center justify-center rounded-lg border border-line/70 bg-raised text-muted transition-[background-color,border-color,color,transform] duration-150 hover:border-line-strong hover:bg-hover hover:text-ink active:scale-[0.97] active:bg-hover active:text-ink disabled:pointer-events-none disabled:opacity-40',
+        'inline-flex size-8 items-center justify-center rounded-lg border border-line/70 bg-transparent text-muted transition-[background-color,border-color,color,transform] duration-150 hover:border-line-strong hover:bg-hover/35 hover:text-ink active:scale-[0.97] active:bg-hover/45 active:text-ink disabled:pointer-events-none disabled:opacity-40',
         className,
       )}
       {...rest}
