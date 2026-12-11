@@ -462,6 +462,8 @@ fn doctor_signature_mismatch_fails_with_detail() {
 #[test]
 fn help_uses_linux_wording() {
     for args in [
+        vec!["run", "--help"],
+        vec!["cmd", "--help"],
         vec!["steam", "--help"],
         vec!["install", "--help"],
         vec!["uninstall", "--help"],

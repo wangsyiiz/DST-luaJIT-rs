@@ -69,8 +69,17 @@ pub struct Loaded {
     pub errors: Vec<String>,
 }
 
+/// 启动期 VM 覆盖：`DSTJIT_LUA_VM=jit|puc` 优先于 `dstjit.json`。
+pub const VM_ENV: &str = "DSTJIT_LUA_VM";
+
 /// 按固定顺序加载配置；不会因为配置问题失败。
 pub fn load() -> Loaded {
+    let mut loaded = load_file();
+    apply_vm_env(&mut loaded);
+    loaded
+}
+
+fn load_file() -> Loaded {
     match config_source() {
         Some(path) => match std::fs::read_to_string(&path) {
             Ok(text) => parse_text(&text, &path),
@@ -94,6 +103,27 @@ pub fn load() -> Loaded {
                 errors: Vec::new(),
             }
         }
+    }
+}
+
+fn apply_vm_env(loaded: &mut Loaded) {
+    let Some(raw) = std::env::var_os(VM_ENV) else {
+        return;
+    };
+    let raw = raw.to_string_lossy();
+    if let Err(e) = apply_vm_override(&mut loaded.config, &raw) {
+        loaded.errors.push(e);
+    }
+}
+
+/// 纯函数：把 `DSTJIT_LUA_VM` 的值写到配置上；非法值返回原因且不改配置。
+pub fn apply_vm_override(config: &mut Config, raw: &str) -> Result<(), String> {
+    match GameLuaType::parse(raw) {
+        Some(vm) => {
+            config.lua_vm_type = vm;
+            Ok(())
+        }
+        None => Err(format!("invalid {VM_ENV}={raw:?} (expected jit|puc|game)")),
     }
 }
 
@@ -326,6 +356,35 @@ mod tests {
         );
         assert!(loaded.config.sentinel_dir.is_absolute());
         assert!(loaded.config.sentinel_dir.ends_with("unsafedata"));
+    }
+
+    #[test]
+    fn vm_env_overrides_file_value() {
+        let mut loaded = parse_text(FULL, Path::new("test.json"));
+        assert_eq!(loaded.config.lua_vm_type, GameLuaType::Game);
+        apply_vm_override(&mut loaded.config, "jit").unwrap();
+        assert_eq!(loaded.config.lua_vm_type, GameLuaType::Jit);
+        assert!(
+            loaded
+                .config
+                .effective_line()
+                .starts_with("config: lua_vm_type=jit")
+        );
+    }
+
+    #[test]
+    fn vm_env_accepts_puc_alias() {
+        let mut loaded = parse_text(FULL, Path::new("test.json"));
+        apply_vm_override(&mut loaded.config, "puc").unwrap();
+        assert_eq!(loaded.config.lua_vm_type, GameLuaType::Game);
+    }
+
+    #[test]
+    fn invalid_vm_env_keeps_file_value_and_reports() {
+        let mut loaded = parse_text(FULL, Path::new("test.json"));
+        let err = apply_vm_override(&mut loaded.config, "bogus").unwrap_err();
+        assert!(err.contains("DSTJIT_LUA_VM"));
+        assert_eq!(loaded.config.lua_vm_type, GameLuaType::Game);
     }
 
     fn resolved_default() -> Config {

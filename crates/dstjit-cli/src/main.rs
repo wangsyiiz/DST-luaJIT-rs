@@ -5,9 +5,12 @@
 //!   dstjit sign --bin <dontstarve_dedicated_server_nullrenderer_x64> -o signatures_server.json
 //!   dstjit verify --db signatures_server.json --bin <...>
 
+mod cluster;
+mod cmd;
 mod doctor;
 mod install;
 mod log;
+mod run;
 mod status;
 mod steam;
 mod util;
@@ -32,6 +35,55 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
+    /// 按 shard 前台起服，聚合日志并建立控制台通道
+    Run {
+        /// 服务器根目录
+        #[arg(long)]
+        dir: PathBuf,
+        /// cluster 名（缺省取唯一的 cluster）
+        #[arg(long)]
+        cluster: Option<String>,
+        /// shard 名 / master / all（缺省 all）
+        #[arg(long)]
+        shard: Option<String>,
+        /// VM 选择，覆盖 dstjit.json
+        #[arg(long, value_parser = ["jit", "puc"])]
+        vm: Option<String>,
+        /// 跳过 sign+check
+        #[arg(long)]
+        skip_sign: bool,
+        /// 不建控制台通道
+        #[arg(long)]
+        no_console: bool,
+        /// 透传给服务端的参数（放在 -- 之后）
+        #[arg(last = true, num_args = 0..)]
+        extra: Vec<String>,
+    },
+    /// 向 run 建立的控制台通道发送命令
+    #[command(name = "cmd")]
+    Console {
+        /// 要发送的命令（空格连接成一行）
+        #[arg(required = true, num_args = 1..)]
+        command: Vec<String>,
+        /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// cluster 名
+        #[arg(long)]
+        cluster: Option<String>,
+        /// shard 名 / master / all（缺省 all）
+        #[arg(long)]
+        shard: Option<String>,
+        /// 等待该 shard 日志里的新输出
+        #[arg(long)]
+        wait: bool,
+        /// --wait 超时（如 5s / 500ms）
+        #[arg(long, default_value = "5s")]
+        timeout: String,
+        /// --wait 超时按失败退出 4
+        #[arg(long)]
+        strict: bool,
+    },
     /// 用 steamcmd 安装或更新 DST 专服
     Steam {
         #[command(subcommand)]
@@ -209,6 +261,40 @@ fn main() -> ExitCode {
 
 fn dispatch(cli: Cli) -> Result<(), CliError> {
     match cli.cmd {
+        Cmd::Run {
+            dir,
+            cluster,
+            shard,
+            vm,
+            skip_sign,
+            no_console,
+            extra,
+        } => run::run(run::RunOptions {
+            dir,
+            cluster,
+            shard,
+            vm,
+            skip_sign,
+            no_console,
+            extra,
+        }),
+        Cmd::Console {
+            command,
+            dir,
+            cluster,
+            shard,
+            wait,
+            timeout,
+            strict,
+        } => cmd::run(cmd::CmdOptions {
+            dir,
+            cluster,
+            shard,
+            wait,
+            timeout,
+            strict,
+            command,
+        }),
         Cmd::Steam { cmd } => {
             let (action, args) = match cmd {
                 SteamCmd::Install(args) => (steam::SteamAction::Install, args),
