@@ -291,6 +291,36 @@ fn wait_for_text_containing(path: &Path, needle: &str) -> String {
     panic!("{} does not contain {needle}", path.display());
 }
 
+fn mkfifo(path: &Path) {
+    let status = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "mkfifo failed: {}", path.display());
+}
+
+fn read_fifo_once(path: PathBuf) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .open(&path)
+            .expect("open fifo");
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 256];
+        loop {
+            let count = file.read(&mut chunk).expect("read fifo");
+            if count == 0 {
+                break;
+            }
+            data.extend_from_slice(&chunk[..count]);
+            if data.contains(&b'\n') {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&data).into_owned()
+    })
+}
+
 #[test]
 fn console_backend_lifecycle_metrics_mods_plugins() {
     let fixture = Fixture::new("api");
@@ -949,4 +979,148 @@ fn cli_help_has_no_saves_or_config_commands() {
         .output()
         .expect("unknown subcommand");
     assert!(!unknown.status.success());
+}
+
+#[test]
+fn console_shards_logs_and_cmd_contract() {
+    let fixture = Fixture::new_bare("consolecmd");
+    fixture.add_cluster(
+        "Cluster_Multi",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[
+            ("Master", true, "[SHARD]\nis_master = true\n"),
+            ("Caves", false, "[SHARD]\nis_master = false\n"),
+        ],
+    );
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    let master_fifo = lib.join("console.Cluster_Multi.Master");
+    let caves_fifo = lib.join("console.Cluster_Multi.Caves");
+    let master_log = lib.join("DSTJIT_Cluster_Multi_Master.log");
+
+    let (status, body) = serve.http("POST", "/api/saves/Cluster_Multi/apply", Some("{}"));
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = serve.http("GET", "/api/console/shards", None);
+    assert_eq!(status, 200, "{body}");
+    let listing = json_body(&body);
+    assert_eq!(listing["cluster"], "Cluster_Multi");
+    let shards = listing["shards"].as_array().unwrap();
+    assert_eq!(shards.len(), 2);
+    assert!(shards.iter().all(|shard| shard["channel_ready"] == false));
+    assert!(shards.iter().all(|shard| shard["log_exists"] == false));
+    assert!(
+        shards
+            .iter()
+            .find(|shard| shard["name"] == "Master")
+            .is_some_and(|shard| shard["log_path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("DSTJIT_Cluster_Multi_Master.log")))
+    );
+
+    let (status, body) = serve.http("GET", "/api/logs?shard=Master&lines=50", None);
+    assert_eq!(status, 200, "{body}");
+    let logs = json_body(&body);
+    assert_eq!(logs["cluster"], "Cluster_Multi");
+    assert_eq!(logs["shard"], "Master");
+    assert!(
+        logs["path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with(".log"))
+    );
+    assert_eq!(logs["lines"], json!([]));
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"c_save()","shard":"Caves"}"#),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(json_body(&body)["error"], "console channel not found");
+    assert_eq!(json_body(&body)["shard"], "Caves");
+
+    mkfifo(&master_fifo);
+    let (status, body) = serve.http("GET", "/api/console/shards", None);
+    assert_eq!(status, 200, "{body}");
+    let shards = json_body(&body)["shards"].as_array().cloned().unwrap();
+    let master = shards
+        .iter()
+        .find(|shard| shard["name"] == "Master")
+        .unwrap();
+    let caves = shards
+        .iter()
+        .find(|shard| shard["name"] == "Caves")
+        .unwrap();
+    assert_eq!(master["channel_ready"], true);
+    assert_eq!(caves["channel_ready"], false);
+
+    let reader = read_fifo_once(master_fifo.clone());
+    thread::sleep(Duration::from_millis(100));
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"c_save()","shard":"master","wait":false}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let result = json_body(&body);
+    assert_eq!(result["error"], Value::Null);
+    assert_eq!(result["sent"][0]["shard"], "Master");
+    assert_eq!(result["sent"][0]["ok"], true);
+    assert_eq!(reader.join().unwrap(), "c_save()\n");
+
+    mkfifo(&caves_fifo);
+    let master_reader = read_fifo_once(master_fifo.clone());
+    let caves_reader = read_fifo_once(caves_fifo.clone());
+    thread::sleep(Duration::from_millis(100));
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"c_save()","shard":"all"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let result = json_body(&body);
+    let sent = result["sent"].as_array().cloned().unwrap();
+    assert_eq!(sent.len(), 2, "{result}");
+    assert_eq!(master_reader.join().unwrap(), "c_save()\n");
+    assert_eq!(caves_reader.join().unwrap(), "c_save()\n");
+
+    fs::write(&master_log, "old line\n").unwrap();
+    let (status, body) = serve.http("GET", "/api/logs?shard=Master&lines=1", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["lines"], json!(["old line"]));
+
+    let fifo_for_reader = master_fifo.clone();
+    let log_for_reader = master_log.clone();
+    let responder = thread::spawn(move || {
+        let mut fifo = std::fs::OpenOptions::new()
+            .read(true)
+            .open(&fifo_for_reader)
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(&mut fifo), &mut line)
+            .expect("read command");
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log_for_reader)
+            .unwrap();
+        log.write_all(line.as_bytes()).unwrap();
+    });
+    thread::sleep(Duration::from_millis(100));
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"c_save()","shard":"master","wait":true,"timeout_ms":3000}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let result = json_body(&body);
+    assert_eq!(result["sent"][0]["lines"], json!(["c_save()"]));
+    responder.join().unwrap();
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"   ","shard":"master"}"#),
+    );
+    assert_eq!(status, 400, "{body}");
 }

@@ -5,6 +5,7 @@
 
 mod api;
 mod config_api;
+mod console;
 mod error;
 mod files;
 mod ini;

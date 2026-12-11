@@ -11,6 +11,7 @@ use crate::util::CliError;
 pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
+    pub detail: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 impl ApiError {
@@ -18,7 +19,16 @@ impl ApiError {
         Self {
             status,
             message: message.into(),
+            detail: None,
         }
+    }
+
+    /// 在标准 `{"error": ...}` 之外附加字段（如 `shard`）。
+    pub fn with_detail(mut self, key: &str, value: serde_json::Value) -> Self {
+        self.detail
+            .get_or_insert_with(serde_json::Map::new)
+            .insert(key.to_string(), value);
+        self
     }
 
     pub fn bad_request(message: impl Into<String>) -> Self {
@@ -40,7 +50,12 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(json!({ "error": self.message }))).into_response()
+        let mut body = serde_json::Map::new();
+        body.insert("error".into(), json!(self.message));
+        if let Some(detail) = self.detail {
+            body.extend(detail);
+        }
+        (self.status, Json(serde_json::Value::Object(body))).into_response()
     }
 }
 

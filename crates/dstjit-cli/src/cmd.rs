@@ -30,7 +30,7 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
     let dir = absolutize(&dir);
     let timeout = parse_timeout(&opts.timeout)
         .ok_or_else(|| CliError::usage(format!("非法 --timeout: {}", opts.timeout)))?;
-    let line = format!("{}\n", opts.command.join(" "));
+    let command_text = opts.command.join(" ");
 
     let paths = ServerPaths::new(&dir);
     let cluster = cluster::resolve(&paths.root, opts.cluster.as_deref())?;
@@ -70,7 +70,7 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
         }
 
         let start = fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
-        match send_fifo(&channel, line.as_bytes()) {
+        match send_line(&channel, &command_text) {
             Ok(()) => {
                 println!("sent shard={} channel={}", shard.name, channel.display());
                 if let Some(log) = &log {
@@ -82,7 +82,7 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
                             "shard={} channel={} command={}",
                             shard.name,
                             channel.display(),
-                            opts.command.join(" ")
+                            command_text
                         ),
                     );
                 }
@@ -148,10 +148,18 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
     Ok(())
 }
 
-fn is_fifo(path: &std::path::Path) -> bool {
+pub(crate) fn is_fifo(path: &std::path::Path) -> bool {
     fs::symlink_metadata(path)
         .map(|meta| meta.file_type().is_fifo())
         .unwrap_or(false)
+}
+
+/// 向控制台 FIFO 写一行：`text + "\n"`。CLI 与 serve 共用。
+pub(crate) fn send_line(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let mut data = String::with_capacity(text.len() + 1);
+    data.push_str(text);
+    data.push('\n');
+    send_fifo(path, data.as_bytes())
 }
 
 fn send_fifo(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
@@ -179,7 +187,11 @@ fn send_fifo(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn wait_response(path: &std::path::Path, start: u64, timeout: Duration) -> Option<Vec<String>> {
+pub(crate) fn wait_response(
+    path: &std::path::Path,
+    start: u64,
+    timeout: Duration,
+) -> Option<Vec<String>> {
     let deadline = Instant::now() + timeout;
     let mut offset = start;
     loop {

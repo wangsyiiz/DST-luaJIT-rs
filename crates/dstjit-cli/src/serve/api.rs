@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::serve::error::ApiError;
 use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
-use crate::serve::{config_api, mods, plugins, save_config, saves, static_files};
+use crate::serve::{config_api, console, mods, plugins, save_config, saves, static_files};
 
 pub fn router() -> StateRouter {
     Router::new()
@@ -20,6 +20,8 @@ pub fn router() -> StateRouter {
         .route("/api/server/start", post(start))
         .route("/api/server/stop", post(stop))
         .route("/api/logs", get(logs))
+        .route("/api/console/shards", get(console_shards))
+        .route("/api/console/cmd", post(console_cmd))
         .route("/api/mods", get(list_mods))
         .route("/api/mods/add", post(add_mod))
         .route("/api/mods/{id}", delete(delete_mod))
@@ -123,12 +125,22 @@ async fn logs(
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(200)
         .clamp(1, 10_000);
-    let cluster = state
-        .last_cluster_name()
-        .ok_or_else(|| ApiError::bad_request("尚无 cluster 信息（先 start 一次）"))?;
-    let path = state.log_path(&cluster, shard);
-    let lines = tail_lines(&path, count);
-    Ok(Json(json!({ "lines": lines })))
+    Ok(Json(console::logs_value(&state, shard, count)?))
+}
+
+async fn console_shards(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(console::shards_value(&state)?))
+}
+
+async fn console_cmd(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let state = state.clone();
+    let result = tokio::task::spawn_blocking(move || console::cmd_value(&state, &body))
+        .await
+        .map_err(|e| ApiError::internal(format!("console cmd 任务失败: {e}")))??;
+    Ok(Json(result))
 }
 
 async fn list_mods(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
@@ -234,15 +246,4 @@ fn string_field(body: &Value, key: &str) -> Option<String> {
     body.get(key)
         .and_then(Value::as_str)
         .map(ToString::to_string)
-}
-
-fn tail_lines(path: &std::path::Path, count: usize) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let mut lines: Vec<String> = text.lines().map(ToString::to_string).collect();
-    if lines.len() > count {
-        lines.drain(..lines.len() - count);
-    }
-    lines
 }
