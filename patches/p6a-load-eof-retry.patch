@@ -1,0 +1,103 @@
+--- a/src/lj_lex.c
++++ b/src/lj_lex.c
+@@ -47,7 +47,24 @@ static LJ_NOINLINE LexChar lex_more(LexState *ls)
+ {
+   size_t sz;
+   const char *p = ls->rfunc(ls->L, ls->rdata, &sz);
+-  if (p == NULL || sz == 0) return LEX_EOF;
++  if (p == NULL || sz == 0) {
++    /*
++    ** P6a: PUC Lua 5.1 calls a reader twice when its very first fill is EOF.
++    ** f_parser() probes one byte with luaZ_lookahead() to tell bytecode from
++    ** source; luaZ_fill() returns EOZ without recording it in ZIO, so the
++    ** probe does not satisfy the lexer's own first luaX_setinput()/next()
++    ** fill, which calls the reader again. LuaJIT used the same buffered byte
++    ** for both jobs and thus made only one call. Encrypted-shell loaders rely
++    ** on the extra call as a side effect, so retry exactly once for user
++    ** reader chunks when nothing has been delivered yet.
++    */
++    if (ls->ds_eof_retry && !ls->ds_reader_fed && !ls->ds_eof_seen) {
++      ls->ds_eof_seen = 1;
++      p = ls->rfunc(ls->L, ls->rdata, &sz);
++    }
++    if (p == NULL || sz == 0) return LEX_EOF;
++  }
++  ls->ds_reader_fed = 1;
+   if (sz >= LJ_MAX_BUF) {
+     if (sz != ~(size_t)0) lj_err_mem(ls->L);
+     sz = ~(uintptr_t)0 - (uintptr_t)p;
+@@ -502,6 +519,8 @@ int lj_lex_setup(lua_State *L, LexState *ls)
+   ls->linenumber = 1;
+   ls->lastline = 1;
+   ls->endmark = 0;
++  ls->ds_eof_seen = 0;  /* P6a: retry bookkeeping is per chunk. */
++  ls->ds_reader_fed = 0;
+   ls->fr2 = LJ_FR2;  /* Generate native bytecode by default. */
+   lex_next(ls);  /* Read-ahead first char. */
+   if (ls->c == 0xef && ls->p + 2 <= ls->pe && (uint8_t)ls->p[0] == 0xbb &&
+--- a/src/lj_lex.h
++++ b/src/lj_lex.h
+@@ -87,6 +87,9 @@ typedef struct LexState {
+   int endmark;		/* Trust bytecode end marker, even if not at EOF. */
+   int fr2;		/* Generate bytecode for LJ_FR2 mode. */
+   uint32_t ds_chunkid;	/* P1a: source chunk id during parse. */
++  uint8_t ds_eof_retry;	/* P6a: this chunk came from a user lua_Reader. */
++  uint8_t ds_eof_seen;	/* P6a: the single first-EOF retry was spent. */
++  uint8_t ds_reader_fed;	/* P6a: reader already delivered a buffer. */
+   VarIndex vhash[LJ_VINDEX_HSIZE];	/* Variable hash chain anchors. */
+ } LexState;
+ 
+--- a/src/lj_load.c
++++ b/src/lj_load.c
+@@ -67,8 +67,9 @@ static TValue *cpparser(lua_State *L, lua_CFunction dummy, void *ud)
+   return NULL;
+ }
+ 
+-LUA_API int lua_loadx(lua_State *L, lua_Reader reader, void *data,
+-		      const char *chunkname, const char *mode)
++static int lj_load_reader(lua_State *L, lua_Reader reader, void *data,
++			   const char *chunkname, const char *mode,
++			   int eof_retry)
+ {
+   LexState ls;
+   int status;
+@@ -76,6 +77,7 @@ LUA_API int lua_loadx(lua_State *L, lua_Reader reader, void *data,
+   ls.rdata = data;
+   ls.chunkarg = chunkname ? chunkname : "?";
+   ls.mode = mode;
++  ls.ds_eof_retry = eof_retry != 0;  /* P6a: only for user reader chunks. */
+   ls.ds_chunkid = 0;
+   lj_buf_init(L, &ls.sb);
+   lj_buf_init(L, &ls.ds_src);
+@@ -87,6 +89,12 @@ LUA_API int lua_loadx(lua_State *L, lua_Reader reader, void *data,
+   return status;
+ }
+ 
++LUA_API int lua_loadx(lua_State *L, lua_Reader reader, void *data,
++		      const char *chunkname, const char *mode)
++{
++  return lj_load_reader(L, reader, data, chunkname, mode, 1);
++}
++
+ LUA_API int lua_load(lua_State *L, lua_Reader reader, void *data,
+ 		     const char *chunkname)
+ {
+@@ -126,7 +134,7 @@ LUALIB_API int luaL_loadfilex(lua_State *L, const char *filename,
+     ctx.fp = stdin;
+     chunkname = "=stdin";
+   }
+-  status = lua_loadx(L, reader_file, &ctx, chunkname, mode);
++  status = lj_load_reader(L, reader_file, &ctx, chunkname, mode, 0);
+   if (ferror(ctx.fp)) err = errno;
+   if (filename) {
+     fclose(ctx.fp);
+@@ -168,7 +176,8 @@ LUALIB_API int luaL_loadbufferx(lua_State *L, const char *buf, size_t size,
+   StringReaderCtx ctx;
+   ctx.str = buf;
+   ctx.size = size;
+-  return lua_loadx(L, reader_string, &ctx, name, mode);
++  /* P6a: string/file wrappers keep stock one-call EOF semantics. */
++  return lj_load_reader(L, reader_string, &ctx, name, mode, 0);
+ }
+ 
+ LUALIB_API int luaL_loadbuffer(lua_State *L, const char *buf, size_t size,

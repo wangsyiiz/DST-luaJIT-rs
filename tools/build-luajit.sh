@@ -5,6 +5,7 @@
 #   tools/build-luajit.sh --with-patches p3   -> artifacts/libluajit-p3.so
 #   tools/build-luajit.sh --with-patches p1a  -> artifacts/libluajit-p1a.so
 #   tools/build-luajit.sh --with-patches p1a,p4 -> artifacts/libluajit-p1a-p4.so
+#   tools/build-luajit.sh --with-patches p1a,p4,p6a -> artifacts/libluajit-p1a-p4-p6a.so
 #
 # --with-patches takes a fixed, comma-separated, left-to-right patch list.
 #
@@ -64,6 +65,7 @@ if [ -n "$PATCHES" ]; then
       p1a) PATCHFILES+=("$ROOT/patches/p1a-puc-dump-bridge.patch") ;;
       p3)  PATCHFILES+=("$ROOT/patches/p3-reject-lj-bytecode.patch") ;;
       p4)  PATCHFILES+=("$ROOT/patches/p4-raise-upvalue-limit.patch") ;;
+      p6a) PATCHFILES+=("$ROOT/patches/p6a-load-eof-retry.patch") ;;
       *)   echo "unsupported patch: $pn" >&2; exit 2 ;;
     esac
   done
@@ -73,7 +75,26 @@ if [ -n "$PATCHES" ]; then
   rm -rf "$SRC"
   cp -a "$BASE" "$SRC"
   for pf in "${PATCHFILES[@]}"; do
-    ( cd "$SRC" && git apply "$pf" )
+    # git apply silently reports success while skipping patches whose paths
+    # resolve outside the current directory when we are inside a repo. Make
+    # that fatal instead of shipping an artifact with a missing patch.
+    apply_log="$( cd "$SRC" && git apply --verbose -p1 "$pf" 2>&1 )" || {
+      # P3 and P1a both append a field right before global_State's closing
+      # brace, so the later patch sees a changed neighbour line. Retry with
+      # -C0, which anchors on line numbers instead of context; verify the
+      # result with the test suites after the build.
+      apply_log="$( cd "$SRC" && git apply --verbose -p1 -C0 "$pf" 2>&1 )" || {
+        printf '%s\n' "$apply_log" >&2
+        echo "failed to apply patch: $pf" >&2
+        exit 1
+      }
+      echo "note: applied $pf with -C0 (context conflict between stacked patches)" >&2
+    }
+    if printf '%s\n' "$apply_log" | grep -q '^Skipped patch'; then
+      printf '%s\n' "$apply_log" >&2
+      echo "patch had no effect (silently skipped): $pf" >&2
+      exit 1
+    fi
   done
 else
   SRC="$ROOT/build/luajit-base-src"
