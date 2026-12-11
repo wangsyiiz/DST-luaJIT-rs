@@ -143,3 +143,26 @@ dialog[open] {
 .recharts-surface:focus {
   outline: none;
 }
+
+/* React Bits wrappers: keep vendor layout, force our token language. */
+.rb-glide-select > button {
+  width: 100%;
+  justify-content: space-between;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+}
+
+.rb-glide-select > button:hover:enabled,
+.rb-glide-select > button[aria-expanded='true'] {
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--hover) 30%, transparent);
+}
+
+.rb-glide-select > div[data-state] {
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.rb-theme-switch button > span:first-child {
+  border: 1px solid var(--border-strong);
+}

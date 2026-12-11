@@ -1,52 +1,47 @@
-import { useTheme, type ThemeMode } from '../../app/theme-context'
-import { LaptopIcon, MoonIcon, SunIcon } from '../icons'
-import { cn } from '../../lib/format'
+import { useTheme } from '../../app/theme-context'
+import SquishSwitch from '../rb/SquishSwitch'
 
-const MODES: Array<{ mode: ThemeMode; label: string; Icon: typeof SunIcon }> = [
-  { mode: 'system', label: '跟随系统', Icon: LaptopIcon },
-  { mode: 'light', label: '浅色', Icon: SunIcon },
-  { mode: 'dark', label: '深色', Icon: MoonIcon },
-]
-
-/** 三段 switch：轨道 + 滑动块，不是点击循环的图标按钮。 */
+/**
+ * SquishSwitch 是二态组件；这里组合两个开关保留 system / light / dark：
+ *  - 系统开 => system（深色开关 disabled）
+ *  - 系统关 + 深色关 => light
+ *  - 系统关 + 深色开 => dark
+ */
 export function ThemeSwitch() {
   const theme = useTheme()
-  const index = Math.max(
-    0,
-    MODES.findIndex((item) => item.mode === theme.mode),
-  )
+  const system = theme.mode === 'system'
+  const dark = theme.mode === 'dark'
+  const common = {
+    width: 34,
+    height: 18,
+    radius: 9,
+    speed: 45,
+    stretch: 18,
+    hoverScale: 1.05,
+    trackColor: 'var(--hover)',
+    trackOnColor: 'var(--accent)',
+    thumbColor: 'var(--surface)',
+    thumbOnColor: 'var(--accent-contrast)',
+    className: 'rb-theme-switch',
+  } as const
 
   return (
-    <div
-      role="radiogroup"
-      aria-label="主题（跟随系统 / 浅色 / 深色）"
-      className="relative inline-flex h-7 items-center rounded-full border border-line bg-transparent p-0.5"
-    >
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute top-0.5 left-0.5 size-[22px] rounded-full bg-accent transition-transform duration-150"
-        style={{ transform: `translateX(${index * 22}px)` }}
+    <div role="group" aria-label="主题（跟随系统 / 浅色 / 深色）" className="flex items-center gap-2">
+      <span className="text-[10px] whitespace-nowrap text-faint">系统</span>
+      <SquishSwitch
+        {...common}
+        checked={system}
+        onChange={(on) => theme.setMode(on ? 'system' : 'light')}
+        ariaLabel="跟随系统主题"
       />
-      {MODES.map(({ mode, label, Icon }) => {
-        const active = theme.mode === mode
-        return (
-          <button
-            key={mode}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            aria-label={label}
-            title={label}
-            onClick={() => theme.setMode(mode)}
-            className={cn(
-              'relative z-10 inline-flex size-[22px] items-center justify-center rounded-full transition-colors',
-              active ? 'text-on-accent' : 'text-muted hover:text-ink',
-            )}
-          >
-            <Icon size={12} />
-          </button>
-        )
-      })}
+      <span className="text-[10px] whitespace-nowrap text-faint">深色</span>
+      <SquishSwitch
+        {...common}
+        checked={dark}
+        disabled={system}
+        onChange={(on) => theme.setMode(on ? 'dark' : 'light')}
+        ariaLabel="深色主题"
+      />
     </div>
   )
 }

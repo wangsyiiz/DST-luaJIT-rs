@@ -1,6 +1,15 @@
-import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from 'react'
+import {
+  Children,
+  isValidElement,
+  type ChangeEvent,
+  type InputHTMLAttributes,
+  type ReactNode,
+  type SelectHTMLAttributes,
+} from 'react'
 import { cn } from '../../lib/format'
-import { AlertIcon, ChevronDownIcon } from '../icons'
+import { AlertIcon } from '../icons'
+import GlideSelect, { type GlideSelectOption } from '../rb/GlideSelect'
+import SpringCheck from '../rb/SpringCheck'
 
 export function Field({
   label,
@@ -69,29 +78,51 @@ export function Select({
   wrapperClassName,
   size = 'md',
   children,
+  value,
+  defaultValue,
+  onChange,
+  disabled,
+  placement,
+  align,
   ...props
 }: Omit<SelectHTMLAttributes<HTMLSelectElement>, 'size'> & {
   size?: 'sm' | 'md'
   wrapperClassName?: string
+  placement?: 'top' | 'bottom'
+  align?: 'left' | 'right'
 }) {
+  const options = optionsFromChildren(children)
+  const current = Array.isArray(value) ? String(value[0] ?? '') : value === undefined ? undefined : String(value)
+  const initial =
+    Array.isArray(defaultValue)
+      ? String(defaultValue[0] ?? '')
+      : defaultValue === undefined
+        ? undefined
+        : String(defaultValue)
   return (
-    <span className={cn('relative block', wrapperClassName ?? 'w-full')}>
-      <select
-        className={cn(
-          CONTROL,
-          CONTROL_SIZE[size],
-          'cursor-pointer appearance-none pr-8',
-          className,
-        )}
-        {...props}
-      >
-        {children}
-      </select>
-      <ChevronDownIcon
-        size={13}
-        className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-faint"
-      />
-    </span>
+    <GlideSelect
+      options={options}
+      value={current}
+      defaultValue={initial}
+      onChange={(next) => {
+        onChange?.({
+          target: { value: next },
+        } as ChangeEvent<HTMLSelectElement>)
+      }}
+      disabled={disabled}
+      size={size}
+      placement={placement}
+      align={align}
+      radius={12}
+      menuWidth={220}
+      accentColor="var(--accent)"
+      surfaceColor="var(--surface)"
+      highlightColor="var(--hover)"
+      textColor="var(--text)"
+      ariaLabel={typeof props['aria-label'] === 'string' ? props['aria-label'] : undefined}
+      triggerId={props.id}
+      className={cn('rb-glide-select', wrapperClassName ?? 'w-full', className)}
+    />
   )
 }
 
@@ -149,15 +180,40 @@ export function Checkbox({
   disabled?: boolean
 }) {
   return (
-    <label className={cn('inline-flex items-center gap-2 text-base text-ink', disabled && 'opacity-55')}>
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.checked)}
-        className="size-3.5 accent-[var(--accent)]"
-      />
-      {label}
-    </label>
+    <SpringCheck
+      checked={checked}
+      onChange={onChange}
+      disabled={disabled}
+      label={label}
+      ariaLabel={typeof label === 'string' ? label : undefined}
+      boxSize={16}
+      boxRadius={4}
+      fontSize={13}
+      color="var(--text)"
+      fillColor="var(--accent)"
+      checkColor="var(--accent-contrast)"
+      strike="none"
+      bounce={0.15}
+      doneOpacity={1}
+      className="rb-spring-check"
+    />
   )
+}
+
+function optionsFromChildren(children: ReactNode): GlideSelectOption[] {
+  const result: GlideSelectOption[] = []
+  Children.forEach(children, (child) => {
+    if (typeof child === 'string' || typeof child === 'number') {
+      const text = String(child)
+      result.push({ value: text, label: text })
+      return
+    }
+    if (!isValidElement(child)) return
+    const props = child.props as { value?: unknown; children?: ReactNode }
+    const label: ReactNode =
+      props.children ?? (props.value === undefined ? '' : String(props.value))
+    const value = props.value === undefined ? String(label) : String(props.value)
+    result.push({ value, label })
+  })
+  return result
 }

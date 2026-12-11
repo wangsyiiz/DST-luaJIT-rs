@@ -1,4 +1,4 @@
-export type ToastKind = 'success' | 'error' | 'info'
+export type ToastKind = 'success' | 'error' | 'info' | 'warn'
 
 export type ToastItem = {
   id: number
@@ -27,6 +27,9 @@ export const toast = {
   },
   error(message: string) {
     emit('error', message)
+  },
+  warn(message: string) {
+    emit('warn', message)
   },
   info(message: string) {
     emit('info', message)

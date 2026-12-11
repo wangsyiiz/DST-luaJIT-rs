@@ -14,10 +14,16 @@
 | @tanstack/react-query | 5.108.7 |
 | **TailwindCSS** | **4.3.5**（`@tailwindcss/vite`） |
 | **Recharts** | **3.11.3** |
+| motion | 12.43.0（React Bits 组件动画） |
 | oxlint | 1.97.0 |
 
 没有引入 UI 组件库（无 shadcn / antd / MUI）。图标是内联 SVG；对话框用原生
 `<dialog>`；样式全部是 Tailwind 工具类 + `src/styles/theme.css` 里的设计令牌。
+
+表单 pilot 采用 React Bits registry 源码（`src/components/rb/`）：
+GlideSelect、SquishSwitch、SpringCheck、RubberSegment、SwipeToast。源码带 registry
+来源注释；交互逻辑不改，`src/components/ui/` 负责 token/图标适配，图标换成本仓内联 SVG，
+因此没有引入 hugeicons。
 
 ## 开发
 

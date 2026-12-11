@@ -6,7 +6,7 @@ import { Badge } from '../components/ui/Badge'
 import { Button, IconButton } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
 import { Dialog } from '../components/ui/Dialog'
-import { Checkbox, Field, TextInput, Toggle } from '../components/ui/Field'
+import { Checkbox, Field, TextInput } from '../components/ui/Field'
 import { PageHeader } from '../components/ui/PageHeader'
 import { EmptyState, ErrorBanner, ErrorState, SkeletonRows } from '../components/ui/State'
 import { toast } from '../components/ui/toast'
@@ -172,10 +172,7 @@ export function ModsPage() {
                 </div>
               </Field>
               <div className="flex flex-wrap items-center gap-4">
-                <label className="flex items-center gap-2 text-sm text-ink">
-                  <Toggle checked={enable} onChange={setEnable} label="添加后启用" />
-                  添加后启用
-                </label>
+                <Checkbox checked={enable} onChange={setEnable} label="添加后启用" />
                 <Checkbox
                   checked={allShards}
                   onChange={(next) => {

@@ -280,6 +280,8 @@ export function CommandBar({ shard, shards }: { shard: string | null; shards: Co
           shard
           <Select
             size="sm"
+            placement="top"
+            align="right"
             wrapperClassName="w-28"
             value={commandShard ?? ''}
             aria-label="命令发送 shard"

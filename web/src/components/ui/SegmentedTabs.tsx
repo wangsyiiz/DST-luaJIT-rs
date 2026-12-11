@@ -1,5 +1,6 @@
 import { cn } from '../../lib/format'
 import { StatusDot, type Tone } from './Badge'
+import RubberSegment from '../rb/RubberSegment'
 
 export type TabItem = {
   value: string
@@ -23,40 +24,29 @@ export function SegmentedTabs({
   className?: string
 }) {
   return (
-    <div
-      role="tablist"
-      aria-label={ariaLabel}
-      className={cn(
-        'inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-line bg-transparent p-0.5',
-        className,
-      )}
-    >
-      {items.map((item) => {
-        const active = item.value === value
-        return (
-          <button
-            key={item.value}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            onClick={() => onChange(item.value)}
-            className={cn(
-              'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm whitespace-nowrap transition-colors',
-              active
-                ? 'bg-accent font-medium text-on-accent shadow-sm'
-                : 'text-muted hover:bg-hover/30 hover:text-ink',
-            )}
-          >
+    <RubberSegment
+      items={items.map((item) => ({
+        value: item.value,
+        label: (
+          <span className="inline-flex items-center gap-1.5">
             {item.dot ? <StatusDot tone={item.dot} pulse={item.pulse} /> : null}
             {item.label}
-            {item.badge ? (
-              <span className={cn('text-xs', active ? 'text-on-accent/70' : 'text-faint')}>
-                {item.badge}
-              </span>
-            ) : null}
-          </button>
-        )
-      })}
-    </div>
+            {item.badge ? <span className="text-xs opacity-70">{item.badge}</span> : null}
+          </span>
+        ),
+      }))}
+      value={value}
+      onChange={(next) => onChange(next)}
+      aria-label={ariaLabel}
+      size="sm"
+      radius={10}
+      inset={2}
+      draggable={false}
+      trackColor="transparent"
+      thumbColor="var(--accent)"
+      textColor="var(--text-muted)"
+      activeTextColor="var(--accent-contrast)"
+      className={cn('max-w-full overflow-x-auto border border-line', className)}
+    />
   )
 }

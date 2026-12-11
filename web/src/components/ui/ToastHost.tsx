@@ -1,12 +1,20 @@
 import { useEffect, useState } from 'react'
-import { cn } from '../../lib/format'
-import { XIcon } from '../icons'
+import { AlertIcon, CheckIcon, TerminalIcon } from '../icons'
+import SwipeToast from '../rb/SwipeToast'
 import { subscribeToast, type ToastItem } from './toast'
 
 const TONE: Record<ToastItem['kind'], string> = {
-  success: 'bg-success',
-  error: 'bg-danger',
-  info: 'bg-info',
+  success: 'var(--success)',
+  error: 'var(--danger)',
+  warn: 'var(--warn)',
+  info: 'var(--info)',
+}
+
+function ToastIcon({ kind }: { kind: ToastItem['kind'] }) {
+  if (kind === 'success') return <CheckIcon size={14} className="text-success-text" />
+  if (kind === 'error') return <AlertIcon size={14} className="text-danger-text" />
+  if (kind === 'warn') return <AlertIcon size={14} className="text-warn-text" />
+  return <TerminalIcon size={14} className="text-info-text" />
 }
 
 export function ToastHost() {
@@ -15,33 +23,30 @@ export function ToastHost() {
   useEffect(() => {
     return subscribeToast((item) => {
       setItems((prev) => [...prev.slice(-3), item])
-      window.setTimeout(() => {
-        setItems((prev) => prev.filter((entry) => entry.id !== item.id))
-      }, 4200)
     })
   }, [])
 
   return (
-    <div
-      aria-live="polite"
-      aria-atomic="false"
-      className="pointer-events-none fixed right-3 bottom-3 z-50 flex w-[min(360px,calc(100vw-1.5rem))] flex-col gap-2"
-    >
+    <div className="pointer-events-none fixed right-3 bottom-3 z-50 flex w-[min(380px,calc(100vw-1.5rem))] flex-col gap-2">
       {items.map((item) => (
-        <div
-          key={item.id}
-          className="pointer-events-auto flex items-start gap-2 overflow-hidden rounded-lg border border-line bg-surface shadow-lg"
-        >
-          <span className={cn('h-full min-h-[42px] w-[3px] shrink-0', TONE[item.kind])} />
-          <p className="min-w-0 flex-1 py-2.5 text-sm break-words text-ink">{item.message}</p>
-          <button
-            type="button"
-            aria-label="关闭提示"
-            className="mt-1.5 mr-1.5 inline-flex size-6 items-center justify-center rounded text-faint hover:bg-hover hover:text-ink"
-            onClick={() => setItems((prev) => prev.filter((entry) => entry.id !== item.id))}
-          >
-            <XIcon size={12} />
-          </button>
+        <div key={item.id} className="pointer-events-auto">
+          <SwipeToast
+            inline
+            title={item.message}
+            icon={<ToastIcon kind={item.kind} />}
+            onClose={() => setItems((prev) => prev.filter((entry) => entry.id !== item.id))}
+            duration={4200}
+            slideMs={280}
+            width={360}
+            radius={12}
+            background="var(--surface)"
+            color="var(--text)"
+            fuseColor={TONE[item.kind]}
+            closeButton
+            pauseOnHover
+            dismissible
+            className="rb-toast"
+          />
         </div>
       ))}
     </div>
