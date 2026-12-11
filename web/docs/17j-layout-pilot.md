@@ -156,6 +156,9 @@ indicator 16.73/10.14; active tab 17.93/14.89.
 - No overall page scrollbar at 1440 or 700 for monitor/saves; 700 scrollWidth=700.
 - Real backend 18087 smoke: MagicBento 3 cells, LineSidebar 4 items, theme group 1,
   Settings Stepper + GlideSelect, 2 ScrollStack cards, no page errors.
+- Real `/api/items` catalog (3460 entries) rendered in the item dialog in ~1.1s;
+  wheel scroll settled in <300ms; `content-visibility: auto` keeps off-screen
+  tiles cheap and no per-tile animation is applied.
 
 ## Build
 
