@@ -7,5 +7,6 @@
 //! 4. `io_hijack` —— 散文件/工坊目录/scripts.zip 的读路径
 pub mod authz;
 pub mod io_hijack;
+pub mod io_redirect;
 pub mod puc51_dump;
 pub mod reader;

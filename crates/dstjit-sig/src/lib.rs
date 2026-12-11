@@ -21,7 +21,7 @@ pub use fde::FuncRanges;
 pub use hotfix::{LocatedHotfix, locate_hotfixes};
 pub use io_hijack_sig::{
     KLEILOADLUA_CFUNC, LocatedIoHijack, REQUIRE_CFUNC, SCRIPTS_ZIP, locate_io_hijack,
-    locate_scripts_zip_string, merge_hotfixes_into_db,
+    locate_hotfix_entry, locate_scripts_zip_string, merge_hotfixes_into_db,
 };
 pub use pattern::Pattern;
 pub use verify::{VerifyReport, verify_binary};

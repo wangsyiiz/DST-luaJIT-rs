@@ -9,6 +9,7 @@
 pub mod config;
 pub mod crash;
 pub mod inject;
+pub mod io_hooks;
 pub mod logging;
 pub mod plugin;
 pub mod seams;

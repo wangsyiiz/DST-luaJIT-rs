@@ -14,9 +14,11 @@ use sha2::{Digest, Sha256};
 
 use dstjit_common::GameLuaType;
 use dstjit_compat::io_hijack::{RedirectOutcome, redirect_scripts_zip};
+use dstjit_compat::io_redirect::{LuaRedirectApi, RelocationTable};
 
 use crate::config::{self, Config};
 use crate::crash::{Sentinel, SentinelState};
+use crate::io_hooks::{self, InstallTargets, IoHookContext};
 use crate::logging;
 
 type ChdirFn = unsafe extern "C" fn(*const c_char) -> c_int;
@@ -299,6 +301,9 @@ pub fn inject_once() -> bool {
         }
     }
 
+    // 7. 可选层：require / kleiloadlua 文件名重定向钩子（失败只 WARN）。
+    maybe_install_io_hooks(&exe.path, config, check.ok);
+
     // 无论自检成败，启动钩子（chdir）都已经装上，所以照常写 armed；
     // 正常退出由 atexit 清掉（步骤 7），异常退出则下一轮只跳一次。
     let build_id = check.build_id;
@@ -443,6 +448,146 @@ fn redirect_log_line(
     }
 }
 
+/// S3：配置了 `relocations` 时，钩 `require`/`kleiloadlua` 的 C 函数体入口。
+fn maybe_install_io_hooks(exe: &std::path::Path, config: &Config, verify_ok: bool) {
+    if config.relocations.is_empty() {
+        return;
+    }
+    if !verify_ok {
+        logging::append_line(
+            "WARN",
+            "io: require/kleiloadlua hook skipped: signature self-check failed",
+        );
+        return;
+    }
+    let Some(signatures) = config.signatures.as_deref() else {
+        logging::append_line(
+            "WARN",
+            "io: require/kleiloadlua hook skipped: no signatures path",
+        );
+        return;
+    };
+    let db = match dstjit_sig::SignatureDb::load_frozen(signatures) {
+        Ok(db) => db,
+        Err(e) => {
+            logging::append_line(
+                "WARN",
+                &format!("io: require/kleiloadlua hook skipped: load signatures failed: {e}"),
+            );
+            return;
+        }
+    };
+    let Some(base) = crate::vm_wire::module_base(exe) else {
+        logging::append_line(
+            "WARN",
+            "io: require/kleiloadlua hook skipped: module base not found",
+        );
+        return;
+    };
+    let Some(api) = resolve_redirect_api(base, &db) else {
+        logging::append_line(
+            "WARN",
+            "io: require/kleiloadlua hook skipped: Lua API symbols missing",
+        );
+        return;
+    };
+    let require_target = match dstjit_sig::locate_hotfix_entry(exe, &db, dstjit_sig::REQUIRE_CFUNC)
+        .ok()
+        .and_then(|rva| base.checked_add(rva))
+        .and_then(|addr| usize::try_from(addr).ok())
+    {
+        Some(target) => target,
+        None => {
+            logging::append_line("WARN", "io: require hook skipped: locate failed");
+            return;
+        }
+    };
+    let kleiloadlua_target =
+        match dstjit_sig::locate_hotfix_entry(exe, &db, dstjit_sig::KLEILOADLUA_CFUNC) {
+            Ok(rva) => base
+                .checked_add(rva)
+                .and_then(|addr| usize::try_from(addr).ok()),
+            Err(e) => {
+                logging::append_line(
+                    "WARN",
+                    &format!("io: kleiloadlua hook skipped: locate failed: {e}"),
+                );
+                None
+            }
+        };
+
+    let table = RelocationTable::from_pairs(
+        config
+            .relocations
+            .iter()
+            .map(|(from, to)| (from.clone(), to.clone())),
+    );
+    let ctx: &'static IoHookContext = Box::leak(Box::new(IoHookContext::new(api, table)));
+    let report = io_hooks::install(
+        ctx,
+        InstallTargets {
+            require: Some(require_target),
+            kleiloadlua: kleiloadlua_target,
+        },
+    );
+
+    if let Some(result) = report.require {
+        match result {
+            Ok(_) => logging::append_line(
+                "INFO",
+                &format!(
+                    "io: require hooked at 0x{require_target:x} relocations={}",
+                    report.relocations
+                ),
+            ),
+            Err(e) => logging::append_line("WARN", &format!("io: require hook failed: {e}")),
+        }
+    }
+    if let (Some(_target), Some(result)) = (kleiloadlua_target, report.kleiloadlua) {
+        match result {
+            Ok(_) => {
+                logging::append_line("INFO", &format!("io: kleiloadlua hooked at 0x{_target:x}"))
+            }
+            Err(e) => logging::append_line("WARN", &format!("io: kleiloadlua hook failed: {e}")),
+        }
+    }
+}
+
+/// 从签名库解析重定向替换体需要的三个 Lua API（base + RVA）。
+fn resolve_redirect_api(base: u64, db: &dstjit_sig::SignatureDb) -> Option<LuaRedirectApi> {
+    fn addr(base: u64, db: &dstjit_sig::SignatureDb, name: &str) -> Option<usize> {
+        let symbol = db.symbols.get(name)?;
+        let text = symbol.rva.trim();
+        let hex = text
+            .strip_prefix("0x")
+            .or_else(|| text.strip_prefix("0X"))?;
+        let rva = u64::from_str_radix(&hex.replace('_', ""), 16).ok()?;
+        usize::try_from(base.checked_add(rva)?).ok()
+    }
+    // SAFETY: 这些地址来自签名库，指向目标进程内对应签名的 Lua C API。
+    Some(LuaRedirectApi {
+        tolstring: unsafe {
+            std::mem::transmute::<
+                usize,
+                unsafe extern "C" fn(*mut c_void, c_int, *mut usize) -> *const c_char,
+            >(addr(base, db, "lua_tolstring")?)
+        },
+        pushstring: unsafe {
+            std::mem::transmute::<
+                usize,
+                unsafe extern "C" fn(*mut c_void, *const c_char) -> *const c_char,
+            >(addr(base, db, "lua_pushstring")?)
+        },
+        replace: unsafe {
+            std::mem::transmute::<usize, unsafe extern "C" fn(*mut c_void, c_int) -> c_int>(addr(
+                base,
+                db,
+                "lua_replace",
+            )?)
+        },
+    })
+}
+
 struct ExeInfo {
     path: PathBuf,
     sha256: String,
@@ -500,6 +645,7 @@ mod tests {
             lua_vm_type: vm,
             disable_jit_when_server,
             disable_game_scripts_zip: false,
+            relocations: Default::default(),
             fail_safe: FailSafePolicy::RunGameAndLogError,
             log_level: "info".into(),
             signatures: None,

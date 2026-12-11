@@ -646,15 +646,16 @@ pub fn locate_io_hijack(exe: &Path, db: &SignatureDb) -> Result<Vec<LocatedIoHij
     ])
 }
 
-/// 运行期只取 `injector.scripts_zip` 的字符串常量 RVA。
+/// 运行期按 `hotfixes[name]` 的 pattern 定位函数入口（唯一命中 + FDE 入口校验）。
 ///
-/// 用已入库的 hotfix pattern 定位挂载函数，再**只解码该函数体**，解出
-/// `"DEV=databundles/scripts.zip\0"` 的字符串 RVA（不重扫整段 `.text`）。
-pub fn locate_scripts_zip_string(exe: &Path, db: &SignatureDb) -> Result<u64, Error> {
+/// 与 `locate_hotfixes` 不同，这里不做引擎专属 landmark 校验，只做
+/// “pattern 唯一 + 落在 .text + 是 FDE 入口”，供 `require`/`kleiloadlua`
+/// 等可选钩子使用。
+pub fn locate_hotfix_entry(exe: &Path, db: &SignatureDb, name: &str) -> Result<u64, Error> {
     let hf = db
         .hotfixes
-        .get(SCRIPTS_ZIP)
-        .ok_or_else(|| Error::Signature(SignatureError::NotFound(SCRIPTS_ZIP.to_string())))?;
+        .get(name)
+        .ok_or_else(|| Error::Signature(SignatureError::NotFound(name.to_string())))?;
     let bytes = std::fs::read(exe)?;
     let elf = Elf::parse(&bytes)
         .map_err(|e| Error::Elf(format!("不是有效的 ELF 文件 {}: {e}", exe.display())))?;
@@ -665,16 +666,27 @@ pub fn locate_scripts_zip_string(exe: &Path, db: &SignatureDb) -> Result<u64, Er
     let hits = pattern.find_all(text);
     if hits.len() != 1 {
         return Err(sig_err(format!(
-            "{SCRIPTS_ZIP}: hotfix pattern 命中 {} 处（要求 1）",
+            "{name}: hotfix pattern 命中 {} 处（要求 1）",
             hits.len()
         )));
     }
     let func = text_va + hits[0] as u64 - hf.pattern_offset;
     if ranges.entry_of(func) != Some(func) {
-        return Err(sig_err(format!(
-            "{SCRIPTS_ZIP}: 0x{func:x} 不是 FDE 函数入口"
-        )));
+        return Err(sig_err(format!("{name}: 0x{func:x} 不是 FDE 函数入口")));
     }
+    Ok(func)
+}
+
+/// 运行期只取 `injector.scripts_zip` 的字符串常量 RVA。
+///
+/// 用已入库的 hotfix pattern 定位挂载函数，再**只解码该函数体**，解出
+/// `"DEV=databundles/scripts.zip\0"` 的字符串 RVA（不重扫整段 `.text`）。
+pub fn locate_scripts_zip_string(exe: &Path, db: &SignatureDb) -> Result<u64, Error> {
+    let func = locate_hotfix_entry(exe, db, SCRIPTS_ZIP)?;
+    let bytes = std::fs::read(exe)?;
+    let elf = Elf::parse(&bytes)
+        .map_err(|e| Error::Elf(format!("不是有效的 ELF 文件 {}: {e}", exe.display())))?;
+    let ranges = FuncRanges::parse_elf(exe)?;
     let (_, func_end) = ranges
         .range_of(func)
         .ok_or_else(|| sig_err(format!("{SCRIPTS_ZIP}: 0x{func:x} 无 FDE")))?;
