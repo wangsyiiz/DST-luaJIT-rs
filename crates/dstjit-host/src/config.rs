@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use dstjit_common::{FailSafePolicy, GameLuaType};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -265,6 +265,175 @@ fn absolutize(path: PathBuf) -> PathBuf {
             .join(path)
     };
     joined.components().collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UiKind {
+    Bool,
+    Str,
+    Enum,
+    Map,
+}
+
+impl UiKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::Str => "string",
+            Self::Enum => "enum",
+            Self::Map => "map",
+        }
+    }
+}
+
+pub struct UiField {
+    pub key: &'static str,
+    pub kind: UiKind,
+    pub default: &'static str,
+    pub options: &'static [&'static str],
+    pub label: &'static str,
+    pub help: &'static str,
+    pub path: bool,
+}
+
+/// dstjit.json 的唯一键/默认值清单（CLI/Web 共用）。
+pub const UI_FIELDS: &[UiField] = &[
+    UiField {
+        key: "steamcmd",
+        kind: UiKind::Str,
+        default: "",
+        options: &[],
+        label: "steamcmd 路径",
+        help: "steamcmd 可执行文件",
+        path: true,
+    },
+    UiField {
+        key: "server_dir",
+        kind: UiKind::Str,
+        default: "",
+        options: &[],
+        label: "服务器目录",
+        help: "DST 专服安装根目录",
+        path: true,
+    },
+    UiField {
+        key: "saves_root",
+        kind: UiKind::Str,
+        default: "",
+        options: &[],
+        label: "存档根目录",
+        help: "包含 Cluster_* 的目录",
+        path: true,
+    },
+    UiField {
+        key: "lua_vm_type",
+        kind: UiKind::Enum,
+        default: "jit",
+        options: &["jit", "puc"],
+        label: "Lua VM",
+        help: "jit（LuaJIT）或 puc（游戏自带 Lua 5.1）",
+        path: false,
+    },
+    UiField {
+        key: "disable_jit_when_server",
+        kind: UiKind::Bool,
+        default: "false",
+        options: &[],
+        label: "专服禁用 JIT",
+        help: "专服模式下不使用 JIT",
+        path: false,
+    },
+    UiField {
+        key: "disable_game_scripts_zip",
+        kind: UiKind::Bool,
+        default: "false",
+        options: &[],
+        label: "禁用游戏 scripts.zip",
+        help: "不使用游戏自带的 scripts.zip，改用独立脚本包",
+        path: false,
+    },
+    UiField {
+        key: "fail_safe",
+        kind: UiKind::Enum,
+        default: "run_game_and_log_error",
+        options: &["run_game_and_log_error"],
+        label: "失败策略",
+        help: "启动检查失败时记录错误，并继续使用游戏自带 Lua 运行",
+        path: false,
+    },
+    UiField {
+        key: "log_level",
+        kind: UiKind::Enum,
+        default: "info",
+        options: &["error", "warn", "info", "debug", "trace"],
+        label: "日志级别",
+        help: "日志详细程度（error/warn/info/debug/trace）",
+        path: false,
+    },
+    UiField {
+        key: "signatures",
+        kind: UiKind::Str,
+        default: "",
+        options: &[],
+        label: "启动校验数据",
+        help: "启动校验数据文件路径（signatures_server.json）",
+        path: true,
+    },
+    UiField {
+        key: "sentinel_dir",
+        kind: UiKind::Str,
+        default: "",
+        options: &[],
+        label: "运行状态目录",
+        help: "运行状态与崩溃标记文件所在目录",
+        path: true,
+    },
+    UiField {
+        key: "relocations",
+        kind: UiKind::Map,
+        default: "{}",
+        options: &[],
+        label: "Lua 文件映射",
+        help: "文件名 → 文件名 的 Lua 文件替换表",
+        path: false,
+    },
+];
+
+pub fn ui_default(field: &UiField, server_dir: &Path, saves_root: &Path, lib_dir: &Path) -> Value {
+    match field.key {
+        "server_dir" => json!(server_dir.to_string_lossy()),
+        "saves_root" => json!(saves_root.to_string_lossy()),
+        "signatures" => json!(lib_dir.join("signatures_server.json").to_string_lossy()),
+        "sentinel_dir" => json!(lib_dir.to_string_lossy()),
+        _ => match field.kind {
+            UiKind::Bool => json!(field.default.eq_ignore_ascii_case("true")),
+            UiKind::Map => json!({}),
+            _ => json!(field.default),
+        },
+    }
+}
+
+pub fn ui_enum_canonical(field: &UiField, text: &str) -> Option<&'static str> {
+    field
+        .options
+        .iter()
+        .find(|option| option.eq_ignore_ascii_case(text))
+        .copied()
+        .or_else(|| {
+            (field.key == "lua_vm_type" && text.eq_ignore_ascii_case("game")).then_some("game")
+        })
+}
+
+pub fn ui_schema_options(field: &UiField) -> Vec<&'static str> {
+    let mut options = field.options.to_vec();
+    if field.key == "lua_vm_type" {
+        options.push("game");
+    }
+    options
+}
+
+pub fn resolve_ui_path(text: &str) -> PathBuf {
+    absolutize(PathBuf::from(text))
 }
 
 fn fail_safe_str(policy: FailSafePolicy) -> &'static str {

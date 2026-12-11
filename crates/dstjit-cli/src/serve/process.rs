@@ -1,9 +1,8 @@
 //! 受控实例的启停：复用 `cluster` 发现与 `run` 的 wrapper/环境变量语义。
 
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::fs;
+use std::process::Child;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -125,61 +124,38 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
 
     let mut children: Vec<ShardChild> = Vec::new();
     for shard in &selected {
-        let shard_log = state.log_path(&cluster.name, &shard.name);
-        if let Err(e) = File::create(&shard_log).and_then(|mut file| {
-            writeln!(
-                file,
-                "shard={} vm={} cluster={} source=serve",
-                shard.name, vm, cluster.name
-            )
-        }) {
+        let header = format!(
+            "shard={} vm={} cluster={} source=serve",
+            shard.name, vm, cluster.name
+        );
+        let spawned = run::spawn_shard(run::SpawnShardOptions {
+            entry: &paths.entry,
+            bin64: &paths.bin64,
+            lib_dir: &paths.lib,
+            cluster_name: &cluster.name,
+            cluster_root: &cluster.root,
+            shard: &shard.name,
+            extra_args: &[],
+            vm: &vm,
+            config_path: &paths.lib.join("dstjit.json"),
+            console: true,
+            log_header: &header,
+        })
+        .map_err(|e| {
             kill_all(&mut children);
-            return Err(ApiError::internal(format!(
-                "创建日志 {} 失败: {e}",
-                shard_log.display()
-            )));
-        }
-
-        let mut cmd = Command::new(&paths.entry);
-        cmd.current_dir(&paths.bin64);
-        cmd.arg("-shard").arg(&shard.name);
-        if let Some(klei) = crate::util::home_klei_base()
-            && let Some(conf_dir) = crate::util::conf_dir_for_cluster(&cluster.root, &klei)
-        {
-            cmd.arg("-conf_dir").arg(conf_dir);
-        }
-        cmd.arg("-cluster")
-            .arg(&cluster.name)
-            .env("DSTJIT_LUA_VM", &vm)
-            .env("DSTJIT_LOG_PATH", &shard_log)
-            .env("DSTJIT_CONFIG", paths.lib.join("dstjit.json"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = match cmd.spawn() {
-            Ok(child) => child,
-            Err(e) => {
-                kill_all(&mut children);
-                return Err(ApiError::internal(format!(
-                    "启动 shard {} 失败（{}）: {e}",
-                    shard.name,
-                    paths.entry.display()
-                )));
-            }
-        };
-        let pid = child.id();
-        let label = format!("{}/{}", cluster.name, shard.name);
-        if let Some(stdout) = child.stdout.take() {
-            run::spawn_reader(stdout, shard_log.clone(), label.clone());
-        }
-        if let Some(stderr) = child.stderr.take() {
-            run::spawn_reader(stderr, shard_log.clone(), label);
-        }
+            ApiError::internal(format!(
+                "启动 shard {} 失败（{}）: {e}",
+                shard.name,
+                paths.entry.display()
+            ))
+        })?;
         children.push(ShardChild {
             shard: shard.name.clone(),
-            pid,
-            child,
+            pid: spawned.pid,
+            child: spawned.child,
+            console_stop: spawned.console_stop,
+            console_thread: spawned.console_thread,
+            console_channel: spawned.channel,
         });
     }
 
@@ -298,9 +274,12 @@ fn select_named_shards(
 }
 
 fn kill_all(children: &mut Vec<ShardChild>) {
+    let mut processes: Vec<&mut Child> =
+        children.iter_mut().map(|child| &mut child.child).collect();
+    let _ = run::stop_children(&mut processes, false, Duration::ZERO);
+    drop(processes);
     for child in children.iter_mut() {
-        let _ = child.child.kill();
-        let _ = child.child.wait();
+        child.cleanup_console();
     }
     children.clear();
 }

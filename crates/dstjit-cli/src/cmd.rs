@@ -206,6 +206,36 @@ pub(crate) fn wait_response(
     }
 }
 
+/// 等待发送后新增日志里出现 `marker`，返回 marker 之后的内容；超时 None。
+pub(crate) fn wait_marker(
+    path: &std::path::Path,
+    start: u64,
+    timeout: Duration,
+    marker: &str,
+) -> Option<String> {
+    let deadline = Instant::now() + timeout;
+    let mut offset = start;
+    loop {
+        for line in read_new_lines(path, &mut offset) {
+            if let Some(position) = line.find(marker) {
+                let before = line[..position].trim();
+                // 忽略控制台把输入原样回显的 RemoteCommandInput 行。
+                let marker_at_start = before.is_empty()
+                    || before.ends_with(':')
+                    || before.ends_with(']');
+                if !marker_at_start {
+                    continue;
+                }
+                return Some(line[position + marker.len()..].to_string());
+            }
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn parse_timeout(text: &str) -> Option<Duration> {
     let text = text.trim();
     if let Some(ms) = text.strip_suffix("ms") {

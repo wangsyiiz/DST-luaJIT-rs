@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -376,6 +377,12 @@ fn mkfifo(path: &Path) {
     assert!(status.success(), "mkfifo failed: {}", path.display());
 }
 
+fn install_entry_script(server: &Path, script: &str) {
+    let entry = server.join("bin64").join(ENTRY);
+    fs::write(&entry, script).unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 fn read_fifo_once(path: PathBuf) -> thread::JoinHandle<String> {
     thread::spawn(move || {
         let mut file = std::fs::OpenOptions::new()
@@ -396,115 +403,6 @@ fn read_fifo_once(path: PathBuf) -> thread::JoinHandle<String> {
         }
         String::from_utf8_lossy(&data).into_owned()
     })
-}
-
-#[derive(Clone)]
-struct ConsoleScript {
-    players: String,
-    give: Vec<String>,
-    kick: Vec<String>,
-}
-
-impl ConsoleScript {
-    fn new(players: &str) -> Self {
-        Self {
-            players: players.to_string(),
-            give: vec!["OK".into()],
-            kick: vec!["OK".into()],
-        }
-    }
-
-    fn with_give(mut self, results: &[&str]) -> Self {
-        self.give = results.iter().map(|value| (*value).to_string()).collect();
-        self
-    }
-
-    fn with_kick(mut self, results: &[&str]) -> Self {
-        self.kick = results.iter().map(|value| (*value).to_string()).collect();
-        self
-    }
-}
-
-/// 持久 FIFO 应答端：读取 serve 发来的命令，按脚本把回执追加到日志。
-fn spawn_console_responder(
-    fifo: PathBuf,
-    log: PathBuf,
-    script: ConsoleScript,
-) -> Arc<Mutex<Vec<String>>> {
-    let received = Arc::new(Mutex::new(Vec::new()));
-    let seen = received.clone();
-    thread::spawn(move || {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .open(&fifo)
-            .expect("open responder fifo");
-        let mut reader = std::io::BufReader::new(file);
-        let mut line = String::new();
-        let mut give_index = 0usize;
-        let mut kick_index = 0usize;
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => thread::sleep(Duration::from_millis(10)),
-                Ok(_) => {
-                    let command = line.trim_end().to_string();
-                    seen.lock().unwrap().push(command.clone());
-                    let reply = if command.contains("DSTJIT_PLAYERS") {
-                        Some(format!("DSTJIT_PLAYERS {}\n", script.players))
-                    } else if command.contains("DSTJIT_GIVE") {
-                        let result = script
-                            .give
-                            .get(give_index)
-                            .cloned()
-                            .unwrap_or_else(|| "OK".into());
-                        give_index += 1;
-                        Some(format!("DSTJIT_GIVE {result}\n"))
-                    } else if command.contains("DSTJIT_KICK") {
-                        let result = script
-                            .kick
-                            .get(kick_index)
-                            .cloned()
-                            .unwrap_or_else(|| "OK".into());
-                        kick_index += 1;
-                        Some(format!("DSTJIT_KICK {result}\n"))
-                    } else {
-                        None
-                    };
-                    if let Some(reply) = reply {
-                        let mut log_file = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(&log)
-                            .expect("open responder log");
-                        log_file.write_all(reply.as_bytes()).unwrap();
-                        log_file.flush().unwrap();
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-    });
-    received
-}
-
-/// 只读 FIFO、从不回日志，用于超时路径。
-fn spawn_silent_responder(fifo: PathBuf) {
-    thread::spawn(move || {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .open(&fifo)
-            .expect("open silent fifo");
-        let mut reader = std::io::BufReader::new(file);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Err(_) => break,
-                Ok(0) => thread::sleep(Duration::from_millis(10)),
-                Ok(_) => {}
-            }
-        }
-    });
 }
 
 #[test]
@@ -1033,6 +931,73 @@ fn spawn_uses_bin64_cwd_and_omits_conf_dir_for_default_saves_root() {
         "/api/server/stop",
         Some(r#"{"graceful":true,"timeout_s":2}"#),
     );
+}
+
+#[test]
+fn serve_creates_console_fifo_relays_cmd_and_cleans_up() {
+    let fixture = Fixture::new_bare("consolefifo");
+    fixture.add_cluster(
+        "Cluster_Fifo",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[("Master", true, "[SHARD]\nis_master = true\n")],
+    );
+    let server = fixture.server();
+    let entry = server.join("bin64").join(ENTRY);
+    fs::write(
+        &entry,
+        "#!/bin/sh\n\
+         while IFS= read -r line; do echo \"$line\" >> \"$(dirname \"$DSTJIT_CONFIG\")/stdin.txt\"; done\n",
+    )
+    .unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let serve = Serve::spawn(&server, &fixture.saves_root(), &[]);
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Fifo/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let lib = server.join("bin64/lib64/dstjit");
+    let fifo = lib.join("console.Cluster_Fifo.Master");
+    let channel = wait_for_json(
+        &serve,
+        "/api/console/shards",
+        Duration::from_secs(5),
+        |value| {
+            value["shards"]
+                .as_array()
+                .and_then(|shards| shards.first())
+                .is_some_and(|shard| shard["channel_ready"] == true)
+        },
+    );
+    assert_eq!(channel["shards"][0]["channel_ready"], true);
+    assert!(fifo.exists(), "fifo missing: {}", fifo.display());
+    assert!(fs::metadata(&fifo).unwrap().file_type().is_fifo());
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"hello from fifo","shard":"master","wait":false}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let stdin_text = wait_for_text_containing(&lib.join("stdin.txt"), "hello from fifo");
+    assert!(stdin_text.contains("hello from fifo"), "{stdin_text}");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["shards"], json!(["Master"]));
+    assert!(!fifo.exists(), "fifo not cleaned: {}", fifo.display());
+    let (status, body) = serve.http("GET", "/api/console/shards", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["shards"][0]["channel_ready"], false);
 }
 
 const CLUSTER_INI: &str = "; cluster comment\n[GAMEPLAY]\nmax_players = 6\npvp = false\nunknown_key = keep me\n[NETWORK]\ntick_rate = 30\ncluster_password = secret  # inline\n[SHARD]\nshard_enabled = true\ncluster_key = abc\n";
@@ -1600,6 +1565,36 @@ fn players_fixture(label: &str) -> Fixture {
 #[test]
 fn players_aggregate_resolve_give_kick_and_errors() {
     let fixture = players_fixture("players");
+    install_entry_script(
+        &fixture.server(),
+        r#"#!/bin/sh
+shard="$2"
+case "$shard" in
+  Master)
+    players='[{"userid":"KU_master","name":"Alice","prefab":"wilson","admin":false,"onworld":true},{"userid":"KU_both","name":"Both","prefab":"wickerbottom","admin":false,"onworld":true}]'
+    give_result='ERR_PLAYER'
+    kick_result='ERR_PLAYER'
+    ;;
+  Caves)
+    players='[{"userid":"KU_caves","name":"Bob","prefab":"wx78","admin":true,"onworld":true},{"userid":"KU_both","name":"Both","prefab":"wickerbottom","admin":false,"onworld":true}]'
+    give_result='OK'
+    kick_result='OK'
+    ;;
+esac
+give_count=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$DSTJIT_LOG_PATH.cmds"
+  case "$line" in
+    *DSTJIT_PLAYERS*) printf '%s\n' "DSTJIT_PLAYERS $players" >> "$DSTJIT_LOG_PATH" ;;
+    *DSTJIT_GIVE*)
+      give_count=$((give_count + 1))
+      if [ "$shard" = "Caves" ] && [ "$give_count" -gt 1 ]; then result='PARTIAL 2/3'; else result="$give_result"; fi
+      printf '%s\n' "DSTJIT_GIVE $result" >> "$DSTJIT_LOG_PATH" ;;
+    *DSTJIT_KICK*) printf '%s\n' "DSTJIT_KICK $kick_result" >> "$DSTJIT_LOG_PATH" ;;
+  esac
+done
+"#,
+    );
     let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
     let (status, body) = serve.http("POST", "/api/saves/Cluster_Players/apply", Some("{}"));
     assert_eq!(status, 200, "{body}");
@@ -1612,31 +1607,8 @@ fn players_aggregate_resolve_give_kick_and_errors() {
 
     let lib = fixture.server().join("bin64/lib64/dstjit");
     fs::create_dir_all(&lib).unwrap();
-    let master_fifo = lib.join("console.Cluster_Players.Master");
-    let caves_fifo = lib.join("console.Cluster_Players.Caves");
-    let master_log = lib.join("DSTJIT_Cluster_Players_Master.log");
-    let caves_log = lib.join("DSTJIT_Cluster_Players_Caves.log");
-    mkfifo(&master_fifo);
-    mkfifo(&caves_fifo);
-    let master_seen = spawn_console_responder(
-        master_fifo,
-        master_log,
-        ConsoleScript::new(
-            r#"[{"userid":"KU_master","name":"Alice","prefab":"wilson","admin":false,"onworld":true},{"userid":"KU_both","name":"Both","prefab":"wickerbottom","admin":false,"onworld":true}]"#,
-        )
-        .with_give(&["ERR_PLAYER"])
-        .with_kick(&["ERR_PLAYER"]),
-    );
-    let caves_seen = spawn_console_responder(
-        caves_fifo,
-        caves_log,
-        ConsoleScript::new(
-            r#"[{"userid":"KU_caves","name":"Bob","prefab":"wx78","admin":true,"onworld":true},{"userid":"KU_both","name":"Both","prefab":"wickerbottom","admin":false,"onworld":true}]"#,
-        )
-        .with_give(&["OK", "PARTIAL 2/3"])
-        .with_kick(&["OK"]),
-    );
-    thread::sleep(Duration::from_millis(100));
+    let master_cmds = lib.join("DSTJIT_Cluster_Players_Master.log.cmds");
+    let caves_cmds = lib.join("DSTJIT_Cluster_Players_Caves.log.cmds");
 
     let (status, body) = serve.http("GET", "/api/players", None);
     assert_eq!(status, 200, "{body}");
@@ -1680,19 +1652,11 @@ fn players_aggregate_resolve_give_kick_and_errors() {
     assert_eq!(given["result"], "OK");
     assert_eq!(given["shard"], "Caves");
     assert_eq!(given["prefab"], "axe");
+    let caves_cmd_log = wait_for_text_containing(&caves_cmds, "DSTJIT_GIVE");
+    assert!(caves_cmd_log.contains("DSTJIT_GIVE"));
+    let master_cmd_log = fs::read_to_string(&master_cmds).unwrap_or_default();
     assert!(
-        caves_seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|line| line.contains("DSTJIT_GIVE"))
-    );
-    assert!(
-        !master_seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|line| line.contains("DSTJIT_GIVE")),
+        !master_cmd_log.contains("DSTJIT_GIVE"),
         "give must not hit Master"
     );
 
@@ -1764,6 +1728,15 @@ fn players_aggregate_resolve_give_kick_and_errors() {
 #[test]
 fn players_aggregate_reports_missing_channel() {
     let fixture = players_fixture("playersmissing");
+    install_entry_script(
+        &fixture.server(),
+        r#"#!/bin/sh
+if [ "$2" = "Master" ]; then players='[{"userid":"KU_master","name":"Alice","prefab":"wilson","admin":false,"onworld":true}]'; else players='[]'; fi
+while IFS= read -r line; do
+  case "$line" in *DSTJIT_PLAYERS*) printf '%s\n' "DSTJIT_PLAYERS $players" >> "$DSTJIT_LOG_PATH" ;; esac
+done
+"#,
+    );
     let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
     let (status, _) = serve.http("POST", "/api/saves/Cluster_Players/apply", Some("{}"));
     assert_eq!(status, 200);
@@ -1776,17 +1749,7 @@ fn players_aggregate_reports_missing_channel() {
 
     let lib = fixture.server().join("bin64/lib64/dstjit");
     fs::create_dir_all(&lib).unwrap();
-    let master_fifo = lib.join("console.Cluster_Players.Master");
-    let master_log = lib.join("DSTJIT_Cluster_Players_Master.log");
-    mkfifo(&master_fifo);
-    spawn_console_responder(
-        master_fifo,
-        master_log,
-        ConsoleScript::new(
-            r#"[{"userid":"KU_master","name":"Alice","prefab":"wilson","admin":false,"onworld":true}]"#,
-        ),
-    );
-    thread::sleep(Duration::from_millis(100));
+    fs::remove_file(lib.join("console.Cluster_Players.Caves")).unwrap();
 
     let (status, body) = serve.http("GET", "/api/players", None);
     assert_eq!(status, 200, "{body}");
@@ -1803,6 +1766,10 @@ fn players_aggregate_reports_missing_channel() {
 #[test]
 fn players_timeout_returns_504() {
     let fixture = players_fixture("playerstimeout");
+    install_entry_script(
+        &fixture.server(),
+        "#!/bin/sh\nwhile IFS= read -r line; do :; done\n",
+    );
     let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
     let (status, _) = serve.http("POST", "/api/saves/Cluster_Players/apply", Some("{}"));
     assert_eq!(status, 200);
@@ -1812,13 +1779,6 @@ fn players_timeout_returns_504() {
         Some(r#"{"vm":"jit","shards":["Master"],"skip_sign":true}"#),
     );
     assert_eq!(status, 200, "{body}");
-
-    let lib = fixture.server().join("bin64/lib64/dstjit");
-    fs::create_dir_all(&lib).unwrap();
-    let master_fifo = lib.join("console.Cluster_Players.Master");
-    mkfifo(&master_fifo);
-    spawn_silent_responder(master_fifo);
-    thread::sleep(Duration::from_millis(100));
 
     let (status, body) = serve.http("GET", "/api/players?shard=Master", None);
     assert_eq!(status, 504, "{body}");
@@ -1987,6 +1947,10 @@ fn schedules_run_now_skipped_disabled_and_triggered() {
             ("Caves", false, "[SHARD]\nis_master = false\n"),
         ],
     );
+    install_entry_script(
+        &fixture.server(),
+        "#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> \"$DSTJIT_LOG_PATH.stdin\"; done\n",
+    );
     let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
     let (status, _) = serve.http("POST", "/api/saves/Cluster_Sched/apply", Some("{}"));
     assert_eq!(status, 200);
@@ -1999,8 +1963,7 @@ fn schedules_run_now_skipped_disabled_and_triggered() {
 
     let lib = fixture.server().join("bin64/lib64/dstjit");
     fs::create_dir_all(&lib).unwrap();
-    let master_fifo = lib.join("console.Cluster_Sched.Master");
-    mkfifo(&master_fifo);
+    fs::remove_file(lib.join("console.Cluster_Sched.Caves")).unwrap();
 
     let (status, body) = serve.http(
         "POST",
@@ -2013,14 +1976,16 @@ fn schedules_run_now_skipped_disabled_and_triggered() {
     let run_id = json_body(&body)["id"].as_str().unwrap().to_string();
     let next_before = json_body(&body)["next_run"].as_i64();
 
-    let reader = read_fifo_once(master_fifo.clone());
-    thread::sleep(Duration::from_millis(100));
     let (status, body) = serve.http("POST", &format!("/api/schedules/{run_id}/run"), Some("{}"));
     assert_eq!(status, 200, "{body}");
     let run_result = json_body(&body);
     assert_eq!(run_result["status"], "ok");
     assert_eq!(run_result["error"], Value::Null);
-    assert_eq!(reader.join().unwrap(), "local x=1; c_save()\n");
+    let stdin = wait_for_text_containing(
+        &lib.join("DSTJIT_Cluster_Sched_Master.log.stdin"),
+        "local x=1; c_save()",
+    );
+    assert!(stdin.contains("local x=1; c_save()"), "{stdin}");
 
     let (_, body) = serve.http("GET", "/api/schedules", None);
     let record = json_body(&body)["schedules"]
@@ -2085,8 +2050,6 @@ fn schedules_run_now_skipped_disabled_and_triggered() {
     assert_eq!(record["last_run"], Value::Null);
 
     // 每秒任务在 ~2s 内触发并更新 next_run。
-    spawn_silent_responder(master_fifo.clone());
-    thread::sleep(Duration::from_millis(100));
     let (status, body) = serve.http(
         "POST",
         "/api/schedules",

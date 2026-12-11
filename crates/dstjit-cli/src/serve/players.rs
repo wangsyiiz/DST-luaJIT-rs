@@ -1,13 +1,12 @@
 //! 玩家列表 / 发物品 / 踢人。Lua 单行来自分析师笔记，逐字照抄。
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::cluster::{self, Cluster};
 use crate::cmd;
-use crate::run::read_new_lines;
 use crate::serve::error::ApiError;
 use crate::serve::state::AppState;
 use crate::util::ServerPaths;
@@ -251,19 +250,7 @@ fn query_marker(
         .map(|meta| meta.len())
         .unwrap_or(0);
     cmd::send_line(&channel, line).map_err(|err| ReplyError::Io(err.to_string()))?;
-    let deadline = Instant::now() + TIMEOUT;
-    let mut offset = start;
-    loop {
-        for line in read_new_lines(&log_path, &mut offset) {
-            if let Some(position) = line.find(marker) {
-                return Ok(line[position + marker.len()..].to_string());
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(ReplyError::Timeout);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    cmd::wait_marker(&log_path, start, TIMEOUT, marker).ok_or(ReplyError::Timeout)
 }
 
 fn parse_players(reply: &str, shard: &str) -> Result<Vec<Value>, ReplyError> {

@@ -14,6 +14,7 @@
 #   7. python3 tools/{p1a,p3,p4,p6a}-test.py (+ p1a/p4 on the combined build)
 #   8. python3 tools/luajit-smoke.py
 #   9. python3 tools/gen-item-catalog.py (rebuild check, count > 1000)
+#  10. tools/check-single-impl.sh (server binary spawned only by run::spawn_shard)
 #
 # --skip-build reuses the existing vendor/ and artifacts/ trees and only runs
 # the cargo build/tests plus the Python gates.
@@ -212,6 +213,9 @@ if [ -z "$FAILED_STEP" ]; then
 fi
 if [ -z "$FAILED_STEP" ]; then
   run_step "python3 tools/gen-item-catalog.py (rebuild check)" item_catalog_rebuild || true
+fi
+if [ -z "$FAILED_STEP" ]; then
+  run_step "tools/check-single-impl.sh" "$TOOLS/check-single-impl.sh" || true
 fi
 
 printf '\n================ test-all summary ================\n'

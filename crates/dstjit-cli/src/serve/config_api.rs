@@ -1,138 +1,16 @@
-//! `dstjit.json` 配置表单 API（Web 独占入口）。
+//! `dstjit.json` 配置表单 API：键/默认值来自 dstjit-host 的唯一 schema。
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use dstjit_host::config::{
+    UI_FIELDS, UiField, UiKind, resolve_ui_path, ui_default, ui_enum_canonical, ui_schema_options,
+};
 use serde_json::{Map, Value, json};
 
 use crate::serve::error::ApiError;
 use crate::serve::files;
-use crate::serve::ini::Kind;
 use crate::serve::state::AppState;
-
-struct ConfigField {
-    key: &'static str,
-    kind: Kind,
-    default: &'static str,
-    options: &'static [&'static str],
-    label: &'static str,
-    help: &'static str,
-    path: bool,
-    restart: bool,
-}
-
-const CONFIG_FIELDS: &[ConfigField] = &[
-    ConfigField {
-        key: "steamcmd",
-        kind: Kind::Str,
-        default: "",
-        options: &[],
-        label: "steamcmd 路径",
-        help: "steamcmd 可执行文件",
-        path: true,
-        restart: true,
-    },
-    ConfigField {
-        key: "server_dir",
-        kind: Kind::Str,
-        default: "",
-        options: &[],
-        label: "服务器目录",
-        help: "DST 专服安装根目录",
-        path: true,
-        restart: true,
-    },
-    ConfigField {
-        key: "saves_root",
-        kind: Kind::Str,
-        default: "",
-        options: &[],
-        label: "存档根目录",
-        help: "包含 Cluster_* 的目录",
-        path: true,
-        restart: true,
-    },
-    ConfigField {
-        key: "lua_vm_type",
-        kind: Kind::Enum,
-        default: "jit",
-        options: &["jit", "puc"],
-        label: "Lua VM",
-        help: "jit（LuaJIT）或 puc（游戏自带 Lua 5.1）",
-        path: false,
-        restart: true,
-    },
-    ConfigField {
-        key: "disable_jit_when_server",
-        kind: Kind::Bool,
-        default: "false",
-        options: &[],
-        label: "专服禁用 JIT",
-        help: "专服模式下不使用 JIT",
-        path: false,
-        restart: true,
-    },
-    ConfigField {
-        key: "disable_game_scripts_zip",
-        kind: Kind::Bool,
-        default: "false",
-        options: &[],
-        label: "禁用游戏 scripts.zip",
-        help: "不使用游戏自带的 scripts.zip，改用独立脚本包",
-        path: false,
-        restart: true,
-    },
-    ConfigField {
-        key: "fail_safe",
-        kind: Kind::Enum,
-        default: "run_game_and_log_error",
-        options: &["run_game_and_log_error"],
-        label: "失败策略",
-        help: "启动检查失败时记录错误，并继续使用游戏自带 Lua 运行",
-        path: false,
-        restart: true,
-    },
-    ConfigField {
-        key: "log_level",
-        kind: Kind::Enum,
-        default: "info",
-        options: &["error", "warn", "info", "debug", "trace"],
-        label: "日志级别",
-        help: "日志详细程度（error/warn/info/debug/trace）",
-        path: false,
-        restart: true,
-    },
-    ConfigField {
-        key: "signatures",
-        kind: Kind::Str,
-        default: "",
-        options: &[],
-        label: "启动校验数据",
-        help: "启动校验数据文件路径（signatures_server.json）",
-        path: true,
-        restart: true,
-    },
-    ConfigField {
-        key: "sentinel_dir",
-        kind: Kind::Str,
-        default: "",
-        options: &[],
-        label: "运行状态目录",
-        help: "运行状态与崩溃标记文件所在目录",
-        path: true,
-        restart: true,
-    },
-    ConfigField {
-        key: "relocations",
-        kind: Kind::Map,
-        default: "{}",
-        options: &[],
-        label: "Lua 文件映射",
-        help: "文件名 → 文件名 的 Lua 文件替换表",
-        path: false,
-        restart: true,
-    },
-];
 
 pub fn config_path(state: &AppState) -> PathBuf {
     crate::util::ServerPaths::new(&state.dir)
@@ -141,7 +19,7 @@ pub fn config_path(state: &AppState) -> PathBuf {
 }
 
 pub fn schema(state: &AppState) -> Value {
-    let fields: Vec<Value> = CONFIG_FIELDS
+    let fields: Vec<Value> = UI_FIELDS
         .iter()
         .map(|field| {
             let mut value = json!({
@@ -152,17 +30,14 @@ pub fn schema(state: &AppState) -> Value {
                 "label": field.label,
                 "help": field.help,
                 "edit": "editable",
-                "restart": field.restart,
+                "restart": true,
                 "danger": false,
                 "path": field.path,
             });
-            if let Some(object) = value.as_object_mut() {
-                if field.kind == Kind::Enum {
-                    object.insert("options".into(), json!(field.options));
-                }
-                if field.key == "lua_vm_type" {
-                    object.insert("options".into(), json!(["jit", "puc", "game"]));
-                }
+            if field.kind == UiKind::Enum
+                && let Some(object) = value.as_object_mut()
+            {
+                object.insert("options".into(), json!(ui_schema_options(field)));
             }
             value
         })
@@ -178,7 +53,7 @@ pub fn values(state: &AppState) -> Result<Value, ApiError> {
     let path = config_path(state);
     let (object, exists) = read_object(&path)?;
     let mut values = Map::new();
-    for field in CONFIG_FIELDS {
+    for field in UI_FIELDS {
         let value = object
             .as_ref()
             .and_then(|object| object.get(field.key).cloned())
@@ -202,16 +77,14 @@ pub fn put(state: &AppState, body: &Value) -> Result<Value, ApiError> {
     let (mut object, _) = read_object(&path)?;
     let object = object.get_or_insert_with(Map::new);
     let mut written = Vec::new();
-    let mut restart = false;
     for (key, value) in values {
-        let field = CONFIG_FIELDS
+        let field = UI_FIELDS
             .iter()
             .find(|field| field.key.eq_ignore_ascii_case(&key))
             .ok_or_else(|| ApiError::bad_request(format!("未知配置键: {key}")))?;
         let value = validate(field, &value)?;
         object.insert(field.key.to_string(), value);
         written.push(field.key.to_string());
-        restart |= field.restart;
     }
     let backup = if written.is_empty() {
         None
@@ -226,7 +99,7 @@ pub fn put(state: &AppState, body: &Value) -> Result<Value, ApiError> {
     };
     Ok(json!({
         "written": written,
-        "restart_required": restart,
+        "restart_required": !written.is_empty(),
         "backup": backup.map(|path| path.to_string_lossy().into_owned()),
     }))
 }
@@ -249,46 +122,27 @@ fn read_object(path: &Path) -> Result<(Option<Map<String, Value>>, bool), ApiErr
     Ok((Some(object), true))
 }
 
-fn default_json(state: &AppState, field: &ConfigField) -> Value {
+fn default_json(state: &AppState, field: &UiField) -> Value {
     let lib = crate::util::ServerPaths::new(&state.dir).lib;
-    match field.key {
-        "server_dir" => json!(state.dir.to_string_lossy()),
-        "saves_root" => json!(state.saves_root.to_string_lossy()),
-        "signatures" => json!(lib.join("signatures_server.json").to_string_lossy()),
-        "sentinel_dir" => json!(lib.to_string_lossy()),
-        _ => match field.kind {
-            Kind::Bool => json!(field.default.eq_ignore_ascii_case("true")),
-            Kind::Map => json!({}),
-            _ => json!(field.default),
-        },
-    }
+    ui_default(field, &state.dir, &state.saves_root, &lib)
 }
 
-fn validate(field: &ConfigField, value: &Value) -> Result<Value, ApiError> {
+fn validate(field: &UiField, value: &Value) -> Result<Value, ApiError> {
     match field.kind {
-        Kind::Bool => value
+        UiKind::Bool => value
             .as_bool()
             .map(|value| json!(value))
             .ok_or_else(|| ApiError::bad_request(format!("{} 需要 bool", field.key))),
-        Kind::Enum => {
+        UiKind::Enum => {
             let text = value
                 .as_str()
                 .ok_or_else(|| ApiError::bad_request(format!("{} 需要字符串", field.key)))?;
-            let accepted = field
-                .options
-                .iter()
-                .any(|option| option.eq_ignore_ascii_case(text))
-                || (field.key == "lua_vm_type" && text.eq_ignore_ascii_case("game"));
-            if !accepted {
-                return Err(ApiError::bad_request(format!(
-                    "{} 只能是 {}",
-                    field.key,
-                    field.options.join("|")
-                )));
-            }
-            Ok(json!(text.to_ascii_lowercase()))
+            let canonical = ui_enum_canonical(field, text).ok_or_else(|| {
+                ApiError::bad_request(format!("{} 只能是 {}", field.key, field.options.join("|")))
+            })?;
+            Ok(json!(canonical))
         }
-        Kind::Str => {
+        UiKind::Str => {
             let text = value
                 .as_str()
                 .ok_or_else(|| ApiError::bad_request(format!("{} 需要字符串", field.key)))?;
@@ -300,7 +154,7 @@ fn validate(field: &ConfigField, value: &Value) -> Result<Value, ApiError> {
             }
             Ok(json!(text))
         }
-        Kind::Map => {
+        UiKind::Map => {
             let map = value
                 .as_object()
                 .ok_or_else(|| ApiError::bad_request(format!("{} 需要对象", field.key)))?;
@@ -313,10 +167,6 @@ fn validate(field: &ConfigField, value: &Value) -> Result<Value, ApiError> {
             }
             Ok(Value::Object(out))
         }
-        Kind::Int | Kind::Float => Err(ApiError::bad_request(format!(
-            "{} 不支持数字类型",
-            field.key
-        ))),
     }
 }
 
@@ -324,7 +174,7 @@ fn validate_path(key: &str, text: &str) -> Result<(), ApiError> {
     if text.trim().is_empty() {
         return Err(ApiError::bad_request(format!("{key}: 路径为空")));
     }
-    let path = crate::util::absolutize(Path::new(text));
+    let path = resolve_ui_path(text);
     if !path.exists() {
         return Err(ApiError::bad_request(format!(
             "{key}: 路径不存在: {}",

@@ -4,7 +4,9 @@ use std::collections::VecDeque;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -48,6 +50,24 @@ pub struct ShardChild {
     pub shard: String,
     pub pid: u32,
     pub child: Child,
+    pub console_stop: Option<Arc<AtomicBool>>,
+    pub console_thread: Option<JoinHandle<()>>,
+    pub console_channel: Option<PathBuf>,
+}
+
+impl ShardChild {
+    /// 停止控制台转发线程并删除 FIFO（stop / 自然退出 / 启动失败共用）。
+    pub fn cleanup_console(&mut self) {
+        if let Some(stop) = self.console_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(handle) = self.console_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(channel) = self.console_channel.take() {
+            let _ = std::fs::remove_file(channel);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -225,12 +245,14 @@ impl ConsoleState {
         while index < instance.children.len() {
             match instance.children[index].child.try_wait() {
                 Ok(Some(status)) => {
-                    let child = instance.children.remove(index);
+                    let mut child = instance.children.remove(index);
+                    child.cleanup_console();
                     exited.push((child.shard, Some(status)));
                 }
                 Ok(None) => index += 1,
                 Err(_) => {
-                    let child = instance.children.remove(index);
+                    let mut child = instance.children.remove(index);
+                    child.cleanup_console();
                     exited.push((child.shard, None));
                 }
             }
@@ -352,44 +374,14 @@ impl ConsoleState {
 
         let mut remaining = stopping;
         let mut results: Vec<(String, ExitStatus)> = Vec::new();
-        if graceful {
-            for child in &remaining {
-                unsafe {
-                    libc::kill(child.pid as libc::pid_t, libc::SIGTERM);
-                }
-            }
-            let deadline = Instant::now() + timeout;
-            loop {
-                let mut still = Vec::new();
-                for mut child in remaining {
-                    match child.child.try_wait() {
-                        Ok(Some(status)) => results.push((child.shard, status)),
-                        Ok(None) => still.push(child),
-                        Err(_) => {
-                            let _ = child.child.kill();
-                            if let Ok(status) = child.child.wait() {
-                                results.push((child.shard, status));
-                            }
-                        }
-                    }
-                }
-                remaining = still;
-                if remaining.is_empty() || Instant::now() >= deadline {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            for child in &mut remaining {
-                let _ = child.child.kill();
-            }
-        } else {
-            for child in &mut remaining {
-                let _ = child.child.kill();
-            }
-        }
-        for mut child in remaining {
-            if let Ok(status) = child.child.wait() {
-                results.push((child.shard, status));
+        let mut processes: Vec<&mut Child> =
+            remaining.iter_mut().map(|child| &mut child.child).collect();
+        let statuses = crate::run::stop_children(&mut processes, graceful, timeout);
+        drop(processes);
+        for (child, status) in remaining.iter_mut().zip(statuses) {
+            child.cleanup_console();
+            if let Some(status) = status {
+                results.push((child.shard.clone(), status));
             }
         }
 

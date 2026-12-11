@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::fs;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
-use crate::cluster::{self, Cluster};
+use crate::cluster;
 use crate::mod_cmd;
 use crate::serve::error::ApiError;
 use crate::serve::state::AppState;
@@ -14,7 +14,7 @@ pub fn list(state: &AppState) -> Result<Value, ApiError> {
     let mods_dir = state.dir.join("mods");
     let cluster = state.resolve_cluster(None).ok();
     let mut ids = mod_cmd::list_modids(&mods_dir)?;
-    for id in setup_ids(&mods_dir) {
+    for id in mod_cmd::setup_ids(&mods_dir) {
         if !ids.contains(&id) {
             ids.push(id);
         }
@@ -22,7 +22,7 @@ pub fn list(state: &AppState) -> Result<Value, ApiError> {
     ids.sort();
     let mods: Vec<Value> = ids
         .iter()
-        .map(|id| record(&mods_dir, id, cluster.as_ref()))
+        .map(|id| mod_cmd::mod_record(&mods_dir, id, cluster.as_ref()))
         .collect();
     Ok(json!({ "mods": mods }))
 }
@@ -64,7 +64,7 @@ pub fn add(state: &AppState, body: &Value) -> Result<Value, ApiError> {
     }
 
     let cluster = state.resolve_cluster(None).ok();
-    let mut result = record(&mods_dir, &id, cluster.as_ref());
+    let mut result = mod_cmd::mod_record(&mods_dir, &id, cluster.as_ref());
     if let Some(object) = result.as_object_mut() {
         object.insert("enabled_now".into(), json!(enabled_now));
     }
@@ -94,7 +94,9 @@ pub fn delete(
     } else {
         None
     };
-    let had_setup = setup_ids(&mods_dir).iter().any(|known| known == &id);
+    let had_setup = mod_cmd::setup_ids(&mods_dir)
+        .iter()
+        .any(|known| known == &id);
     let mut removed = false;
     if mod_dir.exists() {
         fs::remove_dir_all(&mod_dir)
@@ -117,54 +119,4 @@ pub fn delete(
         "removed": removed,
         "purged": purged,
     }))
-}
-
-fn record(mods_dir: &std::path::Path, id: &str, cluster: Option<&Cluster>) -> Value {
-    let mod_dir = mods_dir.join(id);
-    let name = mod_cmd::mod_name(&mod_dir).unwrap_or_default();
-    let size_kb = mod_cmd::dir_size(&mod_dir).div_ceil(1024);
-    let mut enabled = Map::new();
-    if let Some(cluster) = cluster {
-        for shard in &cluster.shards {
-            enabled.insert(
-                shard.name.clone(),
-                json!(mod_cmd::override_enabled(&shard.dir, id)),
-            );
-        }
-    }
-    json!({
-        "id": id,
-        "name": name,
-        "size_kb": size_kb,
-        "enabled": enabled,
-        "installed": mod_dir.is_dir(),
-    })
-}
-
-/// `dedicated_server_mods_setup.lua` 里登记的 modid（尚未下载的也会列出）。
-fn setup_ids(mods_dir: &std::path::Path) -> Vec<String> {
-    let Ok(text) = fs::read_to_string(mod_cmd::setup_path(mods_dir)) else {
-        return Vec::new();
-    };
-    let mut ids = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if !(line.contains("ServerModSetup(")
-            || line.contains("ServerModCollectionSetup(")
-            || line.contains("workshop_download_item"))
-        {
-            continue;
-        }
-        let Some(start) = line.find('"') else {
-            continue;
-        };
-        let digits: String = line[start + 1..]
-            .chars()
-            .take_while(|ch| ch.is_ascii_digit())
-            .collect();
-        if !digits.is_empty() {
-            ids.push(digits);
-        }
-    }
-    ids
 }

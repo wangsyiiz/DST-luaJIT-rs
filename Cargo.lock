@@ -298,6 +298,7 @@ dependencies = [
  "clap",
  "croner",
  "dstjit-common",
+ "dstjit-host",
  "dstjit-sig",
  "dstjit-vm",
  "env_logger",

@@ -15,6 +15,8 @@ pub enum Kind {
     Float,
     Enum,
     Str,
+    /// 仅供完成 INI 类型枚举；dstjit.json 的 map 已由 host schema 提供。
+    #[allow(dead_code)]
     Map,
 }
 

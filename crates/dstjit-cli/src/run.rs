@@ -1,12 +1,13 @@
 //! `dstjit run`：按 shard 前台起服、聚合日志、转发信号、建控制台 FIFO。
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -33,11 +34,40 @@ pub struct RunOptions {
     pub extra: Vec<String>,
 }
 
+pub struct SpawnShardOptions<'a> {
+    /// 实际执行的入口（wrapper 或真身）。
+    pub entry: &'a Path,
+    pub bin64: &'a Path,
+    pub lib_dir: &'a Path,
+    pub cluster_name: &'a str,
+    pub cluster_root: &'a Path,
+    pub shard: &'a str,
+    pub extra_args: &'a [String],
+    pub vm: &'a str,
+    pub config_path: &'a Path,
+    /// 是否建控制台 FIFO 并转发到子进程 stdin。
+    pub console: bool,
+    /// 日志第一行（由调用方决定是否带 source=serve）。
+    pub log_header: &'a str,
+}
+
+pub struct SpawnedShard {
+    pub child: Child,
+    pub pid: u32,
+    pub log_path: PathBuf,
+    pub channel: Option<PathBuf>,
+    pub console_stop: Option<Arc<AtomicBool>>,
+    pub console_thread: Option<thread::JoinHandle<()>>,
+    pub readers: Vec<thread::JoinHandle<()>>,
+}
+
 struct Running {
     name: String,
     child: Child,
     pid_slot: usize,
     exit: Option<ExitStatus>,
+    console_stop: Option<Arc<AtomicBool>>,
+    console_thread: Option<thread::JoinHandle<()>>,
 }
 
 struct ChannelGuard {
@@ -117,103 +147,58 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
     let mut readers = Vec::new();
 
     for (pid_slot, shard) in selected.iter().enumerate() {
-        let shard_log = paths
-            .lib
-            .join(format!("DSTJIT_{}_{}.log", cluster.name, shard.name));
-        let mut file = File::create(&shard_log).map_err(|e| {
-            CliError::install(format!("创建日志 {} 失败: {e}", shard_log.display()))
+        let header = format!("shard={} vm={} cluster={}", shard.name, vm, cluster.name);
+        let spawned = spawn_shard(SpawnShardOptions {
+            entry: &paths.entry,
+            bin64: &paths.bin64,
+            lib_dir: &paths.lib,
+            cluster_name: &cluster.name,
+            cluster_root: &cluster.root,
+            shard: &shard.name,
+            extra_args: &opts.extra,
+            vm: &vm,
+            config_path: &paths.lib.join("dstjit.json"),
+            console: !opts.no_console,
+            log_header: &header,
+        })
+        .map_err(|e| {
+            for item in &mut running {
+                let _ = item.child.kill();
+            }
+            stop_consoles(&mut running);
+            CliError::install(format!(
+                "启动 shard {} 失败（{}）: {e}",
+                shard.name,
+                paths.entry.display()
+            ))
         })?;
-        let _ = writeln!(
-            file,
-            "shard={} vm={} cluster={}",
-            shard.name, vm, cluster.name
-        );
-
-        let channel = if opts.no_console {
-            None
-        } else {
-            let path = paths
-                .lib
-                .join(format!("console.{}.{}", cluster.name, shard.name));
-            make_fifo(&path).map_err(|e| {
-                CliError::install(format!("创建控制通道 {} 失败: {e}", path.display()))
-            })?;
-            channels.paths.push(path.clone());
-            Some(path)
-        };
-
+        let shard_log = spawned.log_path.clone();
+        if let Some(channel) = &spawned.channel {
+            channels.paths.push(channel.clone());
+        }
         println!(
             "shard={} vm={} log={} channel={}",
             shard.name,
             vm,
             shard_log.display(),
-            channel
+            spawned
+                .channel
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "none".into())
         );
-
-        let mut cmd = Command::new(&paths.entry);
-        cmd.current_dir(&paths.bin64);
-        cmd.arg("-shard").arg(&shard.name);
-        if let Some(klei) = crate::util::home_klei_base()
-            && let Some(conf_dir) = crate::util::conf_dir_for_cluster(&cluster.root, &klei)
-        {
-            cmd.arg("-conf_dir").arg(conf_dir);
-        }
-        cmd.arg("-cluster")
-            .arg(&cluster.name)
-            .args(&opts.extra)
-            .env("DSTJIT_LUA_VM", &vm)
-            .env("DSTJIT_LOG_PATH", &shard_log)
-            .env("DSTJIT_CONFIG", paths.lib.join("dstjit.json"))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if channel.is_some() {
-            cmd.stdin(Stdio::piped());
-        } else {
-            cmd.stdin(Stdio::null());
-        }
-        let mut child = match cmd.spawn() {
-            Ok(child) => child,
-            Err(e) => {
-                for item in &mut running {
-                    let _ = item.child.kill();
-                }
-                return Err(CliError::install(format!(
-                    "启动 shard {} 失败（{}）: {e}",
-                    shard.name,
-                    paths.entry.display()
-                )));
-            }
-        };
-        let pid = child.id() as i32;
+        let pid = spawned.pid as i32;
         if pid_slot < MAX_CHILDREN {
             CHILD_PIDS[pid_slot].store(pid, Ordering::SeqCst);
         }
-
-        if let Some(stdout) = child.stdout.take() {
-            readers.push(spawn_reader(
-                stdout,
-                shard_log.clone(),
-                format!("{}/{}", cluster.name, shard.name),
-            ));
-        }
-        if let Some(stderr) = child.stderr.take() {
-            readers.push(spawn_reader(
-                stderr,
-                shard_log.clone(),
-                format!("{}/{}", cluster.name, shard.name),
-            ));
-        }
-        if let (Some(channel), Some(stdin)) = (channel, child.stdin.take()) {
-            spawn_console(channel, Arc::new(Mutex::new(stdin)));
-        }
+        readers.extend(spawned.readers);
         running.push(Running {
             name: shard.name.clone(),
-            child,
+            child: spawned.child,
             pid_slot,
             exit: None,
+            console_stop: spawned.console_stop,
+            console_thread: spawned.console_thread,
         });
     }
 
@@ -281,9 +266,23 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
     for reader in readers {
         let _ = reader.join();
     }
+    stop_consoles(&mut running);
     match first_bad {
         Some(code) if code != 0 => Err(CliError::new(code.clamp(1, 255) as u8, "")),
         _ => Ok(()),
+    }
+}
+
+fn stop_consoles(running: &mut [Running]) {
+    for item in running.iter_mut() {
+        if let Some(stop) = item.console_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+    for item in running.iter_mut() {
+        if let Some(handle) = item.console_thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -383,7 +382,85 @@ pub(crate) fn sign_and_check(real: &Path, lib: &Path, log: &CliLog) -> Result<()
     result
 }
 
-fn make_fifo(path: &Path) -> std::io::Result<()> {
+/// 拉起一个 shard 的唯一实现：cwd / conf_dir / 环境变量 / 日志 / FIFO / 转发。
+pub fn spawn_shard(opts: SpawnShardOptions<'_>) -> std::io::Result<SpawnedShard> {
+    let log_path = opts
+        .lib_dir
+        .join(format!("DSTJIT_{}_{}.log", opts.cluster_name, opts.shard));
+    let mut log = File::create(&log_path)?;
+    writeln!(log, "{}", opts.log_header)?;
+
+    let channel = if opts.console {
+        Some(
+            opts.lib_dir
+                .join(format!("console.{}.{}", opts.cluster_name, opts.shard)),
+        )
+    } else {
+        None
+    };
+    if let Some(channel) = &channel {
+        make_fifo(channel)?;
+    }
+
+    let mut cmd = Command::new(opts.entry);
+    cmd.current_dir(opts.bin64);
+    cmd.arg("-shard").arg(opts.shard);
+    if let Some(klei) = crate::util::home_klei_base()
+        && let Some(conf_dir) = crate::util::conf_dir_for_cluster(opts.cluster_root, &klei)
+    {
+        cmd.arg("-conf_dir").arg(conf_dir);
+    }
+    cmd.arg("-cluster")
+        .arg(opts.cluster_name)
+        .args(opts.extra_args)
+        .env("DSTJIT_LUA_VM", opts.vm)
+        .env("DSTJIT_LOG_PATH", &log_path)
+        .env("DSTJIT_CONFIG", opts.config_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if channel.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            if let Some(channel) = &channel {
+                let _ = fs::remove_file(channel);
+            }
+            return Err(err);
+        }
+    };
+    let pid = child.id();
+    let label = format!("{}/{}", opts.cluster_name, opts.shard);
+    let mut readers = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        readers.push(spawn_reader(stdout, log_path.clone(), label.clone()));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        readers.push(spawn_reader(stderr, log_path.clone(), label));
+    }
+    let (console_stop, console_thread) =
+        if let (Some(channel), Some(stdin)) = (channel.clone(), child.stdin.take()) {
+            let stop = Arc::new(AtomicBool::new(false));
+            let relay = spawn_console_relay(channel, Arc::new(Mutex::new(stdin)), stop.clone());
+            (Some(stop), Some(relay))
+        } else {
+            (None, None)
+        };
+    Ok(SpawnedShard {
+        child,
+        pid,
+        log_path,
+        channel,
+        console_stop,
+        console_thread,
+        readers,
+    })
+}
+
+pub(crate) fn make_fifo(path: &Path) -> std::io::Result<()> {
     if path.exists() {
         fs::remove_file(path)?;
     }
@@ -424,27 +501,105 @@ pub(crate) fn spawn_reader<R: std::io::Read + Send + 'static>(
     })
 }
 
-fn spawn_console(path: PathBuf, stdin: Arc<Mutex<ChildStdin>>) {
+/// 控制台 FIFO → 子进程 stdin 的转发线程；`stop` 置位后线程尽快退出。
+pub(crate) fn spawn_console_relay(
+    path: PathBuf,
+    stdin: Arc<Mutex<ChildStdin>>,
+    stop: Arc<AtomicBool>,
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
+        let Ok(mut file) = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+        else {
             return;
         };
-        let mut reader = BufReader::new(file);
-        let mut line = String::new();
+        let mut pending = Vec::new();
+        let mut buffer = [0u8; 4096];
         loop {
-            line.clear();
-            match reader.read_line(&mut line) {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            match file.read(&mut buffer) {
                 Ok(0) => thread::sleep(Duration::from_millis(20)),
-                Ok(_) => {
-                    if let Ok(mut stdin) = stdin.lock() {
-                        let _ = stdin.write_all(line.as_bytes());
-                        let _ = stdin.flush();
+                Ok(count) => {
+                    pending.extend_from_slice(&buffer[..count]);
+                    while let Some(position) = pending.iter().position(|byte| *byte == b'\n') {
+                        let line: Vec<u8> = pending.drain(..=position).collect();
+                        if let Ok(mut stdin) = stdin.lock() {
+                            if stdin.write_all(&line).is_err() {
+                                return;
+                            }
+                            let _ = stdin.flush();
+                        }
                     }
                 }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
-    });
+    })
+}
+
+/// 受控子进程停止的唯一实现：graceful=SIGTERM→超时 SIGKILL；否则直接 SIGKILL。
+pub fn stop_children(
+    children: &mut [&mut Child],
+    graceful: bool,
+    timeout: Duration,
+) -> Vec<Option<ExitStatus>> {
+    let mut statuses: Vec<Option<ExitStatus>> = vec![None; children.len()];
+    if graceful {
+        for child in children.iter() {
+            unsafe {
+                libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+            }
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let mut alive = false;
+            for (index, child) in children.iter_mut().enumerate() {
+                if statuses[index].is_some() {
+                    continue;
+                }
+                match child.try_wait() {
+                    Ok(Some(status)) => statuses[index] = Some(status),
+                    Ok(None) => alive = true,
+                    Err(_) => {
+                        let _ = child.kill();
+                        if let Ok(status) = child.wait() {
+                            statuses[index] = Some(status);
+                        }
+                    }
+                }
+            }
+            if !alive || std::time::Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        for (index, child) in children.iter_mut().enumerate() {
+            if statuses[index].is_none() {
+                let _ = child.kill();
+            }
+        }
+    } else {
+        for child in children.iter_mut() {
+            let _ = child.kill();
+        }
+    }
+    for (index, child) in children.iter_mut().enumerate() {
+        if statuses[index].is_none()
+            && let Ok(status) = child.wait()
+        {
+            statuses[index] = Some(status);
+        }
+    }
+    statuses
 }
 
 fn install_signal_handlers() {
