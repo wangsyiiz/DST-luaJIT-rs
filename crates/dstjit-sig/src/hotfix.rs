@@ -115,9 +115,11 @@ pub fn locate_hotfixes(
             continue;
         }
         if name != REGISTER_DEBUG_GETSIZE {
-            return Err(Error::Unsupported(format!(
-                "hotfix 未知识别器: {name}（本构建只实现 {REGISTER_DEBUG_GETSIZE}）"
-            )));
+            // 10c S1 先让 io_hijack 的 hotfix（scripts_zip / require / kleiloadlua）
+            // 入库；它们的运行期识别/装钩属于后续步骤。本阶段只识别已实现的
+            // debug.getsize，其余条目跳过，避免 S1 的签名数据变成 mode=jit
+            // 的启动故障（mode=jit 仍按已实现项 fail-closed）。
+            continue;
         }
         let pattern = Pattern::parse(&hf.pattern)?;
         let hits = pattern.find_all(&bytes[text_start..text_end]);

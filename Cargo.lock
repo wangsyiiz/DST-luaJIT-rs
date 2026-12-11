@@ -216,6 +216,7 @@ name = "dstjit-host"
 version = "0.1.0"
 dependencies = [
  "dstjit-common",
+ "dstjit-compat",
  "dstjit-hook",
  "dstjit-sig",
  "dstjit-vm",

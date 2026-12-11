@@ -10934,10 +10934,28 @@
   },
   "hotfixes": {
     "engine.register_debug_getsize": {
-      "rva": "0x1c8960",
+      "how": "landmark",
       "pattern": "f3 0f 1e fa 55 48 8d 15 ?? ?? ?? ?? 48 89 fd be ee d8 ff ff e8 ?? ?? ?? ?? 31 d2 48 89 ef 31 f6 e8 ?? ?? ?? ?? 48 8b 45 18 48 89 ef 48 8b 40 10 48 8b 70 20 e8 ?? ?? ?? ?? 48 89 ef ba 01 00 00 00 48 8d 35 ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 89 ef be 01 00 00 00 48 8d 15 ?? ?? ?? ?? e8 ?? ?? ?? ?? 48 89 ef be fe ff ff ff 5d e9 ?? ?? ?? ?? 90",
       "pattern_offset": 0,
-      "how": "landmark"
+      "rva": "0x1c8960"
+    },
+    "injector.scripts_zip": {
+      "how": "landmark",
+      "pattern": "f3 0f 1e fa 41 57 41 56 41 55 41 54 49 89 fc 48 8d 3d ?? ?? ?? ??",
+      "pattern_offset": 0,
+      "rva": "0x53f80"
+    },
+    "lua.kleiloadlua_cfunc": {
+      "how": "landmark",
+      "pattern": "f3 0f 1e fa 41 57 31 d2 be 01 00 00 00 41 56 41 55 41 54 55 48 89 fd 53",
+      "pattern_offset": 0,
+      "rva": "0x1c6150"
+    },
+    "lua.require_cfunc": {
+      "how": "landmark",
+      "pattern": "f3 0f 1e fa 41 55 31 d2 be 01 00 00 00 41 54 55 48 89 fd 53 48 83 ec 08",
+      "pattern_offset": 0,
+      "rva": "0x43a5f0"
     }
   },
   "engine_slots": {

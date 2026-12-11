@@ -55,7 +55,7 @@ enum Cmd {
         #[arg(long)]
         bin: PathBuf,
     },
-    /// 只按 JSON pattern 复核二进制（供注入器启动时调用）
+    /// 同 verify：按 pattern 复核二进制并打印报告（新增条目的唯一性检查）
     Check {
         #[arg(long)]
         bin: PathBuf,
@@ -129,34 +129,54 @@ fn main() -> anyhow::Result<()> {
                     accept_size_equal_c2: !strict,
                 },
             )?;
-            let json = serde_json::to_string_pretty(&analysis.signature)?;
+            let mut signature = serde_json::to_value(&analysis.signature)?;
+            if let Some(obj) = signature.as_object_mut() {
+                obj.entry("hotfixes")
+                    .or_insert_with(|| serde_json::json!({}));
+            }
+            let json = serde_json::to_string_pretty(&signature)?;
             std::fs::write(&output, format!("{json}\n"))?;
             if let Some(report_path) = report {
                 std::fs::write(&report_path, &analysis.report)?;
             }
             print!("{}", analysis.report);
-            println!("signatures → {}", output.display());
-            Ok(())
-        }
-        Cmd::Verify { db, bin } => {
-            let text = std::fs::read_to_string(&db)?;
-            let expected: dstjit_sig::SignatureV2 = serde_json::from_str(&text)?;
-            let analysis = dstjit_sig::discover::verify(&bin, &expected)?;
+
+            // 10c S1：在同一份签名库上定位并合并 io_hijack 三条签名。
+            let db = dstjit_sig::SignatureDb::load_frozen(&output)?;
+            let located = dstjit_sig::locate_io_hijack(&bin, &db)?;
+            for item in &located {
+                println!(
+                    "{}: rva={:#x} pattern_offset=0 how=landmark{}",
+                    item.name,
+                    item.rva,
+                    item.string_va
+                        .map(|v| format!(" string_va={v:#x}"))
+                        .unwrap_or_default()
+                );
+                println!("  依据: {}（置信度 {}）", item.evidence, item.confidence);
+                println!("  pattern: {}", item.pattern);
+            }
+            dstjit_sig::merge_hotfixes_into_db(&output, &located)?;
             println!(
-                "verify OK: build_id={} anchor={} symbols={} → {}",
-                analysis.signature.build_id,
-                analysis.signature.anchor.name,
-                analysis.signature.symbols.len(),
-                bin.display()
+                "signatures → {} (io_hijack hotfixes merged)",
+                output.display()
             );
             Ok(())
         }
+        Cmd::Verify { db, bin } => {
+            let report = dstjit_sig::verify_binary(&bin, &db)?;
+            println!("{}", report.summary());
+            if !report.ok() {
+                anyhow::bail!("verify FAILED: {}", report.errors.join("; "));
+            }
+            Ok(())
+        }
         Cmd::Check { bin, db } => {
-            let text = std::fs::read_to_string(&db)?;
-            let expected: dstjit_sig::SignatureV2 = serde_json::from_str(&text)?;
-            let analysis = dstjit_sig::discover::verify(&bin, &expected)?;
-            print!("{}", analysis.report);
-            println!("check OK: symbols={}", analysis.signature.symbols.len());
+            let report = dstjit_sig::verify_binary(&bin, &db)?;
+            println!("{}", report.summary());
+            if !report.ok() {
+                anyhow::bail!("check FAILED: {}", report.errors.join("; "));
+            }
             Ok(())
         }
         Cmd::Engine {
@@ -199,7 +219,7 @@ fn main() -> anyhow::Result<()> {
         }
         Cmd::ResetSentinel { dir, config } => reset_sentinel(dir, config.as_deref()),
         Cmd::Plan { db, base } => {
-            let db = dstjit_sig::SignatureDb::load(&db)?;
+            let db = dstjit_sig::SignatureDb::load_frozen(&db)?;
             let base = parse_u64(&base)?;
             for (name, address) in dstjit_vm::plan_apis(&db, base)? {
                 println!("{name} -> 0x{address:x}");

@@ -4,6 +4,7 @@
 //! 坏 JSON / 缺字段 / 非法值一律回退默认并返回原因；调用方写一行 ERROR 日志，
 //! 但不阻止启动。`sentinel_dir` 在这里解析成绝对路径，避免进程随后 chdir 后漂移。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use dstjit_common::{FailSafePolicy, GameLuaType};
@@ -13,6 +14,10 @@ use serde_json::Value;
 pub struct Config {
     pub lua_vm_type: GameLuaType,
     pub disable_jit_when_server: bool,
+    /// 把 `DEV=databundles/scripts.zip` 原地改成 `script1.zip`（默认关）。
+    pub disable_game_scripts_zip: bool,
+    /// `require`/`kleiloadlua` 一层文件名重定向（默认空；S3）。
+    pub relocations: BTreeMap<String, String>,
     pub fail_safe: FailSafePolicy,
     pub log_level: String,
     pub signatures: Option<PathBuf>,
@@ -24,6 +29,8 @@ impl Default for Config {
         Self {
             lua_vm_type: GameLuaType::Jit,
             disable_jit_when_server: true,
+            disable_game_scripts_zip: false,
+            relocations: BTreeMap::new(),
             fail_safe: FailSafePolicy::RunGameAndLogError,
             log_level: "info".into(),
             signatures: None,
@@ -41,9 +48,11 @@ impl Config {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "-".into());
         format!(
-            "config: lua_vm_type={} disable_jit_when_server={} fail_safe={} sentinel_dir={} log_level={} signatures={signatures}",
+            "config: lua_vm_type={} disable_jit_when_server={} disable_game_scripts_zip={} relocations={} fail_safe={} sentinel_dir={} log_level={} signatures={signatures}",
             self.lua_vm_type.as_str(),
             self.disable_jit_when_server,
+            self.disable_game_scripts_zip,
+            self.relocations.len(),
             fail_safe_str(self.fail_safe),
             self.sentinel_dir.display(),
             self.log_level,
@@ -142,6 +151,33 @@ fn parse_text(text: &str, path: &Path) -> Loaded {
         )),
     }
 
+    // 可选键：缺省为 false（不记 error，兼容旧配置）。
+    match object.get("disable_game_scripts_zip") {
+        None => {}
+        Some(Value::Bool(value)) => config.disable_game_scripts_zip = *value,
+        Some(other) => errors.push(format!(
+            "invalid disable_game_scripts_zip={other} (expected bool)"
+        )),
+    }
+
+    // 可选键：缺省为空；只接受 string→string 的一层映射。
+    match object.get("relocations") {
+        None => {}
+        Some(Value::Object(map)) => {
+            for (from, to) in map {
+                match to {
+                    Value::String(to) => {
+                        config.relocations.insert(from.clone(), to.clone());
+                    }
+                    other => errors.push(format!(
+                        "invalid relocations[{from:?}]={other} (expected string)"
+                    )),
+                }
+            }
+        }
+        Some(other) => errors.push(format!("invalid relocations={other} (expected object)")),
+    }
+
     match object.get("fail_safe") {
         None => errors.push("missing fail_safe".into()),
         Some(Value::String(s)) if s == "run_game_and_log_error" || s == "RunGameAndLogError" => {}
@@ -214,6 +250,8 @@ mod tests {
     const FULL: &str = r#"{
         "lua_vm_type": "game",
         "disable_jit_when_server": false,
+        "disable_game_scripts_zip": true,
+        "relocations": { "a.lua": "b.lua" },
         "fail_safe": "run_game_and_log_error",
         "log_level": "debug",
         "signatures": "sig.json",
@@ -226,10 +264,19 @@ mod tests {
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
         assert_eq!(loaded.config.lua_vm_type, GameLuaType::Game);
         assert!(!loaded.config.disable_jit_when_server);
+        assert!(loaded.config.disable_game_scripts_zip);
+        assert_eq!(
+            loaded.config.relocations.get("a.lua").map(String::as_str),
+            Some("b.lua")
+        );
         assert_eq!(loaded.config.fail_safe, FailSafePolicy::RunGameAndLogError);
         assert_eq!(loaded.config.log_level, "debug");
         assert_eq!(
-            loaded.config.signatures.as_deref().and_then(|p| p.file_name()),
+            loaded
+                .config
+                .signatures
+                .as_deref()
+                .and_then(|p| p.file_name()),
             Some(std::ffi::OsStr::new("sig.json"))
         );
         assert_eq!(

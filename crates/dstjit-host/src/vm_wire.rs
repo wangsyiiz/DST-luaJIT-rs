@@ -346,7 +346,7 @@ fn exe_path() -> Option<PathBuf> {
         .ok()
 }
 
-fn module_base(exe: &Path) -> Option<u64> {
+pub(crate) fn module_base(exe: &Path) -> Option<u64> {
     let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
     parse_maps_base(&maps, exe)
 }
