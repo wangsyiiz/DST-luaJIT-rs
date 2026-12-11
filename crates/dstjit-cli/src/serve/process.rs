@@ -141,11 +141,14 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
         }
 
         let mut cmd = Command::new(&paths.entry);
-        cmd.arg("-shard")
-            .arg(&shard.name)
-            .arg("-conf_dir")
-            .arg(&cluster.root)
-            .arg("-cluster")
+        cmd.current_dir(&paths.bin64);
+        cmd.arg("-shard").arg(&shard.name);
+        if let Some(klei) = crate::util::home_klei_base()
+            && let Some(conf_dir) = crate::util::conf_dir_for_cluster(&cluster.root, &klei)
+        {
+            cmd.arg("-conf_dir").arg(conf_dir);
+        }
+        cmd.arg("-cluster")
             .arg(&cluster.name)
             .env("DSTJIT_LUA_VM", &vm)
             .env("DSTJIT_LOG_PATH", &shard_log)

@@ -1,6 +1,7 @@
 //! 小型公共工具：统一退出码错误、时间戳、哈希、路径绝对化。
 
 use std::fmt;
+use std::path::Component;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -121,6 +122,48 @@ pub fn absolutize(path: &Path) -> PathBuf {
         .collect()
 }
 
+/// `$HOME/.klei`；没有 HOME 时返回 None。
+pub fn home_klei_base() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(absolutize(&PathBuf::from(home).join(".klei")))
+}
+
+/// 专服的 `-conf_dir` 参数。
+///
+/// - 集群在默认 `~/.klei/DoNotStarveTogether` 下：返回 None（游戏自己用默认值）；
+/// - 其他位置：返回**相对 `$HOME/.klei`** 的 conf 根目录（cluster 的父目录）。
+pub fn conf_dir_for_cluster(cluster_root: &Path, klei_base: &Path) -> Option<PathBuf> {
+    let cluster_root = absolutize(cluster_root);
+    let base = absolutize(klei_base);
+    let default_root = base.join("DoNotStarveTogether");
+    if cluster_root.starts_with(&default_root) {
+        return None;
+    }
+    let conf_root = cluster_root.parent().unwrap_or(&cluster_root);
+    Some(relative_path(&base, conf_root))
+}
+
+/// 词法相对路径：`base` → `target`，不访问文件系统。
+pub fn relative_path(base: &Path, target: &Path) -> PathBuf {
+    let base: Vec<Component<'_>> = base.components().collect();
+    let target: Vec<Component<'_>> = target.components().collect();
+    let mut common = 0;
+    while common < base.len() && common < target.len() && base[common] == target[common] {
+        common += 1;
+    }
+    let mut out = PathBuf::new();
+    for _ in common..base.len() {
+        out.push("..");
+    }
+    for component in &target[common..] {
+        out.push(component.as_os_str());
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
 /// CLI 的 `--dir` 缺省：显式值 > `$DSTJIT_DIR` > 当前目录。
 pub fn default_dir(explicit: Option<PathBuf>) -> PathBuf {
     let dir = explicit
@@ -216,6 +259,36 @@ mod tests {
         assert_eq!(
             sha256_bytes(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn default_cluster_omits_conf_dir() {
+        let base = Path::new("/home/jerry/.klei");
+        let root = Path::new("/home/jerry/.klei/DoNotStarveTogether/Cluster_Baseline");
+        assert_eq!(conf_dir_for_cluster(root, base), None);
+    }
+
+    #[test]
+    fn custom_cluster_conf_dir_is_relative_to_klei() {
+        let base = Path::new("/home/jerry/.klei");
+        let root = Path::new("/tmp/saves-copy/Cluster_X");
+        let conf = conf_dir_for_cluster(root, base).expect("conf dir");
+        assert_eq!(conf, PathBuf::from("../../../tmp/saves-copy"));
+        assert!(
+            base.join(&conf)
+                .join("Cluster_X")
+                .ends_with("tmp/saves-copy/Cluster_X")
+        );
+    }
+
+    #[test]
+    fn nested_custom_cluster_stays_relative() {
+        let base = Path::new("/home/jerry/.klei");
+        let root = Path::new("/home/jerry/.klei/MySaves/Cluster_X");
+        assert_eq!(
+            conf_dir_for_cluster(root, base),
+            Some(PathBuf::from("MySaves"))
         );
     }
 }

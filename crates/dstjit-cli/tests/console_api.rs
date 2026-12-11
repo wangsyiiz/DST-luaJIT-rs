@@ -74,6 +74,7 @@ impl Fixture {
             &entry,
             "#!/bin/sh\n\
              echo \"$@\" >> \"$(dirname \"$DSTJIT_CONFIG\")/argv.txt\"\n\
+             pwd >> \"$(dirname \"$DSTJIT_CONFIG\")/cwd.txt\"\n\
              echo \"fake-start shard=$2\"\n\
              i=0\n\
              while :; do i=$((i+1)); done\n",
@@ -132,6 +133,19 @@ impl Serve {
     }
 
     fn spawn_env(server: &Path, saves_root: &Path, extra: &[&str], envs: &[(&str, &str)]) -> Self {
+        Self::spawn_impl(server, Some(saves_root), extra, envs)
+    }
+
+    fn spawn_no_saves(server: &Path, extra: &[&str], envs: &[(&str, &str)]) -> Self {
+        Self::spawn_impl(server, None, extra, envs)
+    }
+
+    fn spawn_impl(
+        server: &Path,
+        saves_root: Option<&Path>,
+        extra: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Self {
         let _spawn_guard = SERVE_SPAWN_LOCK
             .lock()
             .unwrap_or_else(|err| err.into_inner());
@@ -142,9 +156,11 @@ impl Serve {
             .arg("--dir")
             .arg(server)
             .arg("--bind")
-            .arg(addr.to_string())
-            .arg("--saves-root")
-            .arg(saves_root)
+            .arg(addr.to_string());
+        if let Some(saves_root) = saves_root {
+            command.arg("--saves-root").arg(saves_root);
+        }
+        command
             .args(extra)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -342,6 +358,14 @@ fn wait_for_text_containing(path: &Path, needle: &str) -> String {
         thread::sleep(Duration::from_millis(20));
     }
     panic!("{} does not contain {needle}", path.display());
+}
+
+fn arg_value<'a>(line: &'a str, flag: &str) -> Option<&'a str> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    parts
+        .iter()
+        .position(|part| *part == flag)
+        .and_then(|index| parts.get(index + 1).copied())
 }
 
 fn mkfifo(path: &Path) {
@@ -870,8 +894,26 @@ fn saves_list_apply_and_start_uses_active() {
             Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
         );
         assert_eq!(status, 200, "{body}");
-        let first_argv = wait_for_text_containing(&argv, "saves/Cluster_A");
-        assert!(first_argv.contains("saves/Cluster_A"), "{first_argv}");
+        let first_argv = wait_for_text_containing(&argv, "-cluster Cluster_A");
+        let line = first_argv
+            .lines()
+            .find(|line| line.contains("-cluster Cluster_A"))
+            .unwrap();
+        let conf_dir = arg_value(line, "-conf_dir").expect("conf_dir for custom saves-root");
+        assert!(!Path::new(conf_dir).is_absolute(), "{conf_dir}");
+        let resolved = PathBuf::from(std::env::var("HOME").unwrap())
+            .join(".klei")
+            .join(conf_dir)
+            .canonicalize()
+            .unwrap();
+        assert_eq!(resolved, saves_root.canonicalize().unwrap());
+        let cwd = wait_for_text_containing(&lib.join("cwd.txt"), "bin64");
+        assert_eq!(
+            PathBuf::from(cwd.lines().last().unwrap())
+                .canonicalize()
+                .unwrap(),
+            server.join("bin64").canonicalize().unwrap()
+        );
         let (_, body) = serve.http("GET", "/api/saves", None);
         let saves = json_body(&body).as_array().cloned().unwrap_or_default();
         let active = saves
@@ -906,14 +948,13 @@ fn saves_list_apply_and_start_uses_active() {
             Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
         );
         assert_eq!(status, 200, "{body}");
-        let argv_text = wait_for_text_containing(&argv, "saves/Cluster_B");
-        assert!(
-            argv_text
-                .lines()
-                .last()
-                .is_some_and(|line| line.contains("saves/Cluster_B")),
-            "{argv_text}"
-        );
+        let argv_text = wait_for_text_containing(&argv, "-cluster Cluster_B");
+        let line = argv_text
+            .lines()
+            .find(|line| line.contains("-cluster Cluster_B"))
+            .unwrap();
+        assert_eq!(arg_value(line, "-cluster"), Some("Cluster_B"));
+        assert!(!Path::new(arg_value(line, "-conf_dir").unwrap()).is_absolute());
         let (status, _) = serve.http(
             "POST",
             "/api/server/stop",
@@ -933,13 +974,59 @@ fn saves_list_apply_and_start_uses_active() {
         Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
     );
     assert_eq!(status, 200, "{body}");
-    let argv_text = wait_for_text_containing(&argv, "saves/Cluster_B");
+    let argv_text = wait_for_text_containing(&argv, "-cluster Cluster_B");
     assert!(
         argv_text
             .lines()
-            .last()
-            .is_some_and(|line| line.contains("saves/Cluster_B")),
-        "{argv_text}"
+            .any(|line| line.contains("-cluster Cluster_B"))
+    );
+    let _ = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"graceful":true,"timeout_s":2}"#),
+    );
+}
+
+#[test]
+fn spawn_uses_bin64_cwd_and_omits_conf_dir_for_default_saves_root() {
+    let fixture = Fixture::new_bare("defaultsaves");
+    let home = fixture.root.join("home");
+    let cluster = home.join(".klei/DoNotStarveTogether/Cluster_Default");
+    fs::create_dir_all(cluster.join("Master")).unwrap();
+    fs::write(
+        cluster.join("cluster.ini"),
+        "[SHARD]\nshard_enabled = true\n",
+    )
+    .unwrap();
+    fs::write(
+        cluster.join("Master/server.ini"),
+        "[SHARD]\nis_master = true\n",
+    )
+    .unwrap();
+    let server = fixture.server();
+    let serve = Serve::spawn_no_saves(&server, &[], &[("HOME", home.to_str().unwrap())]);
+    let (status, body) = serve.http("POST", "/api/saves/Cluster_Default/apply", Some("{}"));
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let lib = server.join("bin64/lib64/dstjit");
+    let argv = wait_for_text_containing(&lib.join("argv.txt"), "-cluster Cluster_Default");
+    let line = argv
+        .lines()
+        .find(|line| line.contains("-cluster Cluster_Default"))
+        .unwrap();
+    assert!(arg_value(line, "-conf_dir").is_none(), "{line}");
+    let cwd = wait_for_text_containing(&lib.join("cwd.txt"), "bin64");
+    assert_eq!(
+        PathBuf::from(cwd.lines().last().unwrap())
+            .canonicalize()
+            .unwrap(),
+        server.join("bin64").canonicalize().unwrap()
     );
     let _ = serve.http(
         "POST",
