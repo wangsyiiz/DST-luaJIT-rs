@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useSavesQuery, useStateQuery } from '../../app/queries'
+import { useConfigQuery, useSavesQuery, useStateQuery } from '../../app/queries'
 import {
   ArchiveIcon,
   CheckIcon,
@@ -20,6 +20,7 @@ import { ToastOnChange } from '../../components/ui/ToastOnChange'
 import { toast } from '../../components/ui/toast'
 import { ApiError, describeError } from '../../lib/api/client'
 import { api } from '../../lib/api/endpoints'
+import type { ConfigValuesResponse } from '../../lib/api/types'
 import { resolveCssColor } from '../../lib/cssColor'
 import { cn, formatMB, formatUnixTime, formatUptime } from '../../lib/format'
 import { useEffects } from '../../app/effects'
@@ -28,6 +29,11 @@ import StarBorder from '../../components/rb/StarBorder/StarBorder'
 import { useShardSelection } from './shard-selection-context'
 
 type Vm = 'jit' | 'puc'
+
+/** 历史配置 `game` 与 `puc` 等价。 */
+function vmFromConfig(value: unknown): Vm {
+  return value === 'puc' || value === 'game' ? 'puc' : 'jit'
+}
 
 /**
  * 运行中才出现的 StarBorder 外圈：只做装饰，尺寸/内边距不参与布局
@@ -71,6 +77,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
   const queryClient = useQueryClient()
   const effects = useEffects()
   const state = useStateQuery()
+  const config = useConfigQuery()
   const savesQuery = useSavesQuery()
   const { activeCluster, shards, selected, toggle, selectAll, loading } = useShardSelection()
   const connect = useQuery({
@@ -80,7 +87,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
     retry: false,
   })
   const connectInfo = connect.isSuccess ? (connect.data ?? null) : null
-  const [vmOverride, setVmOverride] = useState<Vm | null>(null)
+  const [vmSelection, setVmSelection] = useState<Vm | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirmStop, setConfirmStop] = useState(false)
   const [saveDialogOpen, setSaveDialogOpen] = useState(false)
@@ -91,6 +98,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
   )
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<number | undefined>(undefined)
+  const vmSaving = useRef(false)
 
   useEffect(() => () => window.clearTimeout(copyTimer.current), [])
 
@@ -109,7 +117,8 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
   const running = state.data?.running ?? false
   const activeEntry = savesQuery.data?.find((save) => save.cluster === activeCluster) ?? null
   const restartPending = running && activeCluster !== null && state.data?.cluster !== activeCluster
-  const vm: Vm = vmOverride ?? (state.data?.vm === 'puc' ? 'puc' : 'jit')
+  const configuredVm = vmFromConfig(config.data?.values.lua_vm_type ?? state.data?.vm)
+  const vm: Vm = vmSelection ?? configuredVm
   const uptime = formatUptime(state.data?.uptime_s ?? 0)
 
   const filteredSaves = useMemo(() => {
@@ -132,6 +141,35 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
     },
     onError: (error) => setActionError(describeError(error)),
   })
+
+  type VmSaveVars = { next: Vm; previous: Vm }
+  const saveVm = useMutation({
+    mutationFn: ({ next }: VmSaveVars) => api.putConfig({ lua_vm_type: next }),
+    onSuccess: (result, { next }) => {
+      setVmSelection(next)
+      queryClient.setQueryData<ConfigValuesResponse>(['config'], (old) =>
+        old ? { ...old, values: { ...old.values, lua_vm_type: next } } : old,
+      )
+      if (state.data?.running && result.restart_required) {
+        toast.warn('已保存，重启后生效')
+      }
+    },
+    onError: (error, { previous }) => {
+      setVmSelection(previous)
+      toast.error(error instanceof ApiError ? error.message : describeError(error))
+    },
+    onSettled: () => {
+      vmSaving.current = false
+    },
+  })
+
+  function selectVm(next: Vm) {
+    if (next === vm || saveVm.isPending || vmSaving.current) return
+    const previous = vm
+    vmSaving.current = true
+    setVmSelection(next)
+    saveVm.mutate({ next, previous })
+  }
 
   const stop = useMutation({
     mutationFn: () => api.stop({ shards: selected, graceful: true, timeout_s: 10 }),
@@ -234,21 +272,16 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
         subtitle="启动使用已应用的存档；同一时刻只允许一个受控实例。"
         aside={
           <div className="flex items-center gap-2">
-            {running ? (
-              <span className="inline-flex h-7 items-center rounded-md border border-line bg-transparent px-2 font-mono text-sm font-semibold text-ink">
-                {vm.toUpperCase()}
-              </span>
-            ) : (
-              <SegmentedTabs
-                ariaLabel="选择启动 VM"
-                items={[
-                  { value: 'jit', label: 'JIT' },
-                  { value: 'puc', label: 'PUC' },
-                ]}
-                value={vm}
-                onChange={(next) => setVmOverride(next as Vm)}
-              />
-            )}
+            <SegmentedTabs
+              ariaLabel="选择启动 VM"
+              items={[
+                { value: 'jit', label: 'JIT' },
+                { value: 'puc', label: 'PUC' },
+              ]}
+              value={vm}
+              disabled={saveVm.isPending || config.isPending}
+              onChange={(next) => selectVm(next as Vm)}
+            />
             <span className="text-faint">|</span>
             <Badge tone={running ? 'success' : 'neutral'}>
               <StatusDot tone={running ? 'success' : 'neutral'} pulse={running} />

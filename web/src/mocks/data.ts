@@ -643,21 +643,36 @@ export const CONFIG_SCHEMA: FieldSchema[] = [
   field({ key: 'relocations', section: 'CONFIG', type: 'map', default: {}, label: '重定位表', help: '一层 文件名 → 文件名 的 Lua 重定向' }),
 ]
 
-export const configValues: Record<string, JsonValue> = {
-  steamcmd: '/usr/bin/steamcmd',
-  server_dir: '/srv/dst',
-  saves_root: '/home/dst/.klei/DoNotStarveTogether',
-  lua_vm_type: 'jit',
-  disable_jit_when_server: true,
-  disable_game_scripts_zip: false,
-  fail_safe: 'run_game_and_log_error',
-  log_level: 'info',
-  signatures: '/srv/dst/bin64/lib64/dstjit/signatures_server.json',
-  sentinel_dir: '/srv/dst/bin64/unsafedata',
-  relocations: {
-    'klei/scripts/require.lua': 'scripts/require.lua',
-  },
+const MOCK_CONFIG_KEY = 'dstjit.mock.config'
+
+function initialConfigValues(): Record<string, JsonValue> {
+  const values: Record<string, JsonValue> = {
+    steamcmd: '/usr/bin/steamcmd',
+    server_dir: '/srv/dst',
+    saves_root: '/home/dst/.klei/DoNotStarveTogether',
+    lua_vm_type: 'jit',
+    disable_jit_when_server: true,
+    disable_game_scripts_zip: false,
+    fail_safe: 'run_game_and_log_error',
+    log_level: 'info',
+    signatures: '/srv/dst/bin64/lib64/dstjit/signatures_server.json',
+    sentinel_dir: '/srv/dst/bin64/unsafedata',
+    relocations: {
+      'klei/scripts/require.lua': 'scripts/require.lua',
+    },
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem(MOCK_CONFIG_KEY)
+      if (saved) Object.assign(values, JSON.parse(saved) as Record<string, JsonValue>)
+    }
+  } catch {
+    // Mock 持久化只是开发便利；坏数据或不可用存储时退回默认值。
+  }
+  return values
 }
+
+export const configValues: Record<string, JsonValue> = initialConfigValues()
 
 export const CONFIG_PATH = '/srv/dst/bin64/lib64/dstjit/dstjit.json'
 
@@ -1164,6 +1179,13 @@ export function putConfigValues(values: Record<string, JsonValue>): WriteResult 
     }
   }
   Object.assign(configValues, values)
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(MOCK_CONFIG_KEY, JSON.stringify(configValues))
+    }
+  } catch {
+    // 存储不可用时只影响 mock 刷新后的持久化。
+  }
   const restart = CONFIG_SCHEMA.some((fieldDef) => fieldDef.key in values && fieldDef.restart)
   return {
     result: {
