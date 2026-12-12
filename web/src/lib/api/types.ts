@@ -68,8 +68,11 @@ export type ConnectResponse = {
 export type MetricsResponse = {
   samples: MetricSample[]
   interval_s: number
-  /** 系统物理内存（KB）；后端新增字段，RSS 进度条分母。 */
-  mem_total_kb?: number
+}
+
+export type SystemResponse = {
+  mem_total_kb: number
+  cpu_count: number
 }
 
 export type LogsResponse = {

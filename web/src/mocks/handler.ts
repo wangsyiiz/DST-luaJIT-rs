@@ -26,6 +26,7 @@ import {
   server,
   shardSchema,
   shardValues,
+  systemInfo,
 } from './data'
 import type { ClusterName } from './data'
 
@@ -109,6 +110,10 @@ export async function mockRequest(
   if (group === 'connect' && method === 'GET') {
     const info = connectInfo()
     return info ? ok(info) : err(404, 'no active instance')
+  }
+
+  if (group === 'system' && method === 'GET') {
+    return ok(systemInfo())
   }
 
   if (group === 'logs' && method === 'GET') {

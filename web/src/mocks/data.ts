@@ -128,10 +128,9 @@ export function saves(): SaveEntry[] {
 /* ── 指标与日志 ─────────────────────────────────────────────────────── */
 
 export function metrics(window: number): MetricsResponse {
-  const memTotalKb = 16 * 1024 * 1024
-  if (!server.running) return { samples: [], interval_s: 1, mem_total_kb: memTotalKb }
+  if (!server.running) return { samples: [], interval_s: 1 }
   const names = Object.keys(server.pids).sort()
-  if (names.length === 0) return { samples: [], interval_s: 1, mem_total_kb: memTotalKb }
+  if (names.length === 0) return { samples: [], interval_s: 1 }
   const end = nowSec()
   const count = Math.max(1, Math.min(600, Math.floor(window) || 600))
   const samples = []
@@ -180,7 +179,11 @@ export function metrics(window: number): MetricsResponse {
       shards,
     })
   }
-  return { samples, interval_s: 1, mem_total_kb: memTotalKb }
+  return { samples, interval_s: 1 }
+}
+
+export function systemInfo() {
+  return { mem_total_kb: 16 * 1024 * 1024, cpu_count: 8 }
 }
 
 /** /api/connect 的 mock：没有运行中的实例时返回 null（handler 转 404）。 */

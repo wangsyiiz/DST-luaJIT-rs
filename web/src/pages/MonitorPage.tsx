@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useMediaQuery } from '../lib/useMediaQuery'
 import {
   CartesianGrid,
@@ -24,6 +25,7 @@ import { ShardSelectionProvider } from '../features/control/ShardSelection'
 import { LogsPanel } from '../features/monitor/LogsPanel'
 import { RoleConsole } from '../features/monitor/RoleConsole'
 import { describeError } from '../lib/api/client'
+import { api } from '../lib/api/endpoints'
 import type { MetricSample } from '../lib/api/types'
 import { cn, formatNumber } from '../lib/format'
 
@@ -40,6 +42,13 @@ const CHART_COLORS = [
 export function MonitorPage() {
   const state = useStateQuery()
   const metrics = useMetricsQuery(WINDOW_SECONDS)
+  const system = useQuery({
+    queryKey: ['system'],
+    queryFn: ({ signal }) => api.system(signal),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
   const wide = useMediaQuery('(min-width: 1400px)')
   const theme = useTheme()
   const effects = useEffects()
@@ -138,6 +147,7 @@ export function MonitorPage() {
                       title="CPU"
                       icon={<CpuIcon size={15} />}
                       samples={metrics.data?.samples}
+                      cpuCount={system.data?.cpu_count}
                       dataKey="cpu"
                       unit="%"
                       pending={metrics.isPending}
@@ -157,7 +167,7 @@ export function MonitorPage() {
                       title="RSS"
                       icon={<MemoryIcon size={15} />}
                       samples={metrics.data?.samples}
-                      memTotalKb={metrics.data?.mem_total_kb}
+                      memTotalKb={system.data?.mem_total_kb}
                       dataKey="rss"
                       unit="MB"
                       pending={metrics.isPending}
@@ -340,6 +350,7 @@ function ChartCard({
   icon,
   samples,
   memTotalKb,
+  cpuCount,
   dataKey,
   unit,
   pending,
@@ -353,6 +364,7 @@ function ChartCard({
   icon: ReactNode
   samples: MetricSample[] | undefined
   memTotalKb?: number
+  cpuCount?: number
   dataKey: 'cpu' | 'rss'
   unit: '%' | 'MB'
   pending: boolean
@@ -444,6 +456,11 @@ function ChartCard({
           <div className="flex h-full min-h-[120px] flex-col">
             {series.length > 0 ? (
               <div className="scroll-slim mb-1 flex max-h-10 flex-wrap justify-end gap-x-3 gap-y-1 overflow-y-auto pr-1 text-xs text-muted">
+                {dataKey === 'cpu' && cpuCount ? (
+                  <span className="mr-auto text-faint">
+                    {series.length} / {cpuCount} 核
+                  </span>
+                ) : null}
                 {series.map((item) => (
                   <button
                     key={item.key}
