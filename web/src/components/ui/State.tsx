@@ -35,34 +35,6 @@ export function EmptyState({
   )
 }
 
-export function ErrorBanner({
-  message,
-  onRetry,
-  className,
-}: {
-  message: string
-  onRetry?: () => void
-  className?: string
-}) {
-  return (
-    <div
-      role="alert"
-      className={cn(
-        'flex items-start gap-2.5 rounded-lg border border-danger/35 border-l-[3px] bg-transparent px-3.5 py-2.5 text-base text-ink',
-        className,
-      )}
-    >
-      <AlertIcon size={15} className="mt-0.5 shrink-0 text-danger-text" />
-      <span className="min-w-0 flex-1 break-words select-text">{message}</span>
-      {onRetry ? (
-        <Button size="sm" variant="ghost" onClick={onRetry} className="shrink-0">
-          重试
-        </Button>
-      ) : null}
-    </div>
-  )
-}
-
 export function ErrorState({
   title = '读取失败',
   message,

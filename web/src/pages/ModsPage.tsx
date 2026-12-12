@@ -16,7 +16,8 @@ import { Card, CardHeader } from '../components/ui/Card'
 import { Dialog } from '../components/ui/Dialog'
 import { Checkbox, Field, TextInput } from '../components/ui/Field'
 import { PageHeader } from '../components/ui/PageHeader'
-import { EmptyState, ErrorBanner, ErrorState, SkeletonRows } from '../components/ui/State'
+import { EmptyState, ErrorState, SkeletonRows } from '../components/ui/State'
+import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { api } from '../lib/api/endpoints'
 import { describeError } from '../lib/api/client'
@@ -116,9 +117,10 @@ export function ModsPage() {
 
       <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4">
         <div className="mx-auto flex max-w-6xl flex-col gap-3">
-          {mods.error ? (
-            <ErrorBanner message={describeError(mods.error)} onRetry={() => void mods.refetch()} />
-          ) : null}
+          <ToastOnChange
+            message={mods.error ? describeError(mods.error) : null}
+            onceKey="mods"
+          />
           <Card enterIndex={0} className="overflow-hidden">
             <CardHeader title="新增模组" />
             <div className="grid gap-3 p-3.5">
@@ -347,7 +349,7 @@ export function ModsPage() {
         }
       >
         <div className="grid gap-3">
-          {deleteError ? <ErrorBanner message={deleteError} /> : null}
+          <ToastOnChange message={deleteError} />
           <Card padded radius={8} className="!rounded-lg !px-3 !py-2">
             <p className="font-mono text-sm text-ink">{deleting?.id}</p>
             <p className="mt-0.5 text-sm text-muted">{deleting?.name || '（无名字）'}</p>

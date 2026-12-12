@@ -29,7 +29,8 @@ import { Badge, StatusDot } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
-import { ErrorBanner, ErrorState } from '../components/ui/State'
+import { ErrorState } from '../components/ui/State'
+import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { ControlConsole } from '../features/control/ControlConsole'
 import { useShardSelection } from '../features/control/shard-selection-context'
 import MagicBento from '../components/rb/MagicBento/MagicBento'
@@ -218,9 +219,10 @@ export function MonitorPage() {
           <div
             className="scroll-slim flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto pr-0.5"
           >
-            {state.error ? (
-              <ErrorBanner message={describeError(state.error)} onRetry={() => void state.refetch()} />
-            ) : null}
+            <ToastOnChange
+              message={state.error ? describeError(state.error) : null}
+              onceKey="state"
+            />
 
             <MagicBento
               items={[
@@ -238,7 +240,6 @@ export function MonitorPage() {
                       unit="%"
                       pending={metrics.isPending}
                       error={metrics.error ? describeError(metrics.error) : null}
-                      onRetry={() => void metrics.refetch()}
                     />
                   ),
                   colSpan: 1,
@@ -258,7 +259,6 @@ export function MonitorPage() {
                       unit="MB"
                       pending={metrics.isPending}
                       error={metrics.error ? describeError(metrics.error) : null}
-                      onRetry={() => void metrics.refetch()}
                     />
                   ),
                   colSpan: 1,
@@ -536,7 +536,7 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
           <div className="flex h-5 items-center gap-1.5 whitespace-nowrap">
             <span className="tnum text-sm font-semibold text-ink">
               p99 {window === null ? '—' : formatNumber(window.p99, 3)} / avg{' '}
-              {window === null ? '—' : formatNumber(window.avg, 3)}
+              {window === null ? '—' : formatNumber(window.avg, 2)}
             </span>
             <span className="text-xs font-normal text-faint">ms</span>
             <span className="text-xs text-faint">·</span>
@@ -547,12 +547,11 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
         }
       />
       <div id="chart-tick" className="relative min-h-0 flex-1 px-2 pt-2 pb-1">
-        {tick.error ? (
-          <div className="p-2">
-            <ErrorBanner message={describeError(tick.error)} onRetry={() => void tick.refetch()} />
-          </div>
-        ) : (
-          <div className="flex h-full min-h-[100px] flex-col">
+        <ToastOnChange
+          message={tick.error ? describeError(tick.error) : null}
+          onceKey="tick"
+        />
+        <div className="flex h-full min-h-[100px] flex-col">
             {!empty ? (
               <div className="scroll-slim mb-1 flex max-h-10 flex-wrap justify-end gap-x-3 gap-y-1 overflow-y-auto pr-1 text-xs text-muted">
                 {TICK_SERIES.map((item) => (
@@ -664,8 +663,7 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
                 </ResponsiveContainer>
               )}
             </div>
-          </div>
-        )}
+        </div>
       </div>
     </Card>
   )
@@ -684,7 +682,6 @@ function ChartCard({
   unit,
   pending,
   error,
-  onRetry,
 }: {
   id: string
   enterIndex: number
@@ -698,7 +695,6 @@ function ChartCard({
   unit: '%' | 'MB'
   pending: boolean
   error: string | null
-  onRetry: () => void
 }) {
   const { points, series, domain, ticks } = useChartData(samples, dataKey)
   const chartRef = useRef<HTMLDivElement | null>(null)
@@ -779,12 +775,8 @@ function ChartCard({
         }
       />
       <div id={id} className="relative min-h-0 flex-1 px-2 pt-2 pb-1">
-        {error ? (
-          <div className="p-2">
-            <ErrorBanner message={error} onRetry={onRetry} />
-          </div>
-        ) : (
-          <div className="flex h-full min-h-[120px] flex-col">
+        <ToastOnChange message={error} onceKey="metrics" />
+        <div className="flex h-full min-h-[120px] flex-col">
             {series.length > 0 ? (
               <div className="scroll-slim mb-1 flex max-h-10 flex-wrap justify-end gap-x-3 gap-y-1 overflow-y-auto pr-1 text-xs text-muted">
                 {dataKey === 'cpu' && cpuCount ? (
@@ -896,8 +888,7 @@ function ChartCard({
                 </div>
               ) : null}
             </div>
-          </div>
-        )}
+        </div>
       </div>
     </Card>
   )

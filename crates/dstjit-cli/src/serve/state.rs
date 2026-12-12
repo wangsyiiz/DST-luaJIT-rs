@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, ExitStatus};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -42,6 +42,11 @@ pub struct ConsoleState {
     last_vm: Mutex<Option<String>>,
     last_cluster: Mutex<Option<String>>,
     metrics: Mutex<MetricsRing>,
+    /// 连续无 `/api/metrics` 请求多久后停止采样；0 表示不自动停止。
+    metrics_idle: Duration,
+    metrics_active: AtomicBool,
+    metrics_generation: AtomicU64,
+    metrics_last_request: Mutex<Instant>,
 }
 
 pub struct Instance {
@@ -186,6 +191,7 @@ impl ConsoleState {
         history: usize,
         tick_probe: bool,
         tick_history: usize,
+        metrics_idle_s: u64,
     ) -> Self {
         Self {
             dir,
@@ -204,6 +210,10 @@ impl ConsoleState {
             metrics: Mutex::new(MetricsRing {
                 samples: VecDeque::with_capacity(history.max(1)),
             }),
+            metrics_idle: Duration::from_secs(metrics_idle_s),
+            metrics_active: AtomicBool::new(false),
+            metrics_generation: AtomicU64::new(0),
+            metrics_last_request: Mutex::new(Instant::now()),
         }
     }
 
@@ -213,6 +223,43 @@ impl ConsoleState {
 
     pub fn uptime_s(&self) -> u64 {
         self.started.elapsed().as_secs()
+    }
+
+    /// 记录一次 `/api/metrics` 请求；若采样线程未运行，返回本次会话代号并启动。
+    pub fn touch_metrics_request(&self) -> Option<u64> {
+        *self
+            .metrics_last_request
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        if self.metrics_active.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        Some(self.metrics_generation.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
+    pub fn metrics_active(&self) -> bool {
+        self.metrics_active.load(Ordering::SeqCst)
+    }
+
+    pub fn metrics_generation(&self) -> u64 {
+        self.metrics_generation.load(Ordering::SeqCst)
+    }
+
+    pub fn metrics_idle_expired(&self) -> bool {
+        !self.metrics_idle.is_zero()
+            && self
+                .metrics_last_request
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .elapsed()
+                >= self.metrics_idle
+    }
+
+    /// 只允许当前会话把自己标记为空闲；新请求已经开启新会话时不动。
+    pub fn stop_metrics_generation(&self, generation: u64) {
+        if self.metrics_generation() == generation {
+            self.metrics_active.store(false, Ordering::SeqCst);
+        }
     }
 
     pub fn set_last_meta(&self, vm: &str, cluster: &str) {
@@ -358,6 +405,7 @@ impl ConsoleState {
                     "uptime_s": unix_now_secs().saturating_sub(instance.started_unix),
                     "last_exit": last_exit,
                     "tick_probe": self.tick.enabled(),
+                    "metrics_active": self.metrics_active(),
                 })
             }
             None => json!({
@@ -369,6 +417,7 @@ impl ConsoleState {
                 "uptime_s": 0,
                 "last_exit": last_exit,
                 "tick_probe": self.tick.enabled(),
+                "metrics_active": self.metrics_active(),
             }),
         }
     }

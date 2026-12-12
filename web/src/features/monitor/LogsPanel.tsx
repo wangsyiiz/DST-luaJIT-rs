@@ -5,7 +5,8 @@ import { IconButton } from '../../components/ui/Button'
 import { Card, CardHeader } from '../../components/ui/Card'
 import { Toggle } from '../../components/ui/Field'
 import { SegmentedTabs } from '../../components/ui/SegmentedTabs'
-import { EmptyState, ErrorBanner, SkeletonRows } from '../../components/ui/State'
+import { EmptyState, SkeletonRows } from '../../components/ui/State'
+import { ToastOnChange } from '../../components/ui/ToastOnChange'
 import { describeError } from '../../lib/api/client'
 import { cn } from '../../lib/format'
 import { CommandBar } from './CommandBar'
@@ -61,6 +62,10 @@ export function LogsPanel({ enterIndex = 0 }: { enterIndex?: number }) {
 
   return (
     <Card enterIndex={enterIndex} className="flex h-full min-h-0 flex-col overflow-hidden">
+      <ToastOnChange
+        message={logs.error ? describeError(logs.error) : null}
+        onceKey={`logs:${shard ?? 'none'}`}
+      />
       <CardHeader
         title={
           <span className="inline-flex items-center gap-2">
@@ -116,9 +121,7 @@ export function LogsPanel({ enterIndex = 0 }: { enterIndex?: number }) {
             }
           />
         ) : logs.error ? (
-          <div className="p-3">
-            <ErrorBanner message={describeError(logs.error)} onRetry={() => void logs.refetch()} />
-          </div>
+          null
         ) : logs.isPending ? (
           <SkeletonRows rows={8} />
         ) : lines.length === 0 ? (

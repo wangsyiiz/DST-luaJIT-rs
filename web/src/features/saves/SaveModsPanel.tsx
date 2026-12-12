@@ -17,7 +17,8 @@ import { Button } from '../../components/ui/Button'
 import { CardHeader } from '../../components/ui/Card'
 import { Checkbox, NumberInput, Select, TextInput, Toggle } from '../../components/ui/Field'
 import { SegmentedTabs } from '../../components/ui/SegmentedTabs'
-import { EmptyState, ErrorBanner, ErrorState, LoadingBlock } from '../../components/ui/State'
+import { EmptyState, ErrorState, LoadingBlock } from '../../components/ui/State'
+import { ToastOnChange } from '../../components/ui/ToastOnChange'
 import { toast } from '../../components/ui/toast'
 import {
   ChevronDownIcon,
@@ -267,7 +268,7 @@ function ModRow({
         </div>
       ) : null}
 
-      {error ? <ErrorBanner className="mt-2" message={error} /> : null}
+      <ToastOnChange message={error} />
       {result ? (
         <div className="mt-2">
           <WriteResultPanel result={result} />

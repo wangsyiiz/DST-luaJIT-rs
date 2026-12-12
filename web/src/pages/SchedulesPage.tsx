@@ -15,7 +15,8 @@ import { Card, CardHeader } from '../components/ui/Card'
 import { Dialog } from '../components/ui/Dialog'
 import { Field, Select, Textarea, TextInput, Toggle } from '../components/ui/Field'
 import { PageHeader } from '../components/ui/PageHeader'
-import { EmptyState, ErrorBanner, ErrorState, SkeletonRows } from '../components/ui/State'
+import { EmptyState, ErrorState, SkeletonRows } from '../components/ui/State'
+import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { ApiError, describeError } from '../lib/api/client'
 import { api } from '../lib/api/endpoints'
@@ -128,12 +129,10 @@ export function SchedulesPage() {
             真正的执行结果要看日志/角色面板；skipped 表示服务没起或目标 shard 没跑。
           </Card>
 
-          {schedules.error ? (
-            <ErrorBanner
-              message={describeError(schedules.error)}
-              onRetry={() => void schedules.refetch()}
-            />
-          ) : null}
+          <ToastOnChange
+            message={schedules.error ? describeError(schedules.error) : null}
+            onceKey="schedules"
+          />
 
           <Card enterIndex={0} className="overflow-hidden">
             <CardHeader
@@ -463,7 +462,7 @@ function ScheduleDialog({
       }
     >
       <div className="grid gap-3">
-        {dialogError ? <ErrorBanner message={dialogError} /> : null}
+        <ToastOnChange message={dialogError} />
         <Field label="名称" hint={`${name.length} / 100`} htmlFor="schedule-name">
           <TextInput id="schedule-name" value={name} maxLength={100} onChange={(event) => setName(event.target.value)} placeholder="每天凌晨存档" />
         </Field>

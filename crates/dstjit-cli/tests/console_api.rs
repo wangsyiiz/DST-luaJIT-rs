@@ -594,6 +594,72 @@ fn tick_probe_config_enables_state() {
 }
 
 #[test]
+fn metrics_sampler_is_on_demand_and_idles() {
+    let fixture = Fixture::new_bare("metrics-idle");
+    let serve = Serve::spawn(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &["--metrics-idle", "1"],
+    );
+
+    // 没有 /api/metrics 请求时保持不采样。
+    thread::sleep(Duration::from_millis(1500));
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["metrics_active"], false);
+
+    // 第一次请求立刻触发采样，并返回当前（空）环形缓冲。
+    let (status, body) = serve.http("GET", "/api/metrics?window=600", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["samples"], json!([]));
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["metrics_active"], true);
+
+    let grown = wait_for_json(
+        &serve,
+        "/api/metrics?window=600",
+        Duration::from_secs(5),
+        |value| {
+            value["samples"]
+                .as_array()
+                .is_some_and(|samples| samples.len() >= 2)
+        },
+    );
+    let count_before_idle = grown["samples"].as_array().unwrap().len();
+
+    // 超过 idle 阈值不请求：采样停止，历史保留。
+    thread::sleep(Duration::from_millis(2200));
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["metrics_active"], false);
+
+    let (status, body) = serve.http("GET", "/api/metrics?window=600", None);
+    assert_eq!(status, 200, "{body}");
+    let restarted = json_body(&body);
+    let count_after_idle = restarted["samples"].as_array().unwrap().len();
+    assert!(
+        count_after_idle <= count_before_idle + 1,
+        "idle 期间不应继续增长：before={count_before_idle} after={count_after_idle}"
+    );
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["metrics_active"], true);
+
+    // 再次请求后续上：样本继续增长。
+    wait_for_json(
+        &serve,
+        "/api/metrics?window=600",
+        Duration::from_secs(5),
+        |value| {
+            value["samples"]
+                .as_array()
+                .is_some_and(|samples| samples.len() > count_after_idle)
+        },
+    );
+}
+
+#[test]
 fn console_backend_lifecycle_metrics_mods_plugins() {
     let fixture = Fixture::new("api");
     let server = fixture.server();
@@ -613,15 +679,33 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
     assert_eq!(state["running"], false);
     assert_eq!(state["pids"], json!({}));
     assert_eq!(state["last_exit"], Value::Null);
+    assert_eq!(state["metrics_active"], false);
     assert!(
         state["dir"]
             .as_str()
             .is_some_and(|dir| dir.ends_with("server"))
     );
 
-    let (status, body) = serve.http("GET", "/api/metrics?window=600", None);
+    // 采样器随 serve 启动：还没 start 时也应持续产出 shards=[] 的 0 样本。
+    let idle_metrics = wait_for_json(
+        &serve,
+        "/api/metrics?window=600",
+        Duration::from_secs(5),
+        |value| {
+            value["samples"]
+                .as_array()
+                .and_then(|samples| samples.last())
+                .is_some_and(|sample| {
+                    sample["shards"] == json!([])
+                        && sample["cpu_pct"].as_f64() == Some(0.0)
+                        && sample["rss_kb"].as_u64() == Some(0)
+                })
+        },
+    );
+    assert_eq!(idle_metrics["interval_s"], 1);
+    let (status, body) = serve.http("GET", "/api/state", None);
     assert_eq!(status, 200, "{body}");
-    assert_eq!(json_body(&body)["samples"], json!([]));
+    assert_eq!(json_body(&body)["metrics_active"], true);
 
     let (status, body) = serve.http(
         "POST",

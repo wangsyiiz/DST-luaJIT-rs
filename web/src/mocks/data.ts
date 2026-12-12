@@ -175,11 +175,21 @@ export function uploadSave(
 /* ── 指标与日志 ─────────────────────────────────────────────────────── */
 
 export function metrics(window: number): MetricsResponse {
-  if (!server.running) return { samples: [], interval_s: 1 }
   const names = Object.keys(server.pids).sort()
-  if (names.length === 0) return { samples: [], interval_s: 1 }
   const end = nowSec()
   const count = Math.max(1, Math.min(600, Math.floor(window) || 600))
+  if (!server.running || names.length === 0) {
+    // 后端采样器随 serve 启动：未启动世界时也持续产出 shards=[] 的 0 样本。
+    return {
+      samples: Array.from({ length: count }, (_, index) => ({
+        t: end - (count - 1 - index),
+        cpu_pct: 0,
+        rss_kb: 0,
+        shards: [],
+      })),
+      interval_s: 1,
+    }
+  }
   const samples = []
   for (let i = 0; i < count; i += 1) {
     const phase = i - (count - 1)

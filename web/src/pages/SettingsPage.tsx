@@ -17,7 +17,8 @@ import { Card, CardHeader } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Toggle } from '../components/ui/Field'
 import Stepper, { Step } from '../components/rb/Stepper/Stepper'
-import { ErrorBanner, ErrorState, LoadingBlock } from '../components/ui/State'
+import { ErrorState, LoadingBlock } from '../components/ui/State'
+import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { api } from '../lib/api/endpoints'
 import { describeError } from '../lib/api/client'
@@ -222,7 +223,7 @@ export function SettingsPage() {
                       {save.isPending ? (
                         <LoadingBlock label="保存中…" />
                       ) : saveError ? (
-                        <ErrorBanner message={saveError} />
+                        <ToastOnChange message={saveError} />
                       ) : result ? (
                         <WriteResultPanel result={result} />
                       ) : (

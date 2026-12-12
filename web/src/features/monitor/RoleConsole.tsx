@@ -9,7 +9,8 @@ import { Button, IconButton } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
 import { Dialog } from '../../components/ui/Dialog'
 import { TextInput, Toggle } from '../../components/ui/Field'
-import { EmptyState, ErrorBanner, LoadingBlock } from '../../components/ui/State'
+import { EmptyState, LoadingBlock } from '../../components/ui/State'
+import { ToastOnChange } from '../../components/ui/ToastOnChange'
 import { toast } from '../../components/ui/toast'
 import { ApiError, describeError } from '../../lib/api/client'
 import { api } from '../../lib/api/endpoints'
@@ -274,7 +275,7 @@ export function RoleConsole({ enterIndex = 0 }: { enterIndex?: number }) {
         }
       >
         <div className="flex flex-col gap-2">
-          {giveError ? <ErrorBanner message={giveError} /> : null}
+          <ToastOnChange message={giveError} />
           <TextInput
             value={itemSearch}
             placeholder="搜索物品（中文 / English / prefab）"
@@ -283,10 +284,7 @@ export function RoleConsole({ enterIndex = 0 }: { enterIndex?: number }) {
           {itemsQuery.isPending ? (
             <LoadingBlock label="读取物品目录…" />
           ) : itemsQuery.error ? (
-            <ErrorBanner
-              message={describeError(itemsQuery.error)}
-              onRetry={() => void itemsQuery.refetch()}
-            />
+            <ToastOnChange message={describeError(itemsQuery.error)} />
           ) : filteredItems.length === 0 ? (
             <EmptyState
               icon={<AlertIcon size={30} />}
@@ -331,7 +329,7 @@ export function RoleConsole({ enterIndex = 0 }: { enterIndex?: number }) {
         }
       >
         <div className="flex flex-col gap-2">
-          {kickError ? <ErrorBanner message={kickError} /> : null}
+          <ToastOnChange message={kickError} />
           <p className="text-sm text-muted">
             玩家：<span className="text-ink">{kickTarget?.name || '—'}</span>
           </p>
