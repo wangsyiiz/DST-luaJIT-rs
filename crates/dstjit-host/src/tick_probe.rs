@@ -174,6 +174,7 @@ struct Samples {
 
 struct TickCtx {
     api: TickApi,
+    shard: String,
     trampoline: AtomicUsize,
     prepared: Mutex<HashSet<usize>>,
     patched: Mutex<HashSet<usize>>,
@@ -237,6 +238,7 @@ fn install(exe: &Path, config: &Config, jit_live: bool, verify_ok: bool) -> Resu
 
     let ctx: &'static TickCtx = Box::leak(Box::new(TickCtx {
         api,
+        shard: logging::shard_name().unwrap_or_else(|| logging::role().to_string()),
         trampoline: AtomicUsize::new(0),
         prepared: Mutex::new(HashSet::new()),
         patched: Mutex::new(HashSet::new()),
@@ -498,7 +500,7 @@ fn record(ctx: &TickCtx, secs: f64) {
     samples.window_start = end;
     drop(samples);
     if let Some(stats) = window {
-        log_stats("DSTJIT_TICK", &stats);
+        log_stats(ctx, "DSTJIT_TICK", &stats);
     }
 }
 
@@ -515,16 +517,16 @@ extern "C" fn stats_at_exit() {
         }
     };
     if let Some(stats) = stats {
-        log_stats("DSTJIT_TICK_TOTAL", &stats);
+        log_stats(ctx, "DSTJIT_TICK_TOTAL", &stats);
     }
 }
 
-fn log_stats(tag: &str, stats: &Stats) {
+fn log_stats(ctx: &TickCtx, tag: &str, stats: &Stats) {
     logging::append_line(
         "INFO",
         &format!(
-            "{tag} n={} avg={:.3} p50={:.3} p95={:.3} p99={:.3} max={:.3}",
-            stats.n, stats.avg, stats.p50, stats.p95, stats.p99, stats.max
+            "{tag} shard={} n={} avg={:.3} p50={:.3} p95={:.3} p99={:.3} max={:.3}",
+            ctx.shard, stats.n, stats.avg, stats.p50, stats.p95, stats.p99, stats.max
         ),
     );
 }

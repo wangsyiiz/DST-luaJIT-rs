@@ -650,6 +650,7 @@ mod tests {
             lua_vm_type: vm,
             disable_jit_when_server,
             disable_game_scripts_zip: false,
+            tick_probe: false,
             relocations: Default::default(),
             fail_safe: FailSafePolicy::RunGameAndLogError,
             log_level: "info".into(),

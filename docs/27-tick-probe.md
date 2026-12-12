@@ -85,19 +85,67 @@ return r
 
 ## 3. 输出格式
 
-host 日志（`DSTJIT_LOG_PATH`，对 `dstjit run` 是
+host 日志（`DSTJIT_LOG_PATH`，对 `dstjit run`/`serve` 是
 `<server>/bin64/lib64/dstjit/DSTJIT_<cluster>_<shard>.log`）：
 
 ```text
-1797061633.087 INFO DSTJIT_TICK n=600 avg=0.713 p50=0.265 p95=1.005 p99=3.177 max=115.015
+1797061633.087 INFO DSTJIT_TICK shard=Master n=600 avg=0.713 p50=0.265 p95=1.005 p99=3.177 max=115.015
 ...
-1797062212.861 INFO DSTJIT_TICK_TOTAL n=17927 avg=0.315 p50=0.231 p95=0.604 p99=1.068 max=303.410
+1797062212.861 INFO DSTJIT_TICK_TOTAL shard=Master n=17926 avg=0.306 p50=0.224 p95=0.573 p99=1.047 max=301.962
 ```
 
 单位均为毫秒，保留 3 位小数；`DSTJIT_TICK` 每 600 tick 一行，
 `DSTJIT_TICK_TOTAL` 在正常退出时一行。
 
-## 4. Bench 脚本
+## 4. 控制台数据流与接口
+
+```text
+host tick_probe
+  -> DSTJIT_<cluster>_<shard>.log（DSTJIT_TICK / DSTJIT_TICK_TOTAL）
+  -> serve 每 shard tail 线程（增量偏移读取，环形缓冲默认 600 条）
+  -> GET /api/tick?shard=<name>
+  -> 前端控制台
+```
+
+serve 只为它启动的 shard 建 tail 线程；探针关闭时不建线程、不保留数据。
+每 600 tick 的窗口进入 `series`，`window` 是 `series` 最后一条，
+`DSTJIT_TICK_TOTAL` 单独保存到 `total`（正常退出才有）。
+
+### 4.1 `GET /api/tick`
+
+```json
+{
+  "enabled": true,
+  "shards": [
+    {
+      "shard": "Master",
+      "window": {"t": 1797067449, "n": 600, "avg": 0.723, "p50": 0.246, "p95": 1.018, "p99": 3.559, "max": 118.256},
+      "series": [
+        {"t": 1797067449, "n": 600, "avg": 0.723, "p50": 0.246, "p95": 1.018, "p99": 3.559, "max": 118.256}
+      ],
+      "total": {"t": 1797067457, "n": 797, "avg": 0.609, "p50": 0.24, "p95": 0.975, "p99": 3.303, "max": 118.256}
+    }
+  ]
+}
+```
+
+- `?shard=<name>` 过滤单个 shard；缺省返回全部。
+- 探针未开启：HTTP 200，`{"enabled": false, "shards": []}`（不是 404）。
+- 未知 shard：HTTP 200，`{"enabled": true, "shards": []}`。
+- `total` 尚未出现时为 `null`；此时 bench 用 `series` 最后一条退化为汇总。
+
+`GET /api/state` 增加 `"tick_probe": true|false`。
+
+### 4.2 开关
+
+- `dstjit.json`：`"tick_probe": true|false`，默认 `false`；键名/默认值只在
+  `dstjit-host` 的 `UI_FIELDS` 里定义，`/api/config/schema` 直接复用。
+- `dstjit serve --tick-probe`：本次 serve 强制开启（覆盖配置）；
+  `--tick-probe=false` 可强制关闭。
+- `--tick-history N`：每 shard 环形缓冲条数，默认 600。
+- serve 开启时给子进程注入 `DSTJIT_TICK_PROBE=1`；关闭时不下发该变量。
+
+## 5. Bench 脚本
 
 `tools/bench-tick.sh`：
 
@@ -119,22 +167,26 @@ tools/bench-tick.sh --runs 2
    `dstjit.json`，并**强制**把 `artifacts/signatures_server.json` 复制到
    运行目录（jit 组 `--skip-sign`，避免自动 sign 覆盖 hotfix 签名后
    SIGSEGV）；
-3. 用 `dstjit run --vm puc|jit --skip-sign` 起服，等 `World generated`；
-4. 计时 600 s，用 `dstjit cmd c_shutdown()` 干净关闭；
-5. 从 host 日志抓 `DSTJIT_TICK_TOTAL`（没有则退化为窗口统计），输出
-   `summary.csv` 和 p50/p95/p99 对比表。
+3. 起 `dstjit serve --tick-probe --tick-history 2000`，通过
+   `/api/server/start` 起 `vm=puc|jit` 的 Master shard，等 `/api/logs`
+   出现 `World generated`；
+4. 计时 600 s，通过 `/api/console/cmd` 发 `c_shutdown()` 干净关闭；
+5. 从 `GET /api/tick?shard=Master` 取 `total`（没有则取 `series` 最后一条），
+   输出 `summary.csv` 和 p50/p95/p99 对比表；**不再 grep host 日志**。
 
 默认从 `DSTJIT_TICK_CLUSTER`（默认 `Cluster_TickProbe`）复制出
 `Cluster_TickProbe_Bench` 跑，结束后删除；源存档只读。
 
-## 5. 真机结果
+## 6. 真机结果
 
-### 5.1 运行条件
+### 6.1 运行条件
 
 - 命令：`tools/bench-tick.sh --duration 600 --modes "puc jit"`；
 - 每组各一次，master-only、`shard_enabled=false`、`offline_cluster=true`、
   无玩家；
 - 每次从 `Cluster_TickProbe` 复制 `Cluster_TickProbe_Bench`；
+- 起服方式：`dstjit serve --tick-probe --tick-history 2000`，
+  最终数据从 `GET /api/tick?shard=Master` 读取；
 - `puc`：`--vm puc`，`DSTJIT_LUA_VM=puc`，未替换 VM；
 - `jit`：`--vm jit`、`--skip-sign`，部署
   `artifacts/signatures_server.json`（sha256
@@ -144,35 +196,35 @@ tools/bench-tick.sh --runs 2
 > 运行开始时 `Cluster_TickProbe` 已不存在，脚本按保底逻辑从
 > `Cluster_Baseline` 做了一次只读复制重建；`Cluster_Baseline` 本身未修改。
 
-### 5.2 结果（600 s，整段 `DSTJIT_TICK_TOTAL`）
+### 6.2 结果（600 s，整段 `DSTJIT_TICK_TOTAL`）
 
 | 组 | VM | tick 数 | avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| puc-1 | game / puc | 17927 | 0.315 | 0.231 | 0.604 | 1.068 | 303.410 |
-| jit-1 | jit | 17942 | 0.232 | 0.151 | 0.424 | 0.857 | 259.384 |
+| puc-1 | game / puc | 17926 | 0.306 | 0.224 | 0.573 | 1.047 | 301.962 |
+| jit-1 | jit | 17944 | 0.188 | 0.119 | 0.350 | 0.668 | 238.670 |
 
 相对差（jit 相对 puc）：
 
 | 指标 | puc | jit | 变化 |
 |---|---:|---:|---:|
-| p50 | 0.231 | 0.151 | **−34.6%** |
-| p95 | 0.604 | 0.424 | **−29.8%** |
-| p99 | 1.068 | 0.857 | **−19.8%** |
-| avg | 0.315 | 0.232 | **−26.3%** |
+| p50 | 0.224 | 0.119 | **−46.9%** |
+| p95 | 0.573 | 0.350 | **−38.9%** |
+| p99 | 1.047 | 0.668 | **−36.2%** |
+| avg | 0.306 | 0.188 | **−38.6%** |
 
-每个窗口（600 tick）的统计也可复算：29 个窗口，最后一窗 `n=527`（puc）
-/ `n=542`（jit）。按窗口取中位：puc p50/p95/p99 =
-0.227 / 0.431 / 1.009，jit = 0.147 / 0.341 / 0.611。
+每个窗口（600 tick）的统计也可从 `/api/tick` 的 `series` 复算：29 个窗口，
+最后一窗 `n=526`（puc）/ `n=544`（jit）。按窗口取中位：puc p50/p95/p99 =
+0.220 / 0.416 / 0.983，jit = 0.116 / 0.277 / 0.528。
 
-两组在测量开始后约 100 s 都有一个一次性的 ~260–303 ms `max` 尖峰
-（puc 303.410 ms、jit 259.384 ms），同窗口的 p95/p99 没有同步抬升，
+两组都出现了一次性的 ~239–302 ms `max` 尖峰
+（puc 301.962 ms、jit 238.670 ms），同窗口的 p95/p99 没有同步抬升，
 判断是周期性存档/GC 一类的一次性停顿；p50/p95/p99 不受单点尖峰影响。
 
-### 5.3 真机验证
+### 6.3 真机验证
 
-- puc：`World generated` 出现在启动后 15 s；`c_shutdown()` 后正常
+- puc：`World generated` 出现在启动后 13 s；`c_shutdown()` 后正常
   `Shutting down`，进程 rc=0；
-- jit：`World generated` 出现在启动后 19 s；`vm: mode=jit`、
+- jit：`World generated` 出现在启动后 18 s；`vm: mode=jit`、
   `hotfix: installed=1`；`c_shutdown()` 后正常 `Shutting down`，进程
   rc=0，无 SIGSEGV；
 - 两组 host 日志都有
@@ -181,7 +233,7 @@ tools/bench-tick.sh --runs 2
 - jit 运行前后部署的 `signatures_server.json` sha256 与
   `artifacts/signatures_server.json` 一致（`--skip-sign` 未覆盖）。
 
-## 6. 适用边界
+## 7. 适用边界
 
 - 本探针测的是 **scheduler 每 tick 执行时间**（`OnTick` + `Run`），不是
   整帧全部 Lua 工作；这是 `scheduler.Update` 在本 build 的真实对应物。
@@ -189,13 +241,30 @@ tools/bench-tick.sh --runs 2
   tick 构成会变化，不能直接外推。
 - 首次 600 tick 含世界生成后的收尾，平均略高；两组同样包含。
 
-## 7. 代码改动与测试
+## 8. 代码改动与测试
 
 - `crates/dstjit-host/src/tick_probe.rs`：新增 host 探针；
 - `crates/dstjit-host/src/inject.rs`：注入链末尾调用
   `tick_probe::install_if_enabled`；
 - `crates/dstjit-host/src/lib.rs`：导出模块；
-- `tools/bench-tick.sh`：可重复 A/B 驱动；
+- `crates/dstjit-host/src/config.rs`：`tick_probe` 配置键与 schema；
+- `crates/dstjit-cli/src/serve/tick.rs`：日志解析、环形缓冲、tail 线程；
+- `crates/dstjit-cli/src/serve/api.rs`：`GET /api/tick`；
+- `crates/dstjit-cli/src/serve/state.rs`：`/api/state.tick_probe`；
+- `crates/dstjit-cli/src/serve/process.rs` / `run.rs`：子进程
+  `DSTJIT_TICK_PROBE=1` 注入；
+- `tools/bench-tick.sh`：从 `/api/tick` 取数的 A/B 驱动；
+- `tools/check-tick-probe.py`：假 serve + 假日志的机械验收；
 - `cargo test --workspace`：全绿；
-- `tools/test-all.sh --skip-build`：10 步全绿（含
-  `tools/check-single-impl.sh`）。
+- `tools/test-all.sh --skip-build`：11 步全绿（含
+  `tools/check-tick-probe.py` 与 `tools/check-single-impl.sh`）。
+
+机械验收：
+
+```sh
+python3 tools/check-tick-probe.py
+```
+
+断言内容：`/api/tick` 的 `window` 与日志最后一行逐字段相等；环形缓冲上限；
+`total` 独立；`tick_probe=false` 时日志无 `DSTJIT_TICK`、接口返回
+`enabled:false`、`/api/state.tick_probe=false`。
