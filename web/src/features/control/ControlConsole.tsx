@@ -175,7 +175,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
   return (
     <div
       className={cn(
-        'grid h-full min-h-0 gap-3',
+        'grid h-full min-h-0 items-start gap-3',
         connectInfo
           ? 'grid-rows-[auto_auto] content-start overflow-y-auto min-[1200px]:grid-cols-[minmax(120px,0.6fr)_minmax(0,1.4fr)] min-[1200px]:grid-rows-1 min-[1200px]:content-normal min-[1200px]:overflow-visible'
           : 'grid-rows-1',
@@ -185,10 +185,10 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
         <Card
           glow={false}
           enterIndex={enterIndex}
-          className="flex min-h-[160px] flex-col overflow-hidden min-[1200px]:min-h-0"
+          className="flex self-start flex-col overflow-hidden"
         >
           <CardHeader title="当前存档" subtitle={connectInfo.cluster} />
-          <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
+          <div className="scroll-slim flex flex-none flex-col gap-2.5 overflow-y-auto p-3">
             <div className="flex min-w-0 items-center gap-2">
               <span className="shrink-0 text-xs text-faint">世界名</span>
               <span className="min-w-0 truncate text-sm text-ink" title={connectInfo.world_name}>
@@ -221,7 +221,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
       <Card
         glow={false}
         enterIndex={enterIndex}
-        className="flex h-full min-h-[280px] flex-col overflow-hidden min-[1200px]:min-h-0"
+        className="flex self-start flex-col overflow-hidden"
       >
       <CardHeader
         title={
@@ -257,7 +257,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
         }
       />
 
-      <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3 pt-3 pb-0">
+      <div className="scroll-slim flex flex-none flex-col gap-2.5 overflow-y-auto px-3 pt-3 pb-0">
         {actionError ? <ErrorBanner message={actionError} /> : null}
         {applyNotice ? (
           <div
@@ -348,7 +348,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
         {state.isPending ? <LoadingBlock label="读取实例状态…" /> : null}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-2.5 px-3 py-3">
+      <div className="mt-2.5 flex shrink-0 flex-wrap items-center gap-2.5 px-3 pt-0 pb-3">
         <span
           className="truncate text-xs text-faint"
           title={Object.entries(state.data?.pids ?? {})
