@@ -21,6 +21,7 @@ mod saves;
 mod scheduler;
 mod state;
 mod static_files;
+mod system;
 
 // 插件公共入口：v1 没有调用方，但保留给未来插件使用。
 #[allow(unused_imports)]

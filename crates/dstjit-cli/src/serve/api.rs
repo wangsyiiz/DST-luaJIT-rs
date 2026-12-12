@@ -12,12 +12,13 @@ use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
 use crate::serve::{
     config_api, connect, console, items, mods, players, plugins, save_config, saves, scheduler,
-    static_files,
+    static_files, system,
 };
 
 pub fn router() -> StateRouter {
     Router::new()
         .route("/api/health", get(health))
+        .route("/api/system", get(system_info))
         .route("/api/state", get(state))
         .route("/api/metrics", get(metrics))
         .route("/api/server/start", post(start))
@@ -70,6 +71,10 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
 
 async fn state(State(state): State<AppState>) -> Json<Value> {
     Json(state.state_json())
+}
+
+async fn system_info() -> Json<Value> {
+    Json(system::value())
 }
 
 async fn metrics(

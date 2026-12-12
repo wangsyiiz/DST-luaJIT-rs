@@ -165,7 +165,36 @@ fn read_rss_kb(proc_root: &Path, pid: u32) -> Option<u64> {
     None
 }
 
-fn proc_root() -> PathBuf {
+pub(crate) fn read_mem_total_kb(proc_root: &Path) -> u64 {
+    let Ok(text) = fs::read_to_string(proc_root.join("meminfo")) else {
+        return 0;
+    };
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            return rest
+                .split_whitespace()
+                .next()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0);
+        }
+    }
+    0
+}
+
+pub(crate) fn read_cpu_count(proc_root: &Path) -> u64 {
+    let Ok(text) = fs::read_to_string(proc_root.join("stat")) else {
+        return 0;
+    };
+    text.lines()
+        .filter(|line| {
+            line.strip_prefix("cpu")
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|ch| ch.is_ascii_digit())
+        })
+        .count() as u64
+}
+
+pub(crate) fn proc_root() -> PathBuf {
     std::env::var_os("DSTJIT_PROC_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/proc"))
@@ -228,6 +257,12 @@ mod tests {
             "VmRSS:\t  2048 kB\n",
         )
         .unwrap();
+        fs::write(temp.0.join("meminfo"), "MemTotal:       16384000 kB\n").unwrap();
+        fs::write(
+            temp.0.join("stat"),
+            "cpu  1 2 3 4 5 6 7 8 9 10\ncpu0 1 2 3\ncpu1 4 5 6\nintr 0\n",
+        )
+        .unwrap();
 
         let mut previous = HashMap::new();
         assert!(sample_thread_cores(&temp.0, pid, &mut previous, 100.0, 1.0).is_empty());
@@ -241,6 +276,8 @@ mod tests {
         assert_eq!(cores[1].core, 1);
         assert!((cores[1].cpu_pct - 50.0).abs() < 0.01);
         assert_eq!(read_rss_kb(&temp.0, pid), Some(2048));
+        assert_eq!(read_mem_total_kb(&temp.0), 16_384_000);
+        assert_eq!(read_cpu_count(&temp.0), 2);
     }
 
     #[test]
