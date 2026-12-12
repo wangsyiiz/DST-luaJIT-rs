@@ -18,6 +18,7 @@ import {
   runScheduleRecord,
   logs,
   metrics,
+  mockTick,
   playersResponse,
   putClusterValues,
   putConfigValues,
@@ -27,6 +28,7 @@ import {
   shardSchema,
   shardValues,
   systemInfo,
+  tick,
 } from './data'
 import type { ClusterName } from './data'
 
@@ -64,6 +66,7 @@ function stateJson() {
     dir: '/srv/dst',
     uptime_s: server.running ? Math.max(0, now() - server.uptimeStart) : 0,
     last_exit: server.lastExit,
+    tick_probe: mockTick.enabled,
   }
 }
 
@@ -105,6 +108,11 @@ export async function mockRequest(
   if (group === 'metrics' && method === 'GET') {
     const window = Number(url.searchParams.get('window') ?? 600)
     return ok(metrics(window))
+  }
+
+  if (group === 'tick' && method === 'GET') {
+    const shard = url.searchParams.get('shard')
+    return ok(tick(shard))
   }
 
   if (group === 'connect' && method === 'GET') {

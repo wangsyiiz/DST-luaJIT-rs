@@ -95,7 +95,7 @@ dstjit serve \
 
 | 路由 | 页面 |
 | --- | --- |
-| `#/` | 监控 + 启停：CPU / RSS 按 shard 的多条折线、启停控制台（VM | status、active cluster、uptime/停止同按钮）；右栏日志（shard tabs、逐行格式化、快捷命令输入区） |
+| `#/` | 监控 + 启停：CPU / RSS 按 shard 的多条折线、Tick 耗时 p50/p95/p99、启停控制台（VM | status、active cluster、uptime/停止同按钮）；右栏日志（shard tabs、逐行格式化、快捷命令输入区） |
 | `#/mods` | 模组：列表、新增（modid + 启用 + shard 多选）、删除（purge overrides） |
 | `#/saves` | 存档：多存档列表 / active 高亮 / apply；cluster.ini 与各 shard server.ini 表单 |
 | `#/plugins` | 插件占位：正在施工；将来插件从这里挂载 |
@@ -137,7 +137,8 @@ src/
 按 `docs/19-console-backend.md`、`docs/20-console-saves-config.md` 与
 `docs/23-console-cmd-api.md`（17a/17c/17d）实现：
 
-- `/api/health` `/api/state` `/api/metrics?window=600` `/api/logs?shard&lines`
+- `/api/health` `/api/state`（含 `tick_probe`）`/api/metrics?window=600` `/api/tick?shard`
+  `/api/logs?shard&lines`
 - `/api/console/shards` `/api/console/cmd`
 - `/api/server/start|stop`
 - `/api/mods` `/api/mods/add` `DELETE /api/mods/{id}`

@@ -10,23 +10,24 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { useMetricsQuery, useStateQuery } from '../app/queries'
+import { useMetricsQuery, useStateQuery, useTickQuery } from '../app/queries'
 import { useEffects } from '../app/effects'
 import { useTheme } from '../app/theme-context'
-import { CpuIcon, MemoryIcon, RefreshIcon } from '../components/icons'
+import { ClockIcon, CpuIcon, MemoryIcon, RefreshIcon } from '../components/icons'
 import { Badge, StatusDot } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
 import { ErrorBanner, ErrorState } from '../components/ui/State'
 import { ControlConsole } from '../features/control/ControlConsole'
+import { useShardSelection } from '../features/control/shard-selection-context'
 import MagicBento from '../components/rb/MagicBento/MagicBento'
 import { ShardSelectionProvider } from '../features/control/ShardSelection'
 import { LogsPanel } from '../features/monitor/LogsPanel'
 import { RoleConsole } from '../features/monitor/RoleConsole'
 import { describeError } from '../lib/api/client'
 import { api } from '../lib/api/endpoints'
-import type { MetricSample } from '../lib/api/types'
+import type { MetricSample, TickSample } from '../lib/api/types'
 import { cn, formatNumber } from '../lib/format'
 
 const WINDOW_SECONDS = 600
@@ -65,19 +66,22 @@ export function MonitorPage() {
    * 由左栏自己的 overflow-y-auto 承担，绝不撑高整页。
    */
   const CONTROL_ROW = 328
+  const TICK_ROW = 180
   const leftRef = useRef<HTMLDivElement | null>(null)
-  const [bento, setBento] = useState({ chart: 320, control: CONTROL_ROW })
+  const [bento, setBento] = useState({ chart: 320, tick: TICK_ROW, control: CONTROL_ROW })
   useLayoutEffect(() => {
     const element = leftRef.current
     if (!element) return undefined
     const measure = () => {
       const height = element.clientHeight
       if (!height) return
-      const chart = Math.max(240, Math.round(height - CONTROL_ROW - 12))
+      const available = Math.max(0, height - CONTROL_ROW - 24)
+      const tick = Math.max(TICK_ROW, Math.round(available * 0.38))
+      const chart = Math.max(240, available - tick)
       setBento((current) =>
-        current.chart === chart && current.control === CONTROL_ROW
+        current.chart === chart && current.tick === tick && current.control === CONTROL_ROW
           ? current
-          : { chart, control: CONTROL_ROW },
+          : { chart, tick, control: CONTROL_ROW },
       )
     }
     measure()
@@ -179,8 +183,14 @@ export function MonitorPage() {
                   rowSpan: 1,
                 },
                 {
+                  id: 'tick',
+                  content: <TickCard enterIndex={2} />,
+                  colSpan: 2,
+                  rowSpan: 1,
+                },
+                {
                   id: 'control',
-                  content: <ControlConsole enterIndex={2} />,
+                  content: <ControlConsole enterIndex={3} />,
                   colSpan: 2,
                   rowSpan: 1,
                 },
@@ -202,7 +212,9 @@ export function MonitorPage() {
               intro={false}
               disableAnimations={!effects.motionEnabled}
               className="rb-magic-bento"
-              style={{ gridTemplateRows: `${bento.chart}px ${bento.control}px` }}
+              style={{
+                gridTemplateRows: `${bento.chart}px ${bento.tick}px ${bento.control}px`,
+              }}
             />
           </div>
 
@@ -270,7 +282,7 @@ function formatClock(unixSec: number) {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
-function timeTicks(samples: MetricSample[]) {
+function timeTicks(samples: Array<{ t: number }>) {
   if (samples.length === 0) return { domain: [0, 1], ticks: [] as number[] }
   const min = samples[0].t
   const max = samples[samples.length - 1].t
@@ -340,6 +352,217 @@ function useChartData(samples: MetricSample[] | undefined, dataKey: 'cpu' | 'rss
     const { domain, ticks } = timeTicks(list)
     return { points, series, domain, ticks }
   }, [samples, dataKey])
+}
+
+const TICK_SERIES = [
+  { key: 'p50', label: 'p50', color: 'var(--chart-1)' },
+  { key: 'p95', label: 'p95', color: 'var(--chart-2)' },
+  { key: 'p99', label: 'p99', color: 'var(--chart-3)' },
+] as const
+
+type TickChartPoint = { t: number; p50: number; p95: number; p99: number }
+
+/** 0.1/0.2/0.5/1/2/5… 的固定步长档；按当前最大 p99 选档，不随单点浮动。 */
+const TICK_STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000]
+
+function tickYAxis(maxP99: number) {
+  const target = Math.max(0.1, maxP99) / 4
+  const step = TICK_STEPS.find((candidate) => candidate >= target) ?? TICK_STEPS.at(-1)!
+  const upper = step * 4
+  return {
+    domain: [0, upper] as [number, number],
+    ticks: [0, step, step * 2, step * 3, step * 4],
+  }
+}
+
+function formatTickMs(value: number) {
+  if (!Number.isFinite(value)) return '—'
+  return Number.isInteger(value) ? String(value) : value.toFixed(1)
+}
+
+function TickCard({ enterIndex }: { enterIndex: number }) {
+  const { activeShard } = useShardSelection()
+  const state = useStateQuery()
+  const running = state.data?.running ?? false
+  const probeOn = state.data?.tick_probe !== false
+  const tick = useTickQuery(activeShard, running, probeOn)
+  const enabled = tick.data?.enabled === true
+  const live = running && probeOn && enabled
+  const shardData = live
+    ? (tick.data?.shards.find((item) => item.shard === activeShard) ?? tick.data?.shards[0] ?? null)
+    : null
+  const window = shardData?.window ?? null
+  const totalN = shardData?.total?.n ?? null
+  const points = useMemo<TickChartPoint[]>(() => {
+    const series: TickSample[] = shardData?.series ?? []
+    const window = shardData?.window ?? null
+    const list: TickSample[] = series.length > 0 ? series : window ? [window] : []
+    return list.map((sample) => ({
+      t: sample.t,
+      p50: sample.p50,
+      p95: sample.p95,
+      p99: sample.p99,
+    }))
+  }, [shardData])
+  const yAxis = useMemo(
+    () => tickYAxis(points.reduce((max, point) => Math.max(max, point.p99), 0)),
+    [points],
+  )
+  const { domain, ticks } = useMemo(() => timeTicks(points), [points])
+  const [hidden, setHidden] = useState<Set<string>>(() => new Set())
+  const visibleSeries = TICK_SERIES.filter((item) => !hidden.has(item.key))
+  const toggleSeries = (key: string) =>
+    setHidden((current) => {
+      const next = new Set(current)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+
+  const pending = state.isPending || tick.isPending
+  const empty = !live || activeShard === null || points.length === 0
+  const emptyLabel = pending
+    ? '读取采样中…'
+    : !running
+      ? 'stopped'
+      : !probeOn || !enabled
+        ? 'tick_probe: false'
+        : activeShard === null
+          ? 'shard: —'
+          : 'series: []'
+
+  return (
+    <Card glow={false} enterIndex={enterIndex} className="flex h-full min-h-0 flex-col overflow-hidden">
+      <CardHeader
+        title={
+          <span className="inline-flex items-center gap-2">
+            <span className="text-faint">
+              <ClockIcon size={15} />
+            </span>
+            Tick 耗时
+          </span>
+        }
+        aside={
+          <div className="flex h-5 items-center gap-1.5 whitespace-nowrap">
+            <span className="tnum text-sm font-semibold text-ink">
+              p99 {window === null ? '—' : formatNumber(window.p99, 3)} / avg{' '}
+              {window === null ? '—' : formatNumber(window.avg, 3)}
+            </span>
+            <span className="text-xs font-normal text-faint">ms</span>
+            <span className="text-xs text-faint">·</span>
+            <span className="tnum text-xs text-faint">
+              n {totalN === null ? '—' : formatNumber(totalN, 0)}
+            </span>
+          </div>
+        }
+      />
+      <div id="chart-tick" className="relative min-h-0 flex-1 px-2 pt-2 pb-1">
+        {tick.error ? (
+          <div className="p-2">
+            <ErrorBanner message={describeError(tick.error)} onRetry={() => void tick.refetch()} />
+          </div>
+        ) : (
+          <div className="flex h-full min-h-[100px] flex-col">
+            {!empty ? (
+              <div className="scroll-slim mb-1 flex max-h-10 flex-wrap justify-end gap-x-3 gap-y-1 overflow-y-auto pr-1 text-xs text-muted">
+                {TICK_SERIES.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => toggleSeries(item.key)}
+                    title={item.label}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 whitespace-nowrap',
+                      hidden.has(item.key) && 'opacity-40',
+                    )}
+                  >
+                    <span
+                      className="inline-block h-[2px] w-3 rounded-full"
+                      style={{ background: item.color }}
+                    />
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <div className="relative min-h-0 flex-1">
+              {empty ? (
+                <div className="pointer-events-none absolute inset-0 grid place-items-center">
+                  <span
+                    className={cn(
+                      'rounded-md border border-line bg-canvas/80 px-2.5 py-1 text-sm text-faint',
+                      pending && 'animate-pulse-soft',
+                    )}
+                  >
+                    {emptyLabel}
+                  </span>
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={points} margin={{ top: 4, right: 12, bottom: 0, left: -8 }}>
+                    <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
+                    <XAxis
+                      dataKey="t"
+                      type="number"
+                      domain={domain}
+                      ticks={ticks}
+                      tickFormatter={(value: number) => formatClock(value)}
+                      stroke="var(--text-faint)"
+                      tick={{ fill: 'var(--text-faint)', fontSize: 11 }}
+                      tickLine={false}
+                      axisLine={{ stroke: 'var(--border)' }}
+                    />
+                    <YAxis
+                      domain={yAxis.domain}
+                      ticks={yAxis.ticks}
+                      interval={0}
+                      tickFormatter={(value: number) => formatTickMs(value)}
+                      stroke="var(--text-faint)"
+                      tick={{ fill: 'var(--text-faint)', fontSize: 11 }}
+                      tickLine={false}
+                      axisLine={false}
+                      width={42}
+                    />
+                    <Tooltip
+                      cursor={{ stroke: 'var(--border-strong)', strokeDasharray: '3 3' }}
+                      contentStyle={{
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 8,
+                        fontSize: 12,
+                        color: 'var(--text)',
+                      }}
+                      labelFormatter={(value) => formatClock(Number(value))}
+                      formatter={(value, name) => [
+                        value === null || value === undefined
+                          ? '—'
+                          : `${formatNumber(Number(value), 3)} ms`,
+                        String(name),
+                      ]}
+                    />
+                    {visibleSeries.map((item) => (
+                      <Line
+                        key={item.key}
+                        type="monotone"
+                        dataKey={item.key}
+                        name={item.label}
+                        stroke={item.color}
+                        strokeWidth={1.7}
+                        dot={points.length === 1 ? { r: 3, strokeWidth: 0, fill: item.color } : false}
+                        connectNulls={false}
+                        isAnimationActive={false}
+                        activeDot={{ r: 3, stroke: 'var(--surface)', strokeWidth: 2 }}
+                      />
+                    ))}
+                  </LineChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </Card>
+  )
 }
 
 function ChartCard({

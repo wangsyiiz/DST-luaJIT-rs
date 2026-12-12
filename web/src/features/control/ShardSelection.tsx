@@ -37,6 +37,10 @@ export function ShardSelectionProvider({ children }: { children: ReactNode }) {
     cluster: null,
     names: [],
   })
+  const [view, setView] = useState<{ cluster: string | null; name: string | null }>({
+    cluster: null,
+    name: null,
+  })
 
   const selected = useMemo(() => {
     const base =
@@ -60,15 +64,28 @@ export function ShardSelectionProvider({ children }: { children: ReactNode }) {
     setSelection({ cluster: activeCluster, names })
   }
 
+  const visible = useMemo(() => names.filter((name) => selected.includes(name)), [names, selected])
+  const activeShard = useMemo(() => {
+    const pinned = view.cluster === activeCluster ? view.name : null
+    if (pinned && visible.includes(pinned)) return pinned
+    return visible[0] ?? null
+  }, [view, activeCluster, visible])
+
+  function setActiveShard(name: string) {
+    if (names.includes(name)) setView({ cluster: activeCluster, name })
+  }
+
   return (
     <ShardSelectionContext.Provider
       value={{
         activeCluster,
         shards,
         selected,
+        activeShard,
         loading: active.isPending || saves.isPending || consoleShards.isPending,
         toggle,
         selectAll,
+        setActiveShard,
       }}
     >
       {children}

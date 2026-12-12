@@ -23,14 +23,19 @@ const LEVEL_TONE: Record<string, string> = {
 }
 
 export function LogsPanel({ enterIndex = 0 }: { enterIndex?: number }) {
-  const { shards: allShards, selected: selectedShards, activeCluster, loading } = useShardSelection()
+  const {
+    shards: allShards,
+    selected: selectedShards,
+    activeShard: selectedViewShard,
+    setActiveShard,
+    activeCluster,
+    loading,
+  } = useShardSelection()
   const shards = allShards.filter((item) => selectedShards.includes(item.name))
   const state = useStateQuery()
-  const [selectedTab, setSelectedTab] = useState<string | null>(null)
-  const shard =
-    selectedTab && shards.some((item) => item.name === selectedTab)
-      ? selectedTab
-      : (shards[0]?.name ?? null)
+  const shard = shards.some((item) => item.name === selectedViewShard)
+    ? selectedViewShard
+    : (shards[0]?.name ?? null)
   const logs = useLogsQuery(shard, 200)
   const [follow, setFollow] = useState(true)
   const bodyRef = useRef<HTMLDivElement | null>(null)
@@ -80,7 +85,7 @@ export function LogsPanel({ enterIndex = 0 }: { enterIndex?: number }) {
                 ariaLabel="日志 shard"
                 items={tabItems}
                 value={shard ?? tabItems[0].value}
-                onChange={setSelectedTab}
+                onChange={setActiveShard}
               />
             ) : null}
             <label className="flex items-center gap-1.5 text-xs text-muted">

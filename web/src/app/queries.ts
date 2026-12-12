@@ -19,6 +19,20 @@ export function useMetricsQuery(window = 600) {
   })
 }
 
+/**
+ * `/api/tick`：与 logs / console-shards 同频 2s。
+ * 探针关闭（state 或响应 `enabled:false`）时降级为 30s 重试，不新增更高频请求。
+ */
+export function useTickQuery(shard: string | null, running: boolean, probeOn: boolean) {
+  return useQuery({
+    queryKey: ['tick', shard],
+    queryFn: ({ signal }) => api.tick(shard, signal),
+    enabled: shard !== null && running,
+    refetchInterval: (query) =>
+      !probeOn || query.state.data?.enabled === false ? 30000 : 2000,
+  })
+}
+
 export function useSavesQuery() {
   return useQuery({
     queryKey: ['saves'],

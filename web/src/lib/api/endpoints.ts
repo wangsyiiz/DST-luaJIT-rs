@@ -32,6 +32,7 @@ import type {
   GiveResponse,
   KickResponse,
   SystemResponse,
+  TickResponse,
   ValuesResponse,
   WriteResponse,
 } from './types'
@@ -48,6 +49,13 @@ export const api = {
   metrics(window = 600, signal?: AbortSignal) {
     return request<MetricsResponse>('GET', '/api/metrics', {
       query: { window },
+      signal,
+    })
+  },
+
+  tick(shard: string | null, signal?: AbortSignal) {
+    return request<TickResponse>('GET', '/api/tick', {
+      query: { shard: shard ?? undefined },
       signal,
     })
   },
