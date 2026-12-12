@@ -21,14 +21,20 @@ import {
   playersResponse,
   putClusterValues,
   putConfigValues,
+  putSaveMod,
   putShardValues,
+  saveMods,
   saves,
   server,
+  SHARDS,
   shardSchema,
   shardValues,
   systemInfo,
+  uploadSave,
 } from './data'
 import type { ClusterName } from './data'
+
+const SHARD_NAMES = SHARDS.map((shard) => shard.name)
 
 export type MockResponse = {
   status: number
@@ -87,7 +93,10 @@ export async function mockRequest(
   body: unknown,
   signal?: AbortSignal,
 ): Promise<MockResponse> {
-  await sleep(path.startsWith('/api/metrics') ? 35 : 90, signal)
+  await sleep(
+    path.startsWith('/api/saves/upload') ? 700 : path.startsWith('/api/metrics') ? 35 : 90,
+    signal,
+  )
 
   const url = new URL(path, 'http://mock.local')
   const parts = url.pathname.split('/').filter(Boolean)
@@ -233,6 +242,18 @@ export async function mockRequest(
       if (!server.activeCluster) return err(404, 'no active save selected')
       return ok({ cluster: server.activeCluster })
     }
+    if (rest[0] === 'upload' && method === 'POST') {
+      const record = (body ?? {}) as {
+        file?: { name?: string; size?: number }
+      }
+      const name = typeof record.file?.name === 'string' ? record.file.name : ''
+      const size = typeof record.file?.size === 'number' ? record.file.size : 0
+      if (!name) return err(400, 'file is required')
+      const overwrite = url.searchParams.get('overwrite') === '1'
+      const result = uploadSave(name, size, overwrite)
+      if (result.error) return err(result.error.status, result.error.message)
+      return ok(result.result)
+    }
     const cluster = rest[0] ? decodeURIComponent(rest[0]) : ''
     if (rest[1] === 'apply' && method === 'POST') {
       if (!hasCluster(cluster)) return err(404, `存档不存在: ${cluster}`)
@@ -259,6 +280,23 @@ export async function mockRequest(
       return ok(result.result)
     }
     const shard = rest[1] ? decodeURIComponent(rest[1]) : ''
+    if (rest[2] === 'mods' && method === 'GET') {
+      if (!hasCluster(cluster)) return err(404, `存档不存在: ${cluster}`)
+      if (!SHARD_NAMES.includes(shard)) return err(404, `shard 不存在: ${shard}`)
+      return ok(saveMods(cluster, shard))
+    }
+    if (rest[2] === 'mods' && method === 'PUT' && rest[3]) {
+      if (!hasCluster(cluster)) return err(404, `存档不存在: ${cluster}`)
+      if (!SHARD_NAMES.includes(shard)) return err(404, `shard 不存在: ${shard}`)
+      const id = decodeURIComponent(rest[3])
+      const record = (body ?? {}) as {
+        enabled?: boolean
+        values?: Record<string, JsonValue>
+      }
+      const result = putSaveMod(cluster, shard, id, record)
+      if (result.error) return err(result.error.status, result.error.message)
+      return ok(result.result)
+    }
     if (rest[2] === 'schema' && method === 'GET') {
       if (!hasCluster(cluster)) return err(404, `存档不存在: ${cluster}`)
       return ok(shardSchema(cluster, shard))

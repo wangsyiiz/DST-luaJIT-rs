@@ -1,9 +1,15 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useActiveSaveQuery, useSavesQuery } from '../app/queries'
 import { useTheme } from '../app/theme-context'
 import { useMediaQuery } from '../lib/useMediaQuery'
-import { DownloadIcon, PuzzleIcon, RefreshIcon, TrashIcon } from '../components/icons'
+import {
+  DownloadIcon,
+  PuzzleIcon,
+  RefreshIcon,
+  SearchIcon,
+  TrashIcon,
+  XIcon,
+} from '../components/icons'
 import { Badge } from '../components/ui/Badge'
 import { Button, IconButton } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
@@ -15,7 +21,8 @@ import { toast } from '../components/ui/toast'
 import { api } from '../lib/api/endpoints'
 import { describeError } from '../lib/api/client'
 import type { ModRecord } from '../lib/api/types'
-import { cn, formatKB } from '../lib/format'
+import { useDebouncedValue } from '../lib/useDebouncedValue'
+import { formatKB } from '../lib/format'
 import SwipeRow from '../components/rb/SwipeRow/SwipeRow'
 
 export function ModsPage() {
@@ -27,55 +34,33 @@ export function ModsPage() {
     queryFn: ({ signal }) => api.mods(signal),
     refetchInterval: 10_000,
   })
-  const active = useActiveSaveQuery()
-  const saves = useSavesQuery()
-  const activeEntry = saves.data?.find((save) => save.cluster === active.data) ?? null
-
-  const shards = useMemo(() => {
-    const fromSave = activeEntry?.shards.map((shard) => shard.name) ?? []
-    if (fromSave.length > 0) return fromSave
-    const fromMods = Object.keys(mods.data?.mods[0]?.enabled ?? {})
-    return fromMods
-  }, [activeEntry, mods.data])
-
   const [modid, setModid] = useState('')
-  const [enable, setEnable] = useState(true)
-  const [allShards, setAllShards] = useState(true)
-  const [picked, setPicked] = useState<string[]>([])
+  const [search, setSearch] = useState('')
   const [addError, setAddError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<ModRecord | null>(null)
   const [purge, setPurge] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
 
-  const effectivePicked = picked.filter((name) => shards.includes(name))
-  const targets = enable ? (allShards ? ['all'] : effectivePicked) : []
   const accent = theme.mode === 'dark' ? '#dedede' : '#171717'
+  const debouncedSearch = useDebouncedValue(search, 250).trim().toLowerCase()
+  const list = (mods.data?.mods ?? []).filter(
+    (mod) =>
+      !debouncedSearch ||
+      mod.id.toLowerCase().includes(debouncedSearch) ||
+      mod.name.toLowerCase().includes(debouncedSearch),
+  )
 
   const add = useMutation({
     mutationFn: async () => {
       const id = extractModId(modid)
       if (!id) throw new Error('modid 必须是数字或包含数字的创意工坊 URL')
-      if (enable && !allShards && effectivePicked.length === 0) {
-        throw new Error('启用时必须至少选择一个 shard（或勾选「全部 shard」）')
-      }
-      if (!enable) {
-        return api.addMod({ id, enable: false })
-      }
-      let last: ModRecord | null = null
-      for (const shard of targets) {
-        last = await api.addMod({ id, enable: true, shard })
-      }
-      return last
+      return api.addMod({ id })
     },
     onSuccess: async (result) => {
       setAddError(null)
       setModid('')
-      toast.success(
-        result
-          ? `已添加 ${result.id}${result.enabled_now?.length ? `，启用：${result.enabled_now.join(', ')}` : ''}`
-          : '已添加模组',
-      )
+      toast.success(`已添加 ${result.id}`)
       await queryClient.invalidateQueries({ queryKey: ['mods'] })
     },
     onError: (error) => setAddError(describeError(error)),
@@ -97,7 +82,7 @@ export function ModsPage() {
   })
 
   const download = useMutation({
-    mutationFn: (mod: ModRecord) => api.addMod({ id: mod.id, enable: false }),
+    mutationFn: (mod: ModRecord) => api.addMod({ id: mod.id }),
     onMutate: (mod) => setDownloadingId(mod.id),
     onSuccess: async (result) => {
       toast.success(`已安装 ${result.id}`)
@@ -123,14 +108,9 @@ export function ModsPage() {
         title="模组"
         description="mods/ 目录、dedicated_server_mods_setup.lua 与各 shard 的 modoverrides.lua。"
         actions={
-          <>
-            <Badge tone={active.data ? 'success' : 'warn'}>
-              {active.data ? `active: ${active.data}` : '未应用存档'}
-            </Badge>
-            <IconButton label="刷新模组列表" onClick={() => void mods.refetch()}>
-              <RefreshIcon size={14} />
-            </IconButton>
-          </>
+          <IconButton label="刷新模组列表" onClick={() => void mods.refetch()}>
+            <RefreshIcon size={14} />
+          </IconButton>
         }
       />
 
@@ -139,15 +119,8 @@ export function ModsPage() {
           {mods.error ? (
             <ErrorBanner message={describeError(mods.error)} onRetry={() => void mods.refetch()} />
           ) : null}
-          {!active.data && !active.isPending ? (
-            <div className="rounded-lg border border-warn/35 border-l-[3px] bg-transparent px-3.5 py-2.5 text-base text-ink">
-              未应用存档：后端无法解析 shard，列表里的启用状态可能为空；新增启用也会被后端拒绝。
-              先在「存档」页应用一个 Cluster_*。
-            </div>
-          ) : null}
-
           <Card enterIndex={0} className="overflow-hidden">
-            <CardHeader title="新增模组" subtitle="写 setup 登记；enable=true 时同时写选中 shard 的 override" />
+            <CardHeader title="新增模组" />
             <div className="grid gap-3 p-3.5">
               <Field
                 label="modid / 创意工坊 URL"
@@ -177,45 +150,44 @@ export function ModsPage() {
                   </Button>
                 </div>
               </Field>
-              <div className="flex flex-wrap items-center gap-4">
-                <Checkbox checked={enable} onChange={setEnable} label="添加后启用" />
-                <Checkbox
-                  checked={allShards}
-                  onChange={(next) => {
-                    setAllShards(next)
-                    if (next) setPicked([])
-                  }}
-                  label="全部 shard"
-                  disabled={!enable}
-                />
-                <div className={cn('flex flex-wrap items-center gap-3', !enable && 'opacity-50')}>
-                  {shards.map((name) => (
-                    <Checkbox
-                      key={name}
-                      checked={allShards || effectivePicked.includes(name)}
-                      disabled={!enable || allShards}
-                      onChange={(next) => {
-                        setAllShards(false)
-                        setPicked((prev) =>
-                          next
-                            ? [...new Set([...prev, name])]
-                            : prev.filter((item) => item !== name),
-                        )
-                      }}
-                      label={name}
-                    />
-                  ))}
-                </div>
-              </div>
             </div>
           </Card>
 
           <Card enterIndex={1} className="overflow-hidden">
             <CardHeader
               title="模组列表"
-              subtitle="id / 名字 / 大小 / 各 shard 启用状态"
-              aside={<Badge tone="neutral">{mods.data?.mods.length ?? 0} 个</Badge>}
+              subtitle="id / 名字 / 大小 / 已下载"
+              aside={<Badge tone="neutral">{list.length} 个</Badge>}
             />
+            <div className="shrink-0 border-b border-line p-2">
+              <div className="relative">
+                <SearchIcon
+                  size={14}
+                  className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-faint"
+                />
+                <TextInput
+                  value={search}
+                  placeholder="搜索模组…"
+                  aria-label="搜索模组"
+                  className="pr-8 pl-8"
+                  onChange={(event) => setSearch(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') setSearch('')
+                  }}
+                />
+                {search ? (
+                  <button
+                    type="button"
+                    aria-label="清空搜索"
+                    title="清空搜索"
+                    onClick={() => setSearch('')}
+                    className="absolute top-1/2 right-1.5 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-faint hover:bg-hover/30 hover:text-ink"
+                  >
+                    <XIcon size={13} />
+                  </button>
+                ) : null}
+              </div>
+            </div>
             {mods.isPending ? (
               <SkeletonRows rows={5} />
             ) : mods.error && !mods.data ? (
@@ -224,7 +196,17 @@ export function ModsPage() {
               <EmptyState
                 icon={<PuzzleIcon size={40} />}
                 title="还没有模组"
-                description="用上面的表单登记一个 modid。下载文件仍走 `dstjit mod add`；这里只管理登记与 enabled。"
+                description="用上面的表单登记一个 modid。"
+              />
+            ) : list.length === 0 ? (
+              <EmptyState
+                icon={<SearchIcon size={32} />}
+                title="没有匹配的模组"
+                action={
+                  <Button size="sm" variant="secondary" onClick={() => setSearch('')}>
+                    清空搜索
+                  </Button>
+                }
               />
             ) : desktop ? (
               <div className="scroll-slim overflow-x-auto">
@@ -234,39 +216,18 @@ export function ModsPage() {
                       <th className="px-3 py-2 text-left font-medium">ID</th>
                       <th className="px-3 py-2 text-left font-medium">名字</th>
                       <th className="px-3 py-2 text-right font-medium">大小</th>
-                      <th className="px-3 py-2 text-left font-medium">shard 启用</th>
                       <th className="px-3 py-2 text-left font-medium">状态</th>
                       <th className="px-3 py-2 text-right font-medium">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
-                    {mods.data?.mods.map((mod) => (
+                    {list.map((mod) => (
                       <tr key={mod.id} className="hover:bg-hover/25">
                         <td className="px-3 py-2 font-mono text-xs text-muted">{mod.id}</td>
                         <td className="max-w-[220px] truncate px-3 py-2 text-ink" title={mod.name}>
                           {mod.name || <span className="text-faint">（modinfo 未给名字）</span>}
                         </td>
                         <td className="px-3 py-2 text-right text-muted">{formatKB(mod.size_kb)}</td>
-                        <td className="px-3 py-2">
-                          <div className="flex flex-wrap gap-1">
-                            {(shards.length > 0 ? shards : Object.keys(mod.enabled)).map((shard) => (
-                              <span
-                                key={shard}
-                                className={cn(
-                                  'rounded border px-1.5 py-px text-xs',
-                                  mod.enabled[shard]
-                                    ? 'border-success/30 bg-success/10 text-success-text'
-                                    : 'border-line bg-transparent text-faint',
-                                )}
-                              >
-                                {shard} {mod.enabled[shard] ? '开' : '关'}
-                              </span>
-                            ))}
-                            {Object.keys(mod.enabled).length === 0 && shards.length === 0 ? (
-                              <span className="text-xs text-faint">—</span>
-                            ) : null}
-                          </div>
-                        </td>
                         <td className="px-3 py-2">
                           <Badge tone={mod.installed ? 'success' : 'warn'}>
                             {mod.installed ? '已下载' : '未下载'}
@@ -305,7 +266,7 @@ export function ModsPage() {
               </div>
             ) : (
               <div className="divide-y divide-line">
-                {mods.data?.mods.map((mod) => (
+                {list.map((mod) => (
                   <SwipeRow
                     key={mod.id}
                     className="rb-swipe-row"
@@ -355,21 +316,6 @@ export function ModsPage() {
                       <p className="mt-0.5 font-mono text-[10px] text-faint">
                         {mod.id} · {formatKB(mod.size_kb)}
                       </p>
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {(shards.length > 0 ? shards : Object.keys(mod.enabled)).map((shard) => (
-                          <span
-                            key={shard}
-                            className={cn(
-                              'rounded border px-1.5 py-px text-xs',
-                              mod.enabled[shard]
-                                ? 'border-success/30 bg-success/10 text-success-text'
-                                : 'border-line bg-transparent text-faint',
-                            )}
-                          >
-                            {shard} {mod.enabled[shard] ? '开' : '关'}
-                          </span>
-                        ))}
-                      </div>
                     </div>
                   </SwipeRow>
                 ))}
@@ -377,11 +323,6 @@ export function ModsPage() {
             )}
           </Card>
 
-          <p className="text-xs text-faint">
-            新增写 <code className="font-mono">dedicated_server_mods_setup.lua</code> 与{' '}
-            <code className="font-mono">modoverrides.lua</code> 的 enabled；每行「下载」调用{' '}
-            <code className="font-mono">POST /api/mods/add {"{id, enable:false}"}</code>，只安装不启用。
-          </p>
         </div>
       </div>
 

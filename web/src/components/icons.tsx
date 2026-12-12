@@ -299,6 +299,15 @@ export function DownloadIcon(props: IconProps) {
   )
 }
 
+export function UploadIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 21V9M7.5 13.5 12 9l4.5 4.5" />
+      <path d="M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2" />
+    </Svg>
+  )
+}
+
 export function BoltIcon(props: IconProps) {
   return (
     <Svg {...props}>

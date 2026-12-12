@@ -1,4 +1,4 @@
-import { request } from './client'
+import { request, requestUpload } from './client'
 import type {
   ActiveSaveResponse,
   ApplySaveResponse,
@@ -31,7 +31,10 @@ import type {
   StopResponse,
   GiveResponse,
   KickResponse,
+  SaveModWriteRequest,
+  SaveModsResponse,
   SystemResponse,
+  UploadSaveResponse,
   ValuesResponse,
   WriteResponse,
 } from './types'
@@ -87,7 +90,7 @@ export const api = {
     return request<ModsResponse>('GET', '/api/mods', { signal })
   },
 
-  addMod(body: { id: string; enable?: boolean; shard?: string }) {
+  addMod(body: { id: string }) {
     return request<ModRecord>('POST', '/api/mods/add', { body })
   },
 
@@ -105,6 +108,20 @@ export const api = {
   /** 未应用存档时后端返回 404；调用方（useActiveSave）把它转成 null。 */
   activeSave(signal?: AbortSignal) {
     return request<ActiveSaveResponse>('GET', '/api/saves/active', { signal })
+  },
+
+  uploadSave(
+    file: File,
+    overwrite: boolean,
+    onProgress?: (percent: number) => void,
+    signal?: AbortSignal,
+  ) {
+    return requestUpload<UploadSaveResponse>('/api/saves/upload', file, {
+      field: 'file',
+      query: overwrite ? { overwrite: 1 } : undefined,
+      onProgress,
+      signal,
+    })
   },
 
   applySave(cluster: string) {
@@ -142,6 +159,27 @@ export const api = {
     return request<WriteResponse>('PUT', path, {
       body: confirm ? { values, confirm: true } : { values },
     })
+  },
+
+  saveMods(cluster: string, shard: string, signal?: AbortSignal) {
+    return request<SaveModsResponse>(
+      'GET',
+      `/api/saves/${encodeURIComponent(cluster)}/${encodeURIComponent(shard)}/mods`,
+      { signal },
+    )
+  },
+
+  putSaveMod(
+    cluster: string,
+    shard: string,
+    id: string,
+    body: SaveModWriteRequest,
+  ) {
+    return request<WriteResponse>(
+      'PUT',
+      `/api/saves/${encodeURIComponent(cluster)}/${encodeURIComponent(shard)}/mods/${encodeURIComponent(id)}`,
+      { body },
+    )
   },
 
   configSchema(signal?: AbortSignal) {

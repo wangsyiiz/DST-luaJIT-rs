@@ -1,0 +1,393 @@
+import { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '../../lib/api/endpoints'
+import { describeError } from '../../lib/api/client'
+import type {
+  JsonValue,
+  ModOption,
+  ModOptionChoice,
+  SaveMod,
+  SaveModsResponse,
+  SaveShard,
+  WriteResponse,
+} from '../../lib/api/types'
+import { WriteResultPanel } from '../../components/schema/SchemaForm'
+import { Badge } from '../../components/ui/Badge'
+import { Button } from '../../components/ui/Button'
+import { CardHeader } from '../../components/ui/Card'
+import { Checkbox, NumberInput, Select, TextInput, Toggle } from '../../components/ui/Field'
+import { SegmentedTabs } from '../../components/ui/SegmentedTabs'
+import { EmptyState, ErrorBanner, ErrorState, LoadingBlock } from '../../components/ui/State'
+import { toast } from '../../components/ui/toast'
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  PuzzleIcon,
+} from '../../components/icons'
+
+type NormalizedOption = ModOption & {
+  key: string
+  kind: 'number' | 'string' | 'boolean' | 'select' | 'multi'
+  choices: Array<{ value: string; label: string }>
+}
+
+function normalizeType(option: ModOption): NormalizedOption['kind'] {
+  const declared = option.type?.toLowerCase()
+  if (declared === 'bool' || declared === 'boolean') return 'boolean'
+  if (declared === 'number' || declared === 'int' || declared === 'float') return 'number'
+  if (declared === 'select' || declared === 'enum') return 'select'
+  if (declared === 'multi' || declared === 'multiselect') return 'multi'
+  if (declared === 'string') return 'string'
+  if ((option.options?.length ?? 0) > 0) return 'select'
+  if (typeof option.default === 'boolean') return 'boolean'
+  if (typeof option.default === 'number') return 'number'
+  return 'string'
+}
+
+function normalizeChoices(choices: ModOptionChoice[] | undefined) {
+  return (choices ?? []).map((choice) => {
+    if (choice !== null && typeof choice === 'object') {
+      return { value: String(choice.value), label: choice.label ?? String(choice.value) }
+    }
+    return { value: String(choice), label: String(choice) }
+  })
+}
+
+function normalizeOptions(mod: SaveMod): NormalizedOption[] {
+  const raw = mod.options
+  if (!raw) return []
+  const entries: ModOption[] = Array.isArray(raw)
+    ? raw
+    : Object.entries(raw).map(([key, option]) => ({ ...option, key }))
+  return entries.map((option, index) => ({
+    ...option,
+    key: String(option.key ?? option.name ?? `option_${index}`),
+    kind: normalizeType(option),
+    choices: normalizeChoices(option.options),
+  }))
+}
+
+function modValues(mod: SaveMod): Record<string, JsonValue> {
+  const values = { ...(mod.values ?? mod.configuration_options ?? {}) }
+  for (const option of normalizeOptions(mod)) {
+    if (!Object.prototype.hasOwnProperty.call(values, option.key) && option.default !== undefined) {
+      values[option.key] = option.default
+    }
+  }
+  return values
+}
+
+function normalizeMods(data: SaveModsResponse | undefined): SaveMod[] {
+  const raw = data?.mods
+  if (!raw) return []
+  if (Array.isArray(raw)) {
+    return raw.map((mod) => ({ ...mod, id: String(mod.id) }))
+  }
+  return Object.entries(raw).map(([id, mod]) => ({ ...mod, id }))
+}
+
+function normalizeWrite(response: WriteResponse): WriteResponse {
+  const written = Array.isArray(response.written)
+    ? response.written
+    : typeof response.written === 'string'
+      ? [response.written]
+      : []
+  const backup = response.backup ?? null
+  const backups = Array.isArray(response.backups)
+    ? response.backups
+    : backup
+      ? [backup]
+      : []
+  return {
+    written,
+    restart_required: Boolean(response.restart_required),
+    backup,
+    backups,
+  }
+}
+
+export function SaveModsPanel({
+  cluster,
+  shards,
+}: {
+  cluster: string
+  shards: SaveShard[]
+}) {
+  const queryClient = useQueryClient()
+  const [selectedShard, setSelectedShard] = useState<string | null>(shards[0]?.name ?? null)
+  const activeShard = shards.some((shard) => shard.name === selectedShard)
+    ? selectedShard
+    : (shards[0]?.name ?? null)
+  const mods = useQuery({
+    queryKey: ['save-mods', cluster, activeShard],
+    queryFn: ({ signal }) => api.saveMods(cluster, activeShard ?? '', signal),
+    enabled: activeShard !== null,
+  })
+  const list = normalizeMods(mods.data)
+
+  async function refresh() {
+    await queryClient.invalidateQueries({ queryKey: ['save-mods', cluster, activeShard] })
+    await queryClient.invalidateQueries({ queryKey: ['save-schema', cluster, activeShard] })
+    await queryClient.invalidateQueries({ queryKey: ['save-values', cluster, activeShard] })
+    await queryClient.invalidateQueries({ queryKey: ['mods'] })
+  }
+
+  return (
+    <div className="flex min-h-0 flex-col">
+      <CardHeader
+        title={
+          <span className="inline-flex items-center gap-2">
+            <PuzzleIcon size={14} className="text-faint" />
+            模组
+          </span>
+        }
+        aside={<Badge tone="neutral">{list.length} 个</Badge>}
+      />
+
+      {shards.length > 1 ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
+          <SegmentedTabs
+            ariaLabel="模组 shard"
+            items={shards.map((shard) => ({ value: shard.name, label: shard.name }))}
+            value={activeShard ?? ''}
+            onChange={(next) => setSelectedShard(next)}
+          />
+        </div>
+      ) : activeShard ? (
+        <div className="shrink-0 border-b border-line px-3 py-2 text-sm text-muted">
+          {activeShard}
+        </div>
+      ) : null}
+
+      <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-3.5">
+        {mods.error ? (
+          <ErrorState message={describeError(mods.error)} onRetry={() => void mods.refetch()} />
+        ) : mods.isPending ? (
+          <LoadingBlock label="读取模组…" />
+        ) : list.length === 0 ? (
+          <EmptyState
+            icon={<PuzzleIcon size={36} />}
+            title="<install>/mods 下没有模组"
+          />
+        ) : (
+          <div className="divide-y divide-line">
+            {list.map((mod) => (
+              <ModRow
+                key={mod.id}
+                cluster={cluster}
+                shard={activeShard ?? ''}
+                mod={mod}
+                onSaved={() => void refresh()}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function ModRow({
+  cluster,
+  shard,
+  mod,
+  onSaved,
+}: {
+  cluster: string
+  shard: string
+  mod: SaveMod
+  onSaved: () => void
+}) {
+  const options = useMemo(() => normalizeOptions(mod), [mod])
+  const [enabled, setEnabled] = useState(mod.enabled)
+  const [values, setValues] = useState<Record<string, JsonValue>>(() => modValues(mod))
+  const [open, setOpen] = useState(false)
+  const [result, setResult] = useState<WriteResponse | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const name = mod.name || mod.id
+
+  const save = useMutation({
+    mutationFn: () => api.putSaveMod(cluster, shard, mod.id, { enabled, values }),
+    onSuccess: (response) => {
+      setResult(normalizeWrite(response))
+      setError(null)
+      toast.success(`已保存 ${name}`)
+      onSaved()
+    },
+    onError: (saveError) => setError(describeError(saveError)),
+  })
+
+  return (
+    <div className="py-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className="truncate text-sm font-semibold text-ink" title={mod.name}>
+              {mod.name || mod.id}
+            </span>
+            <code className="font-mono text-xs text-faint">{mod.id}</code>
+          </div>
+        </div>
+        <Toggle
+          checked={enabled}
+          onChange={setEnabled}
+          disabled={save.isPending}
+          label={`${name} enabled`}
+        />
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={open ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
+          onClick={() => setOpen((current) => !current)}
+        >
+          设置
+        </Button>
+        <Button size="sm" variant="primary" loading={save.isPending} onClick={() => save.mutate()}>
+          保存
+        </Button>
+      </div>
+
+      {open && options.length > 0 ? (
+        <div className="mt-2 grid gap-2 border-t border-line pt-2">
+          {options.map((option) => (
+            <OptionField
+              key={option.key}
+              prefix={mod.id}
+              option={option}
+              value={values[option.key]}
+              disabled={save.isPending}
+              onChange={(next) =>
+                setValues((current) => ({
+                  ...current,
+                  [option.key]: next,
+                }))
+              }
+            />
+          ))}
+        </div>
+      ) : null}
+
+      {error ? <ErrorBanner className="mt-2" message={error} /> : null}
+      {result ? (
+        <div className="mt-2">
+          <WriteResultPanel result={result} />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function OptionField({
+  prefix,
+  option,
+  value,
+  disabled,
+  onChange,
+}: {
+  prefix: string
+  option: NormalizedOption
+  value: JsonValue | undefined
+  disabled: boolean
+  onChange: (next: JsonValue) => void
+}) {
+  const label = option.label || option.name || option.key
+  const id = `mod-option-${prefix}-${option.key.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+  const range = option.range ?? {
+    min: option.min ?? undefined,
+    max: option.max ?? undefined,
+  }
+
+  let control
+  if (option.kind === 'boolean') {
+    control = (
+      <div className="flex h-8 items-center gap-2">
+        <Toggle
+          id={id}
+          checked={Boolean(value)}
+          onChange={onChange}
+          disabled={disabled}
+          label={label}
+        />
+        <span className="text-sm text-muted">{value ? '开' : '关'}</span>
+      </div>
+    )
+  } else if (option.kind === 'number') {
+    control = (
+      <NumberInput
+        id={id}
+        value={value === null || value === undefined ? '' : String(value)}
+        min={range.min ?? undefined}
+        max={range.max ?? undefined}
+        step="any"
+        disabled={disabled}
+        onChange={(event) => {
+          const text = event.target.value
+          onChange(text === '' ? '' : Number(text))
+        }}
+      />
+    )
+  } else if (option.kind === 'select') {
+    control = (
+      <Select
+        id={id}
+        value={value === null || value === undefined ? '' : String(value)}
+        onChange={(event) => onChange(event.target.value)}
+        disabled={disabled}
+      >
+        {option.choices.map((choice) => (
+          <option key={choice.value} value={choice.value}>
+            {choice.label}
+          </option>
+        ))}
+      </Select>
+    )
+  } else if (option.kind === 'multi') {
+    const selected = Array.isArray(value)
+      ? value.map(String)
+      : typeof value === 'string' && value
+        ? [value]
+        : []
+    control = (
+      <div className="flex flex-wrap items-center gap-3">
+        {option.choices.map((choice) => (
+          <Checkbox
+            key={choice.value}
+            checked={selected.includes(choice.value)}
+            disabled={disabled}
+            onChange={(next) =>
+              onChange(
+                next
+                  ? [...selected, choice.value]
+                  : selected.filter((item) => item !== choice.value),
+              )
+            }
+            label={choice.label}
+          />
+        ))}
+      </div>
+    )
+  } else {
+    control = (
+      <TextInput
+        id={id}
+        value={value === null || value === undefined ? '' : String(value)}
+        onChange={(event) => onChange(event.target.value)}
+        disabled={disabled}
+      />
+    )
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-4">
+      <div className="min-w-0 sm:w-[38%] sm:shrink-0">
+        <label htmlFor={id} className="text-sm font-medium text-ink">
+          {label}
+        </label>
+        {option.key !== label ? (
+          <code className="ml-1.5 font-mono text-xs text-faint">{option.key}</code>
+        ) : null}
+      </div>
+      <div className="flex min-w-0 flex-1 items-center justify-end">{control}</div>
+    </div>
+  )
+}
