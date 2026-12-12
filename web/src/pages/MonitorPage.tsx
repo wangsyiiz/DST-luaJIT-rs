@@ -136,7 +136,6 @@ export function MonitorPage() {
                       id="chart-cpu"
                       enterIndex={0}
                       title="CPU"
-                      subtitle="每个核心一条线；相对单核，100% = 一个核跑满"
                       icon={<CpuIcon size={15} />}
                       samples={metrics.data?.samples}
                       dataKey="cpu"
@@ -349,7 +348,7 @@ function ChartCard({
   id: string
   enterIndex: number
   title: string
-  subtitle: string
+  subtitle?: string
   icon: ReactNode
   samples: MetricSample[] | undefined
   dataKey: 'cpu' | 'rss'
