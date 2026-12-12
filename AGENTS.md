@@ -35,3 +35,9 @@
 - **内部生成的数据不校验**：例如 `userid`（来自我们自己解析的 `/api/players`）、`prefab`（来自 `/api/items` 目录与 UI 选择）、`shard` 名（来自 cluster 解析）、`cluster` 名（来自我们自己的存档扫描）。它们由本项目产出，可信；不要再为它们写前缀白名单或正则——枚举前缀只会把真实数据挡在外面（KU_ / OU_ 的教训）。
 - 拼接 Lua 或命令行时仍要做**运维性转义**（`"`、`\` 等），这不是"怀疑数据"，是保证拼接结果不被偶发字符打断。
 - `/api/console/cmd` 的 `text` 是管理员直接输入的 Lua，按原样发送，只做长度上限。
+
+## 6. 「dstjit cmd」的边界（补充第 1 条）
+
+- `dstjit cmd` 的职责就是**把一行文本（Lua）写进控制台 FIFO**，并可选等待回执。凡是"往专服控制台送一行 Lua"的需求，只要经 `cmd::send_line`（发送）与 `cmd::wait_marker`（回执）这同一份实现，就视为已复用 dstjit 能力，**不需要为此新增 CLI 子命令**。
+- 具体例子：控制台的 `GET /api/players`、`POST /api/players/give`、`POST /api/players/kick`、cron 定时任务执行脚本，都是"拼 Lua 串 → `cmd::send_line` → 需要回执时 `cmd::wait_marker`"。
+- 只有需要新的**本地副作用**（改文件、起停进程、装模组等）才要求复用对应 CLI 能力的同一份实现。
