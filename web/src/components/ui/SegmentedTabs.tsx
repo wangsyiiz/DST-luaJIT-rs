@@ -17,12 +17,14 @@ export function SegmentedTabs({
   value,
   onChange,
   ariaLabel,
+  disabled = false,
   className,
 }: {
   items: TabItem[]
   value: string
   onChange: (next: string) => void
   ariaLabel: string
+  disabled?: boolean
   className?: string
 }) {
   return (
@@ -45,6 +47,7 @@ export function SegmentedTabs({
       radius={10}
       inset={2}
       draggable={false}
+      disabled={disabled}
       trackColor="transparent"
       thumbColor="var(--accent)"
       textColor="var(--text-muted)"
