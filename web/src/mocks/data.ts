@@ -182,6 +182,10 @@ export function metrics(window: number): MetricsResponse {
   return { samples, interval_s: 1 }
 }
 
+export function systemInfo() {
+  return { mem_total_kb: 16 * 1024 * 1024, cpu_count: 8 }
+}
+
 /** /api/connect 的 mock：没有运行中的实例时返回 null（handler 转 404）。 */
 export function connectInfo() {
   if (!server.running || !server.activeCluster) return null

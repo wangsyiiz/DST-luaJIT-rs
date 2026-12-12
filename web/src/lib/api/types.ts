@@ -70,6 +70,11 @@ export type MetricsResponse = {
   interval_s: number
 }
 
+export type SystemResponse = {
+  mem_total_kb: number
+  cpu_count: number
+}
+
 export type LogsResponse = {
   cluster?: string | null
   shard?: string

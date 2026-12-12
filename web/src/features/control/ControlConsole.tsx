@@ -177,7 +177,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
       className={cn(
         'grid h-full min-h-0 gap-3',
         connectInfo
-          ? 'grid-rows-[auto_auto] content-start overflow-y-auto min-[1200px]:grid-cols-[minmax(180px,0.6fr)_minmax(0,1.4fr)] min-[1200px]:grid-rows-1 min-[1200px]:content-normal min-[1200px]:overflow-visible'
+          ? 'grid-rows-[auto_auto] content-start overflow-y-auto min-[1200px]:grid-cols-[minmax(120px,0.6fr)_minmax(0,1.4fr)] min-[1200px]:grid-rows-1 min-[1200px]:content-normal min-[1200px]:overflow-visible'
           : 'grid-rows-1',
       )}
     >

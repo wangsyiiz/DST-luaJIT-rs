@@ -31,6 +31,7 @@ import type {
   StopResponse,
   GiveResponse,
   KickResponse,
+  SystemResponse,
   ValuesResponse,
   WriteResponse,
 } from './types'
@@ -64,6 +65,10 @@ export const api = {
 
   connect(signal?: AbortSignal) {
     return request<ConnectResponse>('GET', '/api/connect', { signal })
+  },
+
+  system(signal?: AbortSignal) {
+    return request<SystemResponse>('GET', '/api/system', { signal })
   },
 
   consoleCmd(body: ConsoleCmdRequest) {
