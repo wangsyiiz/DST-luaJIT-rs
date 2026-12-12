@@ -12,6 +12,7 @@ use crate::log::CliLog;
 use crate::run;
 use crate::serve::error::ApiError;
 use crate::serve::state::{AppState, Instance, ShardChild};
+use crate::serve::tick;
 use crate::util::{ServerPaths, is_wrapper};
 
 #[derive(Debug, Default)]
@@ -123,6 +124,7 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
     }
 
     let mut children: Vec<ShardChild> = Vec::new();
+    state.tick.clear();
     for shard in &selected {
         let header = format!(
             "shard={} vm={} cluster={} source=serve",
@@ -139,6 +141,7 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
             vm: &vm,
             config_path: &paths.lib.join("dstjit.json"),
             console: true,
+            tick_probe: Some(state.tick.enabled()),
             log_header: &header,
         })
         .map_err(|e| {
@@ -154,6 +157,11 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
                 ApiError::internal(message)
             }
         })?;
+        let (tick_stop, tick_thread) =
+            match tick::spawn_tailer(state.clone(), shard.name.clone(), spawned.log_path.clone()) {
+                Some(handle) => (Some(handle.stop), Some(handle.thread)),
+                None => (None, None),
+            };
         children.push(ShardChild {
             shard: shard.name.clone(),
             pid: spawned.pid,
@@ -164,6 +172,8 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
             console_owned: spawned.channel_owned,
             console_inode: spawned.channel_inode,
             console_owner: spawned.channel_owner,
+            tick_stop,
+            tick_thread,
         });
     }
 

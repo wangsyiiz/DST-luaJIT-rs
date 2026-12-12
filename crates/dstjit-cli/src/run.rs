@@ -47,6 +47,9 @@ pub struct SpawnShardOptions<'a> {
     pub config_path: &'a Path,
     /// 是否建控制台 FIFO 并转发到子进程 stdin。
     pub console: bool,
+    /// `Some(true)` 注入 `DSTJIT_TICK_PROBE=1`；`Some(false)` 移除该变量；
+    /// `None` 保持调用方环境不变。
+    pub tick_probe: Option<bool>,
     /// 日志第一行（由调用方决定是否带 source=serve）。
     pub log_header: &'a str,
 }
@@ -164,6 +167,7 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
             vm: &vm,
             config_path: &paths.lib.join("dstjit.json"),
             console: !opts.no_console,
+            tick_probe: None,
             log_header: &header,
         })
         .map_err(|e| {
@@ -430,6 +434,15 @@ pub fn spawn_shard(opts: SpawnShardOptions<'_>) -> std::io::Result<SpawnedShard>
         .env("DSTJIT_CONFIG", opts.config_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    match opts.tick_probe {
+        Some(true) => {
+            cmd.env("DSTJIT_TICK_PROBE", "1");
+        }
+        Some(false) => {
+            cmd.env_remove("DSTJIT_TICK_PROBE");
+        }
+        None => {}
+    }
     if channel.is_some() {
         cmd.stdin(Stdio::piped());
     } else {

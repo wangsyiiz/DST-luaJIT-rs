@@ -19,6 +19,8 @@ import type {
   ScheduleWriteBody,
   SaveEntry,
   SchemaResponse,
+  TickResponse,
+  TickSample,
   ValuesResponse,
   WriteResponse,
 } from '../lib/api/types'
@@ -225,6 +227,68 @@ export function metrics(window: number): MetricsResponse {
     })
   }
   return { samples, interval_s: 1 }
+}
+
+/* ── tick 耗时探针 ──────────────────────────────────────────────────── */
+
+/** mock 探针开关；改 false 可验证 `/api/tick` 的关闭样例与空态。 */
+export const mockTick = { enabled: true }
+
+function mockTickSample(index: number, t: number): TickSample {
+  const wave = (period: number, phase: number) => Math.sin(index / period + phase)
+  const p50 = Math.max(0.05, 0.215 + 0.025 * wave(9, 0.3))
+  const p95 = Math.max(p50, 0.45 + 0.16 * wave(17, 1.1))
+  const spike = index > 0 && index % 31 === 0 ? 2.6 : 0
+  const p99 = Math.max(p95, 0.78 + 0.32 * wave(23, 2.2) + spike)
+  const avg = Math.max(p50, 0.28 + 0.04 * wave(13, 0.7) + spike * 0.05)
+  const max = Math.max(p99, index % 47 === 0 ? 118.256 : p99 * 1.8)
+  return {
+    t,
+    n: 600,
+    avg: Math.round(avg * 1000) / 1000,
+    p50: Math.round(p50 * 1000) / 1000,
+    p95: Math.round(p95 * 1000) / 1000,
+    p99: Math.round(p99 * 1000) / 1000,
+    max: Math.round(max * 1000) / 1000,
+  }
+}
+
+/** `/api/tick` 开启样例：按 serve 的每 600 tick 一个窗口生成固定序列。 */
+export function tickEnabledSample(shard: string | null): TickResponse {
+  const running = Object.keys(server.pids).sort()
+  if (shard && !running.includes(shard)) return { enabled: true, shards: [] }
+  const names = shard ? [shard] : running
+  const end = nowSec()
+  const count = 42
+  const shards = names.map((name) => {
+    const offset = name === 'Master' ? 0 : 5
+    const series = Array.from({ length: count }, (_, index) =>
+      mockTickSample(index + offset, end - (count - 1 - index) * 20),
+    )
+    const window = series[series.length - 1] ?? null
+    const total: TickSample = {
+      t: end,
+      n: name === 'Master' ? 17926 : 8940,
+      avg: 0.306,
+      p50: 0.224,
+      p95: 0.573,
+      p99: 1.047,
+      max: 301.962,
+    }
+    return { shard: name, window, series, total }
+  })
+  return { enabled: true, shards }
+}
+
+/** `/api/tick` 关闭样例。 */
+export function tickDisabledSample(): TickResponse {
+  return { enabled: false, shards: [] }
+}
+
+export function tick(shard: string | null): TickResponse {
+  if (!mockTick.enabled) return tickDisabledSample()
+  if (!server.running) return { enabled: true, shards: [] }
+  return tickEnabledSample(shard)
 }
 
 export function systemInfo() {

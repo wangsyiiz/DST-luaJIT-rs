@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::cluster::Cluster;
+use crate::serve::tick::TickStore;
 
 /// `axum` 状态类型。插件 `register` 收到的 Router 也使用它。
 pub type AppState = Arc<ConsoleState>;
@@ -30,6 +31,8 @@ pub struct ConsoleState {
     pub static_dir: Option<PathBuf>,
     /// 指标环形缓冲容量。
     pub history: usize,
+    /// `DSTJIT_TICK` 探针数据（每 shard 窗口环形缓冲）。
+    pub tick: TickStore,
     /// serve 进程启动时刻。
     pub started: Instant,
     /// start/stop 串行化：同一时刻只允许一个受控实例。
@@ -58,6 +61,8 @@ pub struct ShardChild {
     pub console_owned: bool,
     pub console_inode: Option<u64>,
     pub console_owner: Option<PathBuf>,
+    pub tick_stop: Option<Arc<AtomicBool>>,
+    pub tick_thread: Option<JoinHandle<()>>,
 }
 
 impl ShardChild {
@@ -77,6 +82,12 @@ impl ShardChild {
         } else {
             self.console_channel = None;
             self.console_owner = None;
+        }
+        if let Some(stop) = self.tick_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(handle) = self.tick_thread.take() {
+            let _ = handle.join();
         }
     }
 }
@@ -173,6 +184,8 @@ impl ConsoleState {
         static_dir: Option<PathBuf>,
         advertise_ip: Option<String>,
         history: usize,
+        tick_probe: bool,
+        tick_history: usize,
     ) -> Self {
         Self {
             dir,
@@ -181,6 +194,7 @@ impl ConsoleState {
             static_dir,
             advertise_ip,
             history: history.max(1),
+            tick: TickStore::new(tick_probe, tick_history),
             started: Instant::now(),
             lifecycle: Mutex::new(()),
             instance: Mutex::new(None),
@@ -343,6 +357,7 @@ impl ConsoleState {
                     "dir": self.dir.to_string_lossy(),
                     "uptime_s": unix_now_secs().saturating_sub(instance.started_unix),
                     "last_exit": last_exit,
+                    "tick_probe": self.tick.enabled(),
                 })
             }
             None => json!({
@@ -353,6 +368,7 @@ impl ConsoleState {
                 "dir": self.dir.to_string_lossy(),
                 "uptime_s": 0,
                 "last_exit": last_exit,
+                "tick_probe": self.tick.enabled(),
             }),
         }
     }

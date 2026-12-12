@@ -24,6 +24,7 @@ mod scheduler;
 mod state;
 mod static_files;
 mod system;
+mod tick;
 mod upload;
 
 // 插件公共入口：v1 没有调用方，但保留给未来插件使用。
@@ -49,6 +50,9 @@ pub struct ServeOptions {
     pub saves_root: Option<PathBuf>,
     pub advertise_ip: Option<String>,
     pub history: usize,
+    /// `None` = 读取 `dstjit.json` 的 `tick_probe`；`Some` = CLI 覆盖。
+    pub tick_probe: Option<bool>,
+    pub tick_history: usize,
 }
 
 pub fn run(opts: ServeOptions) -> Result<(), CliError> {
@@ -75,6 +79,17 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
     };
     let saves_root = opts.saves_root.clone().unwrap_or_else(saves::default_root);
     let dir = absolutize(&opts.dir);
+    let config_tick_probe = dstjit_host::config::load_path(
+        &crate::util::ServerPaths::new(&dir).lib.join("dstjit.json"),
+    )
+    .config
+    .tick_probe;
+    let tick_probe = opts.tick_probe.unwrap_or(config_tick_probe);
+    let tick_history = if opts.tick_history == 0 {
+        DEFAULT_HISTORY
+    } else {
+        opts.tick_history
+    };
     let scheduler = scheduler::Scheduler::load(
         crate::util::ServerPaths::new(&dir)
             .lib
@@ -87,6 +102,8 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
         opts.static_dir.as_deref().map(absolutize),
         opts.advertise_ip.clone(),
         history,
+        tick_probe,
+        tick_history,
     ));
     scheduler.spawn_loop(state.clone());
     metrics::spawn_sampler(state.clone());

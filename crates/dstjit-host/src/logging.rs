@@ -17,6 +17,11 @@ pub fn role() -> &'static str {
     ROLE.get_or_init(role_from_process)
 }
 
+/// 命令行 `-shard` 的原始值（不做小写/清洗）；没有时返回 `None`。
+pub fn shard_name() -> Option<String> {
+    shard_arg()
+}
+
 /// 固定日志绝对路径：显式覆盖优先，否则 cwd 下 `DSTJIT_<role>.log`。
 pub fn log_path() -> &'static PathBuf {
     LOG_PATH.get_or_init(|| {

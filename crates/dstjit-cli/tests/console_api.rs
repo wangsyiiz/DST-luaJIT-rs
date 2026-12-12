@@ -437,6 +437,162 @@ fn read_fifo_once(path: PathBuf) -> thread::JoinHandle<String> {
     })
 }
 
+fn tick_log_path(fixture: &Fixture) -> PathBuf {
+    fixture
+        .server()
+        .join("bin64/lib64/dstjit")
+        .join(format!("DSTJIT_{CLUSTER}_Master.log"))
+}
+
+fn append_log(path: &Path, text: &str) {
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    file.flush().unwrap();
+}
+
+fn start_master(serve: &Serve) {
+    let (status, body) = serve.http("POST", &format!("/api/saves/{CLUSTER}/apply"), Some("{}"));
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"puc","shard":"Master","skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let started = json_body(&body);
+    assert!(
+        started["pids"]["Master"]
+            .as_u64()
+            .is_some_and(|pid| pid > 0)
+    );
+}
+
+fn stop_master(serve: &Serve) {
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"graceful":false,"timeout_s":3}"#),
+    );
+    assert!(status == 200 || status == 409, "{body}");
+}
+
+fn expected_tick(n: u64, avg: f64, p50: f64, p95: f64, p99: f64, max: f64) -> String {
+    format!(
+        "DSTJIT_TICK shard=Master n={n} avg={avg:.3} p50={p50:.3} p95={p95:.3} p99={p99:.3} max={max:.3}\n"
+    )
+}
+
+fn assert_sample(sample: &Value, n: u64, avg: f64, p50: f64, p95: f64, p99: f64, max: f64) {
+    for (key, want) in [
+        ("n", n as f64),
+        ("avg", avg),
+        ("p50", p50),
+        ("p95", p95),
+        ("p99", p99),
+        ("max", max),
+    ] {
+        let got = if key == "n" {
+            sample[key].as_u64().map(|value| value as f64)
+        } else {
+            sample[key].as_f64()
+        }
+        .unwrap_or_else(|| panic!("{key} missing in {sample}"));
+        assert!((got - want).abs() < 1e-9, "{key}: got {got}, want {want}");
+    }
+}
+
+#[test]
+fn tick_api_reads_shard_log_ring_and_state() {
+    let fixture = Fixture::new("tick-on");
+    let server = fixture.server();
+    let saves_root = fixture.saves_root();
+    let serve = Serve::spawn(
+        &server,
+        &saves_root,
+        &["--tick-probe", "--tick-history", "2"],
+    );
+
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["tick_probe"], true);
+
+    start_master(&serve);
+    let log = tick_log_path(&fixture);
+    append_log(&log, &expected_tick(1, 1.1, 1.2, 1.3, 1.4, 9.9));
+    append_log(&log, &expected_tick(2, 2.1, 2.2, 2.3, 2.4, 8.8));
+    append_log(&log, &expected_tick(3, 3.1, 3.2, 3.3, 3.4, 7.7));
+    append_log(
+        &log,
+        "DSTJIT_TICK_TOTAL shard=Master n=999 avg=4.1 p50=4.2 p95=4.3 p99=4.4 max=6.6\n",
+    );
+
+    let tick = wait_for_json(
+        &serve,
+        "/api/tick?shard=Master",
+        Duration::from_secs(5),
+        |value| {
+            value["enabled"] == true
+                && value["shards"][0]["series"]
+                    .as_array()
+                    .is_some_and(|series| series.len() == 2)
+                && value["shards"][0]["total"]["n"] == 999
+        },
+    );
+    let shard = &tick["shards"][0];
+    assert_eq!(shard["shard"], "Master");
+    assert_sample(&shard["window"], 3, 3.1, 3.2, 3.3, 3.4, 7.7);
+    let series = shard["series"].as_array().unwrap();
+    assert_eq!(series.len(), 2);
+    assert_sample(&series[0], 2, 2.1, 2.2, 2.3, 2.4, 8.8);
+    assert_sample(&series[1], 3, 3.1, 3.2, 3.3, 3.4, 7.7);
+    assert_sample(&shard["total"], 999, 4.1, 4.2, 4.3, 4.4, 6.6);
+
+    let (status, body) = serve.http("GET", "/api/tick?shard=Missing", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body), json!({ "enabled": true, "shards": [] }));
+
+    stop_master(&serve);
+}
+
+#[test]
+fn tick_api_disabled_shape_and_state() {
+    let fixture = Fixture::new("tick-off");
+    let server = fixture.server();
+    let saves_root = fixture.saves_root();
+    let serve = Serve::spawn(&server, &saves_root, &[]);
+
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["tick_probe"], false);
+
+    start_master(&serve);
+    let log = tick_log_path(&fixture);
+    append_log(&log, &expected_tick(600, 0.3, 0.2, 0.6, 1.0, 5.0));
+    thread::sleep(Duration::from_millis(400));
+
+    let (status, body) = serve.http("GET", "/api/tick", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body), json!({ "enabled": false, "shards": [] }));
+    stop_master(&serve);
+}
+
+#[test]
+fn tick_probe_config_enables_state() {
+    let fixture = Fixture::new("tick-config");
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(lib.join("dstjit.json"), r#"{"tick_probe":true}"#).unwrap();
+
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["tick_probe"], true);
+}
+
 #[test]
 fn console_backend_lifecycle_metrics_mods_plugins() {
     let fixture = Fixture::new("api");
@@ -1554,6 +1710,7 @@ fn dstjit_json_config_api_validates_paths_and_preserves_unknown_keys() {
         "lua_vm_type",
         "disable_jit_when_server",
         "disable_game_scripts_zip",
+        "tick_probe",
         "fail_safe",
         "log_level",
         "signatures",
@@ -1602,6 +1759,15 @@ fn dstjit_json_config_api_validates_paths_and_preserves_unknown_keys() {
     let value: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
     assert_eq!(value["log_level"], "debug");
     assert_eq!(value["custom_keep"], 7);
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"tick_probe":true}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(value["tick_probe"], true);
 
     let (status, body) = serve.http(
         "PUT",

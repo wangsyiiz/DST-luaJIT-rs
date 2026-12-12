@@ -13,8 +13,9 @@
 #   6. python3 tools/authz-test.py
 #   7. python3 tools/{p1a,p3,p4,p6a}-test.py (+ p1a/p4 on the combined build)
 #   8. python3 tools/luajit-smoke.py
-#   9. python3 tools/gen-item-catalog.py (rebuild check, count > 1000)
-#  10. tools/check-single-impl.sh (server binary spawned only by run::spawn_shard)
+#   9. python3 tools/check-tick-probe.py (fake serve + fake shard log -> /api/tick)
+#  10. python3 tools/gen-item-catalog.py (rebuild check, count > 1000)
+#  11. tools/check-single-impl.sh (server binary spawned only by run::spawn_shard)
 #
 # --skip-build reuses the existing vendor/ and artifacts/ trees and only runs
 # the cargo build/tests plus the Python gates.
@@ -210,6 +211,9 @@ if [ -z "$FAILED_STEP" ]; then
 fi
 if [ -z "$FAILED_STEP" ]; then
   run_step "python3 tools/luajit-smoke.py" python3 "$TOOLS/luajit-smoke.py" || true
+fi
+if [ -z "$FAILED_STEP" ]; then
+  run_step "python3 tools/check-tick-probe.py" python3 "$TOOLS/check-tick-probe.py" || true
 fi
 if [ -z "$FAILED_STEP" ]; then
   run_step "python3 tools/gen-item-catalog.py (rebuild check)" item_catalog_rebuild || true

@@ -120,6 +120,12 @@ enum Cmd {
         /// 指标环形缓冲点数（缺省 600）
         #[arg(long, default_value_t = 600)]
         history: usize,
+        /// 开启 tick 耗时探针（缺省读 dstjit.json 的 tick_probe）
+        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        tick_probe: Option<bool>,
+        /// tick 窗口环形缓冲点数（缺省 600）
+        #[arg(long, default_value_t = 600)]
+        tick_history: usize,
     },
     /// 用 steamcmd 安装或更新 DST 专服
     Steam {
@@ -621,6 +627,8 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             saves_root,
             advertise_ip,
             history,
+            tick_probe,
+            tick_history,
         } => serve::run(serve::ServeOptions {
             dir,
             bind,
@@ -628,6 +636,8 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             saves_root,
             advertise_ip,
             history,
+            tick_probe,
+            tick_history,
         }),
         Cmd::Steam { cmd } => {
             let (action, args) = match cmd {

@@ -30,6 +30,8 @@ export type ServerState = {
   dir: string
   uptime_s: number
   last_exit: LastExit | null
+  /** serve 启动时是否开启 tick 耗时探针。 */
+  tick_probe: boolean
 }
 
 export type MetricSample = {
@@ -68,6 +70,31 @@ export type ConnectResponse = {
 export type MetricsResponse = {
   samples: MetricSample[]
   interval_s: number
+}
+
+/** `/api/tick` 的一条窗口统计；单位毫秒（`max` 可能包含一次性长停顿）。 */
+export type TickSample = {
+  t: number
+  n: number
+  avg: number
+  p50: number
+  p95: number
+  p99: number
+  max: number
+}
+
+export type TickShard = {
+  shard: string
+  /** `series` 最后一条；没有样本时为 null。 */
+  window: TickSample | null
+  series: TickSample[]
+  /** 正常退出后才有；运行中为 null。 */
+  total: TickSample | null
+}
+
+export type TickResponse = {
+  enabled: boolean
+  shards: TickShard[]
 }
 
 export type SystemResponse = {

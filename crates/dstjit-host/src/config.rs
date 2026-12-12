@@ -16,6 +16,8 @@ pub struct Config {
     pub disable_jit_when_server: bool,
     /// 把 `DEV=databundles/scripts.zip` 原地改成 `script1.zip`（默认关）。
     pub disable_game_scripts_zip: bool,
+    /// 开启 host 侧每 tick 耗时探针（`DSTJIT_TICK_PROBE=1`）。
+    pub tick_probe: bool,
     /// `require`/`kleiloadlua` 一层文件名重定向（默认空；S3）。
     pub relocations: BTreeMap<String, String>,
     pub fail_safe: FailSafePolicy,
@@ -30,6 +32,7 @@ impl Default for Config {
             lua_vm_type: GameLuaType::Jit,
             disable_jit_when_server: true,
             disable_game_scripts_zip: false,
+            tick_probe: false,
             relocations: BTreeMap::new(),
             fail_safe: FailSafePolicy::RunGameAndLogError,
             log_level: "info".into(),
@@ -48,10 +51,11 @@ impl Config {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "-".into());
         format!(
-            "config: lua_vm_type={} disable_jit_when_server={} disable_game_scripts_zip={} relocations={} fail_safe={} sentinel_dir={} log_level={} signatures={signatures}",
+            "config: lua_vm_type={} disable_jit_when_server={} disable_game_scripts_zip={} tick_probe={} relocations={} fail_safe={} sentinel_dir={} log_level={} signatures={signatures}",
             self.lua_vm_type.as_str(),
             self.disable_jit_when_server,
             self.disable_game_scripts_zip,
+            self.tick_probe,
             self.relocations.len(),
             fail_safe_str(self.fail_safe),
             self.sentinel_dir.display(),
@@ -80,7 +84,16 @@ pub fn load() -> Loaded {
 }
 
 fn load_file() -> Loaded {
-    match config_source() {
+    load_path_from(config_source())
+}
+
+/// 读取指定 `dstjit.json`；文件不存在时返回默认值。供 serve 在启动前读取开关。
+pub fn load_path(path: &Path) -> Loaded {
+    load_path_from(path.is_file().then(|| path.to_path_buf()))
+}
+
+fn load_path_from(source: Option<PathBuf>) -> Loaded {
+    match source {
         Some(path) => match std::fs::read_to_string(&path) {
             Ok(text) => parse_text(&text, &path),
             Err(e) => {
@@ -188,6 +201,13 @@ fn parse_text(text: &str, path: &Path) -> Loaded {
         Some(other) => errors.push(format!(
             "invalid disable_game_scripts_zip={other} (expected bool)"
         )),
+    }
+
+    // 可选键：缺省为 false（不记 error，兼容旧配置）。
+    match object.get("tick_probe") {
+        None => {}
+        Some(Value::Bool(value)) => config.tick_probe = *value,
+        Some(other) => errors.push(format!("invalid tick_probe={other} (expected bool)")),
     }
 
     // 可选键：缺省为空；只接受 string→string 的一层映射。
@@ -353,6 +373,15 @@ pub const UI_FIELDS: &[UiField] = &[
         path: false,
     },
     UiField {
+        key: "tick_probe",
+        kind: UiKind::Bool,
+        default: "false",
+        options: &[],
+        label: "Tick 耗时探针",
+        help: "每 600 tick 记录一次调度耗时，并在控制台查看 p50/p95/p99",
+        path: false,
+    },
+    UiField {
         key: "fail_safe",
         kind: UiKind::Enum,
         default: "run_game_and_log_error",
@@ -464,6 +493,7 @@ mod tests {
         assert_eq!(loaded.config.lua_vm_type, GameLuaType::Game);
         assert!(!loaded.config.disable_jit_when_server);
         assert!(loaded.config.disable_game_scripts_zip);
+        assert!(!loaded.config.tick_probe);
         assert_eq!(
             loaded.config.relocations.get("a.lua").map(String::as_str),
             Some("b.lua")
@@ -513,6 +543,7 @@ mod tests {
         let line = loaded.config.effective_line();
         assert!(line.starts_with("config: lua_vm_type=game"));
         assert!(line.contains("disable_jit_when_server=false"));
+        assert!(line.contains("tick_probe=false"));
         assert!(line.contains("fail_safe=run_game_and_log_error"));
         assert!(line.contains("sentinel_dir=/tmp/dstjit-test-sentinel"));
     }
@@ -554,6 +585,38 @@ mod tests {
         let err = apply_vm_override(&mut loaded.config, "bogus").unwrap_err();
         assert!(err.contains("DSTJIT_LUA_VM"));
         assert_eq!(loaded.config.lua_vm_type, GameLuaType::Game);
+    }
+
+    #[test]
+    fn tick_probe_optional_bool() {
+        let loaded = parse_text(
+            r#"{"tick_probe":true,"lua_vm_type":"jit","disable_jit_when_server":false,"fail_safe":"run_game_and_log_error","log_level":"info","signatures":"sig.json","sentinel_dir":"/tmp/x"}"#,
+            Path::new("test.json"),
+        );
+        assert!(loaded.config.tick_probe);
+        let loaded = parse_text(
+            r#"{"tick_probe":"yes","lua_vm_type":"jit","disable_jit_when_server":false,"fail_safe":"run_game_and_log_error","log_level":"info","signatures":"sig.json","sentinel_dir":"/tmp/x"}"#,
+            Path::new("test.json"),
+        );
+        assert!(!loaded.config.tick_probe);
+        assert!(
+            loaded
+                .errors
+                .iter()
+                .any(|error| error.contains("invalid tick_probe"))
+        );
+    }
+
+    #[test]
+    fn load_path_reads_tick_probe_without_env_override() {
+        let path = std::env::temp_dir().join(format!(
+            "dstjit-tick-probe-config-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, r#"{"tick_probe":true}"#).unwrap();
+        let loaded = load_path(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(loaded.config.tick_probe);
     }
 
     fn resolved_default() -> Config {

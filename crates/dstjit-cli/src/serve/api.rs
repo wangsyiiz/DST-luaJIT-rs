@@ -20,6 +20,7 @@ pub fn router() -> StateRouter {
         .route("/api/health", get(health))
         .route("/api/system", get(system_info))
         .route("/api/state", get(state))
+        .route("/api/tick", get(tick))
         .route("/api/metrics", get(metrics))
         .route("/api/server/start", post(start))
         .route("/api/server/stop", post(stop))
@@ -80,6 +81,14 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
 
 async fn state(State(state): State<AppState>) -> Json<Value> {
     Json(state.state_json())
+}
+
+async fn tick(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let shard = query.get("shard").filter(|value| !value.is_empty());
+    Json(state.tick.value(shard.map(String::as_str)))
 }
 
 async fn system_info() -> Json<Value> {
