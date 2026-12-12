@@ -534,10 +534,8 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
         "{last}"
     );
     assert_eq!(last["rss_kb"].as_u64().unwrap(), rss_sum);
-    assert!(
-        last["mem_total_kb"].as_u64().is_some_and(|kb| kb > 0),
-        "{last}"
-    );
+    assert!(last.get("mem_total_kb").is_none(), "{last}");
+    assert!(last.get("cpu_count").is_none(), "{last}");
 
     let (status, body) = serve.http("GET", "/api/logs?shard=Master&lines=50", None);
     assert_eq!(status, 200, "{body}");
@@ -747,6 +745,49 @@ fn non_loopback_bind_logs_warn() {
     let stderr = serve.stop_capture();
     assert!(stderr.contains("WARN"), "stderr: {stderr}");
     assert!(stderr.contains("0.0.0.0"), "stderr: {stderr}");
+}
+
+#[test]
+fn system_api_reads_proc_per_request() {
+    let fixture = Fixture::new_bare("systemapi");
+    let proc_root = fixture.root.join("proc");
+    fs::create_dir_all(&proc_root).unwrap();
+    fs::write(proc_root.join("meminfo"), "MemTotal:       12345 kB\n").unwrap();
+    fs::write(
+        proc_root.join("stat"),
+        "cpu  1 2 3\ncpu0 1 2 3\ncpu1 4 5 6\nintr 0\n",
+    )
+    .unwrap();
+    let serve = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[("DSTJIT_PROC_ROOT", proc_root.to_str().unwrap())],
+    );
+    let (status, body) = serve.http("GET", "/api/system", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["mem_total_kb"], 12345);
+    assert_eq!(value["cpu_count"], 2);
+
+    fs::write(proc_root.join("meminfo"), "MemTotal:       54321 kB\n").unwrap();
+    fs::write(
+        proc_root.join("stat"),
+        "cpu  1 2 3\ncpu0 1 2 3\ncpu1 4 5 6\ncpu2 7 8 9\n",
+    )
+    .unwrap();
+    let (status, body) = serve.http("GET", "/api/system", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["mem_total_kb"], 54321);
+    assert_eq!(value["cpu_count"], 3);
+
+    let real = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = real.http("GET", "/api/system", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert!(value["mem_total_kb"].as_u64().is_some_and(|kb| kb > 0));
+    assert!(value["cpu_count"].as_u64().is_some_and(|count| count > 0));
 }
 
 fn saves_fixture(label: &str) -> Fixture {

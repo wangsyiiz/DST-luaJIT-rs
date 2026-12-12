@@ -18,7 +18,6 @@ pub fn spawn_sampler(state: AppState) {
 
 fn sampler_loop(state: &AppState) {
     let proc_root = proc_root();
-    let mem_total_kb = read_mem_total_kb(&proc_root);
     let mut previous: HashMap<(u32, u32), u64> = HashMap::new();
     let mut last = Instant::now();
     // 第一次 start 之前不产样本；start 过之后，全停时持续产 0 样本。
@@ -35,7 +34,6 @@ fn sampler_loop(state: &AppState) {
                     t: unix_now_secs(),
                     cpu_pct: 0.0,
                     rss_kb: 0,
-                    mem_total_kb,
                     shards: Vec::new(),
                 });
             }
@@ -76,7 +74,6 @@ fn sampler_loop(state: &AppState) {
             t: unix_now_secs(),
             cpu_pct,
             rss_kb,
-            mem_total_kb,
             shards,
         });
     }
@@ -168,7 +165,7 @@ fn read_rss_kb(proc_root: &Path, pid: u32) -> Option<u64> {
     None
 }
 
-fn read_mem_total_kb(proc_root: &Path) -> u64 {
+pub(crate) fn read_mem_total_kb(proc_root: &Path) -> u64 {
     let Ok(text) = fs::read_to_string(proc_root.join("meminfo")) else {
         return 0;
     };
@@ -184,7 +181,20 @@ fn read_mem_total_kb(proc_root: &Path) -> u64 {
     0
 }
 
-fn proc_root() -> PathBuf {
+pub(crate) fn read_cpu_count(proc_root: &Path) -> u64 {
+    let Ok(text) = fs::read_to_string(proc_root.join("stat")) else {
+        return 0;
+    };
+    text.lines()
+        .filter(|line| {
+            line.strip_prefix("cpu")
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|ch| ch.is_ascii_digit())
+        })
+        .count() as u64
+}
+
+pub(crate) fn proc_root() -> PathBuf {
     std::env::var_os("DSTJIT_PROC_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/proc"))
@@ -248,6 +258,11 @@ mod tests {
         )
         .unwrap();
         fs::write(temp.0.join("meminfo"), "MemTotal:       16384000 kB\n").unwrap();
+        fs::write(
+            temp.0.join("stat"),
+            "cpu  1 2 3 4 5 6 7 8 9 10\ncpu0 1 2 3\ncpu1 4 5 6\nintr 0\n",
+        )
+        .unwrap();
 
         let mut previous = HashMap::new();
         assert!(sample_thread_cores(&temp.0, pid, &mut previous, 100.0, 1.0).is_empty());
@@ -262,6 +277,7 @@ mod tests {
         assert!((cores[1].cpu_pct - 50.0).abs() < 0.01);
         assert_eq!(read_rss_kb(&temp.0, pid), Some(2048));
         assert_eq!(read_mem_total_kb(&temp.0), 16_384_000);
+        assert_eq!(read_cpu_count(&temp.0), 2);
     }
 
     #[test]

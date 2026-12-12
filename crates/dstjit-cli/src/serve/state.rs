@@ -146,7 +146,6 @@ pub struct Sample {
     pub t: u64,
     pub cpu_pct: f64,
     pub rss_kb: u64,
-    pub mem_total_kb: u64,
     /// 本样本实际采到的 shard；已退出的 shard 不出现。
     pub shards: Vec<ShardSample>,
 }
@@ -157,7 +156,6 @@ impl Sample {
             "t": self.t,
             "cpu_pct": self.cpu_pct,
             "rss_kb": self.rss_kb,
-            "mem_total_kb": self.mem_total_kb,
             "shards": self.shards.iter().map(ShardSample::to_json).collect::<Vec<_>>(),
         })
     }

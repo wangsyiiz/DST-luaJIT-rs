@@ -34,7 +34,8 @@ dstjit serve --dir /srv/dst \
 | --- | --- | --- | --- |
 | GET | `/api/health` | - | `{ok, version, uptime_s}` |
 | GET | `/api/state` | - | `{running, pids, vm, cluster, dir, uptime_s, last_exit}` |
-| GET | `/api/metrics?window=600` | `window` 秒 | `{samples:[{t,cpu_pct,rss_kb,mem_total_kb,shards:[{name,cpu_pct,rss_kb,cores:[{core,cpu_pct}]}]}], interval_s:1}` |
+| GET | `/api/metrics?window=600` | `window` 秒 | `{samples:[{t,cpu_pct,rss_kb,shards:[{name,cpu_pct,rss_kb,cores:[{core,cpu_pct}]}]}], interval_s:1}` |
+| GET | `/api/system` | - | `{mem_total_kb, cpu_count}`（请求时读 `/proc`） |
 | GET | `/api/connect` | - | `{cluster, world_name, ip, port, command, max_players, shard}` |
 | POST | `/api/server/start` | `{vm:"jit"\|"puc", shards?:["Master","Caves"], shard?:"all"\|"master"\|"<name>", cluster?, skip_sign?}` | `{ok, running, pids, shards, vm, cluster}` |
 | POST | `/api/server/stop` | `{graceful?:true, timeout_s?:10, shards?:["Caves"]}` | `{ok, last_exit, shards}` |
@@ -85,14 +86,13 @@ dstjit serve --dir /srv/dst \
 - `shards` 按 shard 名排序。进程退出后的下一条样本里该 shard 自然消失，
   不补 0；pid 刚起/刚退、读不到时该 shard 跳过本条样本，不报错。
 - **t**：Unix 秒。**interval_s**：固定 1。
-- **mem_total_kb**：系统物理内存总量，取 `/proc/meminfo` 的 `MemTotal`，每帧都带。
 
 示例：
 
 ```json
 {"interval_s": 1,
  "samples": [{"t": 1795633475,
-              "cpu_pct": 42.5, "rss_kb": 524288, "mem_total_kb": 16384000,
+              "cpu_pct": 42.5, "rss_kb": 524288,
               "shards": [{"name": "Caves", "cpu_pct": 12.4, "rss_kb": 124288},
                          {"name": "Master", "cpu_pct": 30.1, "rss_kb": 400000}]}]}
 ```
@@ -101,6 +101,12 @@ dstjit serve --dir /srv/dst \
 过滤返回的采样点，不改变缓冲容量。第一次 start 之前不产样本；start 过
 之后全停时每秒产一条 `shards=[]`、顶层为 0 的样本。旧采样仍在缓冲中，
 直到被新样本挤出。
+
+## 系统信息
+
+`GET /api/system` 在处理请求时读取 `/proc/meminfo` 的 `MemTotal` 与
+`/proc/stat` 的 `cpuN` 行数，返回 `{mem_total_kb, cpu_count}`；不做启动
+缓存，前端在页面加载时调用一次即可。
 
 ## 连接信息
 
