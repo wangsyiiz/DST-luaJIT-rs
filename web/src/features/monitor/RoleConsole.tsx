@@ -46,7 +46,7 @@ export function RoleConsole({ enterIndex = 0 }: { enterIndex?: number }) {
     queryFn: ({ signal }) => api.players(signal),
     enabled: running,
     retry: false,
-    refetchInterval: autoRefresh && running ? 5000 : false,
+    refetchInterval: autoRefresh && running ? 15000 : false,
   })
   const itemsQuery = useQuery({
     queryKey: ['items'],
