@@ -8,7 +8,6 @@ import type {
   ModOptionChoice,
   SaveMod,
   SaveModsResponse,
-  SaveShard,
   WriteResponse,
 } from '../../lib/api/types'
 import { WriteResultPanel } from '../../components/schema/SchemaForm'
@@ -16,15 +15,10 @@ import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { CardHeader } from '../../components/ui/Card'
 import { Checkbox, NumberInput, Select, TextInput, Toggle } from '../../components/ui/Field'
-import { SegmentedTabs } from '../../components/ui/SegmentedTabs'
 import { EmptyState, ErrorState, LoadingBlock } from '../../components/ui/State'
 import { ToastOnChange } from '../../components/ui/ToastOnChange'
 import { toast } from '../../components/ui/toast'
-import {
-  ChevronDownIcon,
-  ChevronRightIcon,
-  PuzzleIcon,
-} from '../../components/icons'
+import { ChevronDownIcon, ChevronRightIcon, DownloadIcon, PuzzleIcon } from '../../components/icons'
 
 type NormalizedOption = ModOption & {
   key: string
@@ -82,9 +76,13 @@ function normalizeMods(data: SaveModsResponse | undefined): SaveMod[] {
   const raw = data?.mods
   if (!raw) return []
   if (Array.isArray(raw)) {
-    return raw.map((mod) => ({ ...mod, id: String(mod.id) }))
+    return raw.map((mod) => ({ ...mod, id: String(mod.id), installed: mod.installed !== false }))
   }
-  return Object.entries(raw).map(([id, mod]) => ({ ...mod, id }))
+  return Object.entries(raw).map(([id, mod]) => ({
+    ...mod,
+    id,
+    installed: mod.installed !== false,
+  }))
 }
 
 function normalizeWrite(response: WriteResponse): WriteResponse {
@@ -102,34 +100,25 @@ function normalizeWrite(response: WriteResponse): WriteResponse {
   return {
     written,
     restart_required: Boolean(response.restart_required),
-    backup,
+    backup: backup ?? backups[0] ?? null,
     backups,
+    ok: response.ok,
+    shards: response.shards,
+    errors: response.errors,
   }
 }
 
-export function SaveModsPanel({
-  cluster,
-  shards,
-}: {
-  cluster: string
-  shards: SaveShard[]
-}) {
+export function SaveModsPanel({ cluster }: { cluster: string }) {
   const queryClient = useQueryClient()
-  const [selectedShard, setSelectedShard] = useState<string | null>(shards[0]?.name ?? null)
-  const activeShard = shards.some((shard) => shard.name === selectedShard)
-    ? selectedShard
-    : (shards[0]?.name ?? null)
   const mods = useQuery({
-    queryKey: ['save-mods', cluster, activeShard],
-    queryFn: ({ signal }) => api.saveMods(cluster, activeShard ?? '', signal),
-    enabled: activeShard !== null,
+    queryKey: ['save-mods', cluster],
+    queryFn: ({ signal }) => api.saveMods(cluster, signal),
   })
   const list = normalizeMods(mods.data)
+  const inconsistent = mods.data?.inconsistent === true
 
   async function refresh() {
-    await queryClient.invalidateQueries({ queryKey: ['save-mods', cluster, activeShard] })
-    await queryClient.invalidateQueries({ queryKey: ['save-schema', cluster, activeShard] })
-    await queryClient.invalidateQueries({ queryKey: ['save-values', cluster, activeShard] })
+    await queryClient.invalidateQueries({ queryKey: ['save-mods', cluster] })
     await queryClient.invalidateQueries({ queryKey: ['mods'] })
   }
 
@@ -145,18 +134,9 @@ export function SaveModsPanel({
         aside={<Badge tone="neutral">{list.length} 个</Badge>}
       />
 
-      {shards.length > 1 ? (
-        <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
-          <SegmentedTabs
-            ariaLabel="模组 shard"
-            items={shards.map((shard) => ({ value: shard.name, label: shard.name }))}
-            value={activeShard ?? ''}
-            onChange={(next) => setSelectedShard(next)}
-          />
-        </div>
-      ) : activeShard ? (
-        <div className="shrink-0 border-b border-line px-3 py-2 text-sm text-muted">
-          {activeShard}
+      {inconsistent ? (
+        <div className="shrink-0 border-b border-warn/35 px-3 py-2 text-sm text-warn-text">
+          各 shard 模组配置不一致
         </div>
       ) : null}
 
@@ -166,17 +146,13 @@ export function SaveModsPanel({
         ) : mods.isPending ? (
           <LoadingBlock label="读取模组…" />
         ) : list.length === 0 ? (
-          <EmptyState
-            icon={<PuzzleIcon size={36} />}
-            title="<install>/mods 下没有模组"
-          />
+          <EmptyState icon={<PuzzleIcon size={36} />} title="此存档没有使用模组" />
         ) : (
           <div className="divide-y divide-line">
             {list.map((mod) => (
               <ModRow
                 key={mod.id}
                 cluster={cluster}
-                shard={activeShard ?? ''}
                 mod={mod}
                 onSaved={() => void refresh()}
               />
@@ -190,15 +166,14 @@ export function SaveModsPanel({
 
 function ModRow({
   cluster,
-  shard,
   mod,
   onSaved,
 }: {
   cluster: string
-  shard: string
   mod: SaveMod
   onSaved: () => void
 }) {
+  const installed = mod.installed !== false
   const options = useMemo(() => normalizeOptions(mod), [mod])
   const [enabled, setEnabled] = useState(mod.enabled)
   const [values, setValues] = useState<Record<string, JsonValue>>(() => modValues(mod))
@@ -208,14 +183,36 @@ function ModRow({
   const name = mod.name || mod.id
 
   const save = useMutation({
-    mutationFn: () => api.putSaveMod(cluster, shard, mod.id, { enabled, values }),
+    mutationFn: () =>
+      api.putSaveMod(
+        cluster,
+        mod.id,
+        installed ? { enabled, options: values } : { enabled },
+      ),
     onSuccess: (response) => {
-      setResult(normalizeWrite(response))
       setError(null)
-      toast.success(`已保存 ${name}`)
+      if (response.ok === false) {
+        setResult(null)
+        const text =
+          response.errors?.map((item) => `${item.shard}: ${item.error}`).join('；') ||
+          '部分 shard 写入失败'
+        toast.error(text)
+      } else {
+        setResult(normalizeWrite(response))
+        toast.success(`已保存 ${name}`)
+      }
       onSaved()
     },
     onError: (saveError) => setError(describeError(saveError)),
+  })
+
+  const download = useMutation({
+    mutationFn: () => api.addMod({ id: mod.id, enable: false }),
+    onSuccess: () => {
+      toast.success(`已下载 ${name}`)
+      onSaved()
+    },
+    onError: (downloadError) => toast.error(describeError(downloadError)),
   })
 
   return (
@@ -224,9 +221,12 @@ function ModRow({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span className="truncate text-sm font-semibold text-ink" title={mod.name}>
-              {mod.name || mod.id}
+              {installed ? name : mod.id}
             </span>
             <code className="font-mono text-xs text-faint">{mod.id}</code>
+            <Badge tone={installed ? 'success' : 'neutral'}>
+              {installed ? '已下载' : '未下载'}
+            </Badge>
           </div>
         </div>
         <Toggle
@@ -235,20 +235,32 @@ function ModRow({
           disabled={save.isPending}
           label={`${name} enabled`}
         />
-        <Button
-          size="sm"
-          variant="ghost"
-          icon={open ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
-          onClick={() => setOpen((current) => !current)}
-        >
-          设置
-        </Button>
+        {installed ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={open ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
+            onClick={() => setOpen((current) => !current)}
+          >
+            设置
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<DownloadIcon size={13} />}
+            loading={download.isPending}
+            onClick={() => download.mutate()}
+          >
+            下载
+          </Button>
+        )}
         <Button size="sm" variant="primary" loading={save.isPending} onClick={() => save.mutate()}>
           保存
         </Button>
       </div>
 
-      {open && options.length > 0 ? (
+      {installed && open && options.length > 0 ? (
         <div className="mt-2 grid gap-2 border-t border-line pt-2">
           {options.map((option) => (
             <OptionField

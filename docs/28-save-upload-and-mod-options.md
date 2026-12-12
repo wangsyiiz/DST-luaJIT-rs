@@ -3,7 +3,7 @@
 本单扩展 `dstjit serve` 的两项 Web 独占能力：
 
 1. `POST /api/saves/upload`：上传一个 cluster 目录 zip 到 `--saves-root`。
-2. `GET/PUT /api/saves/{cluster}/{shard}/mods...`：读取/修改某个 shard 的
+2. `GET/PUT /api/saves/{cluster}/mods...`：读取/修改整个存档所有 shard 的
    `modoverrides.lua`，包括模组启用状态与 `configuration_options`。
 
 模组安装/删除仍走原有的 `/api/mods`，本单不改其结构。
@@ -83,27 +83,33 @@ cluster 名规则：`^[A-Za-z0-9_.-]{1,64}$`，且不能是 `.` / `..`。
 | 409 | 目标存档已存在且未带 `overwrite=1` |
 | 500 | 临时目录、重命名等本机 I/O 失败 |
 
-## 2. shard 模组配置项
+## 2. 存档模组配置项
 
-### `GET /api/saves/{cluster}/{shard}/mods`
+### `GET /api/saves/{cluster}/mods`
 
 来源：
 
+- master shard 的 `modoverrides.lua` 条目（整存档用到的模组，不按 shard 拆分）；
 - `<install>/mods/<id>/modinfo.lua` 的 `configuration_options`；
-- 该 shard 的 `modoverrides.lua` 中 `["<id>"].configuration_options` 当前值。
+- 各 shard 的 `modoverrides.lua` 用于一致性比对。
 
 只用受限 Lua 表解析器读取 table / string / number / boolean / nil 与数组；
-不执行 Lua，不支持函数或变量引用。modinfo 解析失败的 mod 会被跳过，并在
-`warnings` 中给出原因。只列 `<install>/mods/` 下真实存在的目录，`id` 升序。
+不执行 Lua，不支持函数或变量引用。以 master 的 overrides 为准列出条目；
+`installed` 表示 `<install>/mods/<id>/modinfo.lua` 是否存在。`id` 升序。
 
 ```json
 {
-  "shard": "Master",
+  "cluster": "Cluster_A",
+  "shards": ["Caves", "Master"],
+  "inconsistent": true,
+  "inconsistent_shards": ["Caves"],
   "mods": [
     {
       "id": "2001",
       "name": "Options Mod",
       "enabled": true,
+      "installed": true,
+      "mismatch": ["Caves"],
       "options": [
         {
           "key": "amount",
@@ -159,10 +165,14 @@ cluster 名规则：`^[A-Za-z0-9_.-]{1,64}$`，且不能是 `.` / `..`。
 - `options[].range`：仅 `number` 类型且存在数值范围时出现；优先使用
   modinfo 里的 `range = {min=..., max=...}` / `min`+`max`，否则取
   `options` 的最小/最大值。
-- `values`：当前覆盖值；`modoverrides.lua` 缺省时回填 modinfo 的 `default`。
-- `enabled`：该 shard 覆盖条目存在时默认 `true`，否则 `false`。
+- `values`：master 的当前覆盖值；缺省时回填 modinfo 的 `default`。
+  未下载模组只返回 overrides 里能读到的原值。
+- `enabled`：master 覆盖条目的 `enabled`，缺省 `false`。
+- `installed=false` 时 `options` 为空数组，`name` 可为 `null`。
+- 各 shard 的 `enabled` / `configuration_options` 与 master 不一致时
+  `inconsistent=true`，并在对应条目给 `mismatch`。
 
-### `PUT /api/saves/{cluster}/{shard}/mods/{id}`
+### `PUT /api/saves/{cluster}/mods/{id}`
 
 请求：
 
@@ -174,11 +184,14 @@ cluster 名规则：`^[A-Za-z0-9_.-]{1,64}$`，且不能是 `.` / `..`。
 
 行为：
 
-- 只改该 shard `modoverrides.lua` 中 `["<id>"]` 条目的 `enabled` 与
-  `configuration_options`；其他 mod、未知字段、注释、空行逐字节保留。
+- 把 `enabled` 与 `configuration_options` 写入该存档**每个 shard** 的
+  `modoverrides.lua` 中 `["<id>"]` 条目；各文件其他 mod、未知字段、注释、
+  空行逐字节保留。
 - 字段不存在时在条目表内补写；整个 mod 条目不存在时追加到 `return { ... }`
   表尾。
 - 写前备份为 `modoverrides.lua.bak.<UTC>`；同目录 tmp + `rename` 原子写。
+- 某个 shard 写失败时继续写其余 shard，HTTP 200 返回 `ok:false` 与
+  `errors:[{shard,error}]`。
 
 校验：
 
@@ -186,14 +199,21 @@ cluster 名规则：`^[A-Za-z0-9_.-]{1,64}$`，且不能是 `.` / `..`。
 - 类型不符 → 400；
 - `select` / `multi` 的值不在 `options` 中 → 400；
 - `number` 超出 `range` → 400。
+- 未下载模组传 `options` → 400（`enabled` 仍可写）。
 
 响应：
 
 ```json
 {
+  "ok": true,
   "written": ["enabled", "options.amount", "options.mode"],
+  "shards": ["Caves", "Master"],
   "restart_required": true,
-  "backup": "/srv/dst/DoNotStarveTogether/Cluster_A/Master/modoverrides.lua.bak.20261212T120000Z"
+  "backups": [
+    "/srv/dst/DoNotStarveTogether/Cluster_A/Caves/modoverrides.lua.bak.20261212T120000Z",
+    "/srv/dst/DoNotStarveTogether/Cluster_A/Master/modoverrides.lua.bak.20261212T120000Z"
+  ],
+  "errors": []
 }
 ```
 

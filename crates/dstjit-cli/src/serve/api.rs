@@ -47,11 +47,8 @@ pub fn router() -> StateRouter {
             "/api/saves/{cluster}/{shard}/values",
             get(shard_values).put(put_shard_values),
         )
-        .route("/api/saves/{cluster}/{shard}/mods", get(list_shard_mods))
-        .route(
-            "/api/saves/{cluster}/{shard}/mods/{id}",
-            put(update_shard_mod),
-        )
+        .route("/api/saves/{cluster}/mods", get(list_save_mods))
+        .route("/api/saves/{cluster}/mods/{id}", put(update_save_mod))
         .route("/api/config/schema", get(config_schema))
         .route("/api/config", get(config_values).put(put_config))
         .route("/api/players", get(list_players))
@@ -279,21 +276,19 @@ async fn put_shard_values(
     )?))
 }
 
-async fn list_shard_mods(
+async fn list_save_mods(
     State(state): State<AppState>,
-    Path((cluster, shard)): Path<(String, String)>,
+    Path(cluster): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(mod_options::list(&state, &cluster, &shard)?))
+    Ok(Json(mod_options::list(&state, &cluster)?))
 }
 
-async fn update_shard_mod(
+async fn update_save_mod(
     State(state): State<AppState>,
-    Path((cluster, shard, id)): Path<(String, String, String)>,
+    Path((cluster, id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(mod_options::update(
-        &state, &cluster, &shard, &id, &body,
-    )?))
+    Ok(Json(mod_options::update(&state, &cluster, &id, &body)?))
 }
 
 async fn config_schema(State(state): State<AppState>) -> Json<Value> {

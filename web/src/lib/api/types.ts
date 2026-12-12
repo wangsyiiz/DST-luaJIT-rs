@@ -248,6 +248,9 @@ export type WriteResponse = {
   restart_required: boolean
   backup: string | null
   backups: string[]
+  ok?: boolean
+  shards?: string[]
+  errors?: Array<{ shard: string; error: string }>
 }
 
 export type ModOptionChoice =
@@ -274,6 +277,8 @@ export type SaveMod = {
   id: string
   name?: string
   enabled: boolean
+  installed?: boolean
+  mismatch?: string[]
   options?: ModOption[] | Record<string, Omit<ModOption, 'key'>>
   values?: Record<string, JsonValue>
   /** 兼容 configuration_options 命名。 */
@@ -282,13 +287,15 @@ export type SaveMod = {
 
 export type SaveModsResponse = {
   cluster?: string
-  shard?: string
+  shards?: string[]
+  inconsistent?: boolean
+  inconsistent_shards?: string[]
   mods?: SaveMod[] | Record<string, Omit<SaveMod, 'id'>>
 }
 
 export type SaveModWriteRequest = {
-  enabled: boolean
-  values: Record<string, JsonValue>
+  enabled?: boolean
+  options?: Record<string, JsonValue>
 }
 
 export type PluginsResponse = {

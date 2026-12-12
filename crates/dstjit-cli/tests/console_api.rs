@@ -1602,7 +1602,7 @@ fn save_upload_accepts_zip_and_enforces_limits() {
 }
 
 #[test]
-fn shard_mod_options_list_update_and_validate() {
+fn save_mods_list_and_update_all_shards() {
     let fixture = Fixture::new("modopts");
     fixture.add_cluster(
         "Cluster_Console",
@@ -1632,41 +1632,29 @@ configuration_options =
 "#,
     )
     .unwrap();
-    let broken_dir = mods_dir.join("3003");
-    fs::create_dir_all(&broken_dir).unwrap();
-    fs::write(
-        broken_dir.join("modinfo.lua"),
-        "configuration_options = { { name = external_name } }\n",
-    )
-    .unwrap();
 
-    let overrides = fixture
-        .saves_root()
-        .join("Cluster_Console/Master/modoverrides.lua");
-    fs::write(
-        &overrides,
-        "-- header keep\nreturn {\n  -- first mod\n  [\"12345\"] = { enabled = true, configuration_options = { x = 1 } },\n  [\"2001\"] = { enabled = true, configuration_options = { amount = 5, mode = \"hard\", fast = false, list = { \"a\" }, legacy = \"keep\" }, unknown = \"keep\" }, -- tail\n}\n",
-    )
-    .unwrap();
+    let overrides_text = "-- header keep\nreturn {\n  -- first mod\n  [\"12345\"] = { enabled = false, configuration_options = { x = 1 } },\n  [\"2001\"] = { enabled = true, configuration_options = { amount = 5, mode = \"hard\", fast = false, list = { \"a\" }, legacy = \"keep\" }, unknown = \"keep\" }, -- tail\n  [\"4004\"] = { enabled = true },\n}\n";
+    let master_dir = fixture.saves_root().join("Cluster_Console/Master");
+    let caves_dir = fixture.saves_root().join("Cluster_Console/Caves");
+    let master_overrides = master_dir.join("modoverrides.lua");
+    let caves_overrides = caves_dir.join("modoverrides.lua");
+    fs::write(&master_overrides, overrides_text).unwrap();
+    fs::write(&caves_overrides, overrides_text).unwrap();
 
     let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
-    let (status, body) = serve.http("GET", "/api/saves/Cluster_Console/Master/mods", None);
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_Console/mods", None);
     assert_eq!(status, 200, "{body}");
     let listing = json_body(&body);
-    assert_eq!(listing["shard"], "Master");
-    let warnings = listing["warnings"].as_array().unwrap();
-    assert!(
-        warnings
-            .iter()
-            .any(|warning| warning.as_str().is_some_and(|text| text.contains("3003"))),
-        "{warnings:?}"
-    );
+    assert_eq!(listing["cluster"], "Cluster_Console");
+    assert_eq!(listing["shards"], json!(["Caves", "Master"]));
+    assert_eq!(listing["inconsistent"], false);
     let mods = listing["mods"].as_array().unwrap();
     let ids: Vec<&str> = mods.iter().filter_map(|item| item["id"].as_str()).collect();
-    assert_eq!(ids, ["12345", "2001"], "{ids:?}");
+    assert_eq!(ids, ["12345", "2001", "4004"], "{ids:?}");
     let options_mod = mods.iter().find(|item| item["id"] == "2001").unwrap();
     assert_eq!(options_mod["name"], "Options Mod");
     assert_eq!(options_mod["enabled"], true);
+    assert_eq!(options_mod["installed"], true);
     let options = options_mod["options"].as_array().unwrap();
     let by_key = |key: &str| options.iter().find(|option| option["key"] == key).unwrap();
     assert_eq!(by_key("amount")["type"], "number");
@@ -1679,17 +1667,25 @@ configuration_options =
     assert_eq!(options_mod["values"]["fast"], false);
     assert_eq!(options_mod["values"]["list"], json!(["a"]));
     assert_eq!(options_mod["values"]["color"], "red");
+    let pending_mod = mods.iter().find(|item| item["id"] == "4004").unwrap();
+    assert_eq!(pending_mod["installed"], false);
+    assert_eq!(pending_mod["options"], json!([]));
+    assert_eq!(pending_mod["values"], json!({}));
+    assert!(pending_mod["name"].is_null(), "{pending_mod}");
 
     let (status, body) = serve.http(
         "PUT",
-        "/api/saves/Cluster_Console/Master/mods/2001",
+        "/api/saves/Cluster_Console/mods/2001",
         Some(
             r#"{"enabled":false,"options":{"amount":10,"mode":"easy","fast":true,"list":["a","b"],"color":"blue"}}"#,
         ),
     );
     assert_eq!(status, 200, "{body}");
     let written = json_body(&body);
+    assert_eq!(written["ok"], true);
     assert_eq!(written["restart_required"], true);
+    assert_eq!(written["shards"], json!(["Caves", "Master"]));
+    assert_eq!(written["backups"].as_array().unwrap().len(), 2);
     let written_keys = written["written"].as_array().unwrap();
     for key in [
         "enabled",
@@ -1704,60 +1700,132 @@ configuration_options =
             "{written_keys:?}"
         );
     }
-    let backup = written["backup"].as_str().unwrap();
+    let master_text = fs::read_to_string(&master_overrides).unwrap();
+    let caves_text = fs::read_to_string(&caves_overrides).unwrap();
+    assert_eq!(master_text, caves_text, "两个 shard 应写入相同内容");
+    assert!(master_text.starts_with("-- header keep\n"), "{master_text}");
+    assert!(master_text.contains("-- first mod"), "{master_text}");
     assert!(
-        backup.contains(".bak.") && Path::new(backup).exists(),
-        "{backup}"
+        master_text
+            .contains("[\"12345\"] = { enabled = false, configuration_options = { x = 1 } }"),
+        "{master_text}"
     );
-    let text = fs::read_to_string(&overrides).unwrap();
-    assert!(text.starts_with("-- header keep\n"), "{text}");
-    assert!(text.contains("-- first mod"), "{text}");
+    assert!(master_text.contains("unknown = \"keep\""), "{master_text}");
+    assert!(master_text.contains("-- tail"), "{master_text}");
+    assert!(master_text.contains("enabled = false"), "{master_text}");
+    assert!(master_text.contains("amount = 10"), "{master_text}");
+    assert!(master_text.contains("mode = \"easy\""), "{master_text}");
+    assert!(master_text.contains("fast = true"), "{master_text}");
     assert!(
-        text.contains("[\"12345\"] = { enabled = true, configuration_options = { x = 1 } }"),
-        "{text}"
+        master_text.contains("list = { \"a\", \"b\" }"),
+        "{master_text}"
     );
-    assert!(text.contains("unknown = \"keep\""), "{text}");
-    assert!(text.contains("-- tail"), "{text}");
-    assert!(text.contains("enabled = false"), "{text}");
-    assert!(text.contains("amount = 10"), "{text}");
-    assert!(text.contains("mode = \"easy\""), "{text}");
-    assert!(text.contains("fast = true"), "{text}");
-    assert!(text.contains("list = { \"a\", \"b\" }"), "{text}");
-    assert!(text.contains("color = \"blue\""), "{text}");
-    assert!(text.contains("legacy = \"keep\""), "{text}");
-    assert!(!text.contains("amount = 5"), "{text}");
+    assert!(master_text.contains("color = \"blue\""), "{master_text}");
+    assert!(master_text.contains("legacy = \"keep\""), "{master_text}");
+    assert!(!master_text.contains("amount = 5"), "{master_text}");
 
-    let (status, body) = serve.http("GET", "/api/saves/Cluster_Console/Master/mods", None);
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_Console/mods/4004",
+        Some(r#"{"enabled":false}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["ok"], true);
+    for path in [&master_overrides, &caves_overrides] {
+        let text = fs::read_to_string(path).unwrap();
+        assert!(
+            text.contains("[\"4004\"] = { enabled = false }"),
+            "{}: {text}",
+            path.display()
+        );
+    }
+
+    let before = fs::read_to_string(&master_overrides).unwrap();
+    for (path, body, needle) in [
+        (
+            "/api/saves/Cluster_Console/mods/4004",
+            r#"{"options":{"amount":1}}"#,
+            "模组未下载",
+        ),
+        (
+            "/api/saves/Cluster_Console/mods/2001",
+            r#"{"options":{"nope":1}}"#,
+            "未知 option key",
+        ),
+        (
+            "/api/saves/Cluster_Console/mods/2001",
+            r#"{"options":{"amount":"x"}}"#,
+            "类型不符",
+        ),
+        (
+            "/api/saves/Cluster_Console/mods/2001",
+            r#"{"options":{"amount":999}}"#,
+            "超出范围",
+        ),
+        (
+            "/api/saves/Cluster_Console/mods/2001",
+            r#"{"options":{"mode":"nope"}}"#,
+            "options",
+        ),
+        (
+            "/api/saves/Cluster_Console/mods/2001",
+            r#"{"options":{"list":["nope"]}}"#,
+            "options",
+        ),
+        (
+            "/api/saves/Cluster_Console/mods/2001",
+            r#"{"enabled":"yes"}"#,
+            "bool",
+        ),
+    ] {
+        let (status, body) = serve.http("PUT", path, Some(body));
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains(needle), "{body}");
+        assert_eq!(fs::read_to_string(&master_overrides).unwrap(), before);
+    }
+
+    fs::write(
+        &caves_overrides,
+        overrides_text.replace("amount = 5", "amount = 10"),
+    )
+    .unwrap();
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_Console/mods", None);
     assert_eq!(status, 200, "{body}");
     let listing = json_body(&body);
+    assert_eq!(listing["inconsistent"], true);
+    assert_eq!(listing["inconsistent_shards"], json!(["Caves"]));
     let options_mod = listing["mods"]
         .as_array()
         .unwrap()
         .iter()
         .find(|item| item["id"] == "2001")
         .unwrap();
-    assert_eq!(options_mod["enabled"], false);
-    assert_eq!(options_mod["values"]["amount"], 10);
-    assert_eq!(options_mod["values"]["list"], json!(["a", "b"]));
+    assert_eq!(options_mod["mismatch"], json!(["Caves"]));
 
-    let before = fs::read_to_string(&overrides).unwrap();
-    for (body, needle) in [
-        (r#"{"options":{"nope":1}}"#, "未知 option key"),
-        (r#"{"options":{"amount":"x"}}"#, "类型不符"),
-        (r#"{"options":{"amount":999}}"#, "超出范围"),
-        (r#"{"options":{"mode":"nope"}}"#, "options"),
-        (r#"{"options":{"list":["nope"]}}"#, "options"),
-        (r#"{"enabled":"yes"}"#, "bool"),
-    ] {
-        let (status, body) = serve.http(
-            "PUT",
-            "/api/saves/Cluster_Console/Master/mods/2001",
-            Some(body),
-        );
-        assert_eq!(status, 400, "{body}");
-        assert!(body.contains(needle), "{body}");
-        assert_eq!(fs::read_to_string(&overrides).unwrap(), before);
-    }
+    fs::write(
+        &caves_overrides,
+        fs::read_to_string(&master_overrides).unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(&caves_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_Console/mods/2001",
+        Some(r#"{"enabled":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let result = json_body(&body);
+    assert_eq!(result["ok"], false);
+    let errors = result["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["shard"], "Caves");
+    assert_eq!(result["backups"].as_array().unwrap().len(), 1);
+    let master_text = fs::read_to_string(&master_overrides).unwrap();
+    assert!(
+        master_text.contains("[\"2001\"] = { enabled = true"),
+        "{master_text}"
+    );
+    fs::set_permissions(&caves_dir, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]

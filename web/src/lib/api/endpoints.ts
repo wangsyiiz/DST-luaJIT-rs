@@ -98,7 +98,7 @@ export const api = {
     return request<ModsResponse>('GET', '/api/mods', { signal })
   },
 
-  addMod(body: { id: string }) {
+  addMod(body: { id: string; enable?: boolean }) {
     return request<ModRecord>('POST', '/api/mods/add', { body })
   },
 
@@ -169,23 +169,18 @@ export const api = {
     })
   },
 
-  saveMods(cluster: string, shard: string, signal?: AbortSignal) {
+  saveMods(cluster: string, signal?: AbortSignal) {
     return request<SaveModsResponse>(
       'GET',
-      `/api/saves/${encodeURIComponent(cluster)}/${encodeURIComponent(shard)}/mods`,
+      `/api/saves/${encodeURIComponent(cluster)}/mods`,
       { signal },
     )
   },
 
-  putSaveMod(
-    cluster: string,
-    shard: string,
-    id: string,
-    body: SaveModWriteRequest,
-  ) {
+  putSaveMod(cluster: string, id: string, body: SaveModWriteRequest) {
     return request<WriteResponse>(
       'PUT',
-      `/api/saves/${encodeURIComponent(cluster)}/${encodeURIComponent(shard)}/mods/${encodeURIComponent(id)}`,
+      `/api/saves/${encodeURIComponent(cluster)}/mods/${encodeURIComponent(id)}`,
       { body },
     )
   },

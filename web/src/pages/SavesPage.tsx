@@ -357,7 +357,6 @@ export function SavesPage() {
                         <SaveModsPanel
                           key={`${selectedSave.cluster}:mods`}
                           cluster={selectedSave.cluster}
-                          shards={selectedSave.shards}
                         />
                       ) : (
                         <SaveConfigPanel
