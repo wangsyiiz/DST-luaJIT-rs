@@ -1,0 +1,205 @@
+@import 'tailwindcss';
+@import './styles/theme.css';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.55;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+/* 原生 dialog 作为模态容器：焦点/Esc/顶层渲染由浏览器负责。 */
+dialog {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+}
+
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(2px);
+}
+
+dialog[open] {
+  animation: dialog-in 180ms var(--ease-out);
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-fade-in {
+  animation: fade-in 220ms var(--ease-out) both;
+}
+
+.animate-rise-in {
+  animation: rise-in 260ms var(--ease-out) both;
+}
+
+.animate-pulse-soft {
+  animation: pulse-soft 1.8s ease-in-out infinite;
+}
+
+/* 空态的极细网格装饰：径向淡出，不抢内容。 */
+.state-grid {
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--text) 7%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--text) 7%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(120% 90% at 50% 38%, #000, transparent 74%);
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.scroll-slim {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.scroll-slim::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.scroll-slim::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+
+.scroll-slim::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Recharts 默认给 svg 一个 focus 轮廓，容易与卡片边框打架。 */
+.recharts-wrapper:focus,
+.recharts-surface:focus {
+  outline: none;
+}
+
+/* React Bits wrappers: keep vendor layout, force our token language. */
+.rb-glide-select > button {
+  width: 100%;
+  justify-content: space-between;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+}
+
+.rb-glide-select > button:hover:enabled,
+.rb-glide-select > button[aria-expanded='true'] {
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--hover) 30%, transparent);
+}
+
+.rb-glide-select > div[data-state] {
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.rb-theme-switch button > span:first-child {
+  border: 1px solid var(--border-strong);
+}
+
+/* MagicBento is used as a layout grid; the inner panels keep our borders. */
+.rb-magic-bento .magic-bento__card {
+  border-radius: 12px;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.rb-magic-bento .magic-bento__content {
+  padding: 0 !important;
+  gap: 0 !important;
+}
+
+.rb-magic-bento .magic-bento__content > * {
+  height: 100%;
+}
+
+.rb-scroll-card {
+  height: auto !important;
+  padding: 0 !important;
+  border: 1px solid var(--border);
+  border-radius: 12px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  overflow: hidden;
+}
+
+/* Disabled still has to be readable (master is locked, not hidden). */
+.rb-spring-check:disabled {
+  opacity: 0.8;
+}
+
+.rb-item-tile {
+  content-visibility: auto;
+  contain-intrinsic-size: 64px;
+}
+

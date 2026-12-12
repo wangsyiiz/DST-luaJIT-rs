@@ -1,0 +1,352 @@
+/** 与 `dstjit serve` 17a/17c 的最终 JSON 形状对齐（docs/19、docs/20）。 */
+
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | JsonValue[]
+  | { [key: string]: JsonValue }
+
+export type HealthResponse = {
+  ok: boolean
+  version: string
+  uptime_s: number
+}
+
+export type LastExit = {
+  shard: string
+  code: number | null
+  signal: number | null
+  at: number
+  reason: string
+}
+
+export type ServerState = {
+  running: boolean
+  pids: Record<string, number>
+  vm: string | null
+  cluster: string | null
+  dir: string
+  uptime_s: number
+  last_exit: LastExit | null
+}
+
+export type MetricSample = {
+  /** Unix 秒；图表上换算成相对秒。 */
+  t: number
+  /** 顶层总和（所有 shard）。 */
+  cpu_pct: number
+  rss_kb: number
+  /** 分项；某个 shard 不在数组里表示该时刻没有采样，图表断线。 */
+  shards?: MetricShard[]
+}
+
+export type MetricShard = {
+  name: string
+  cpu_pct: number
+  rss_kb: number
+  /** 按核心拆分；缺省时 CPU 图回退到 shard 总值。 */
+  cores?: MetricCore[]
+}
+
+export type MetricCore = {
+  core: number
+  cpu_pct: number
+}
+
+export type ConnectResponse = {
+  cluster: string
+  world_name: string
+  ip: string
+  port: number
+  command: string
+  max_players: number
+  shard: string
+}
+
+export type MetricsResponse = {
+  samples: MetricSample[]
+  interval_s: number
+}
+
+export type LogsResponse = {
+  cluster?: string | null
+  shard?: string
+  path?: string
+  lines: string[]
+}
+
+export type ConsoleShard = {
+  name: string
+  is_master: boolean
+  channel_ready: boolean
+  log_path: string
+  log_exists: boolean
+}
+
+export type ConsoleShardsResponse = {
+  cluster: string | null
+  shards: ConsoleShard[]
+}
+
+export type ConsoleCmdRequest = {
+  text: string
+  shard: string
+}
+
+export type ConsoleCmdSent = {
+  shard: string
+  ok: boolean
+  lines: string[]
+}
+
+export type ConsoleCmdResponse = {
+  sent: ConsoleCmdSent[]
+  error: string | null
+}
+
+export type ModRecord = {
+  id: string
+  name: string
+  size_kb: number
+  /** shard 名 → 是否启用。 */
+  enabled: Record<string, boolean>
+  installed: boolean
+  /** `POST /api/mods/add` 的响应会带本次实际写入的 shard。 */
+  enabled_now?: string[]
+}
+
+export type ModsResponse = {
+  mods: ModRecord[]
+}
+
+export type SaveShard = {
+  name: string
+  is_master: boolean
+}
+
+/** `GET /api/saves` 直接返回数组。 */
+export type SaveEntry = {
+  cluster: string
+  shards: SaveShard[]
+  active: boolean
+  size_mb: number
+  /** Unix 秒。 */
+  mtime: number
+  running: boolean
+}
+
+/** `GET /api/saves/active`；未应用存档时后端返回 404。 */
+export type ActiveSaveResponse = {
+  cluster: string
+}
+
+export type ApplySaveResponse = {
+  active_cluster: string
+  restart_required: boolean
+  message?: string
+}
+
+/**
+ * 17c 的字段元数据（cluster.ini / server.ini / dstjit.json 共用）。
+ *
+ * `range` 只用于 int/float；`options` 只用于 enum（后端当前给字符串数组）。
+ * `danger` 字段提交时必须带 `confirm: true`。
+ */
+export type FieldType = 'bool' | 'int' | 'enum' | 'string' | 'float' | 'map'
+
+export type FieldSchema = {
+  key: string
+  section: string
+  type: FieldType
+  default?: JsonValue
+  range?: { min: number; max: number }
+  options?: Array<string | number | { value: string | number; label: string }>
+  label: string
+  help?: string
+  edit: 'editable' | 'readonly'
+  restart: boolean
+  danger: boolean
+  /** `dstjit.json` 的路径类字段：后端会做存在性校验。 */
+  path?: boolean
+}
+
+export type SchemaResponse = {
+  kind?: string
+  file?: string
+  path?: string
+  cluster?: string
+  shard?: string
+  fields: FieldSchema[]
+}
+
+export type ValuesResponse = {
+  kind?: string
+  file?: string
+  path?: string
+  cluster?: string
+  shard?: string
+  exists?: boolean
+  values: Record<string, JsonValue>
+}
+
+export type ConfigValuesResponse = {
+  path: string
+  exists: boolean
+  values: Record<string, JsonValue>
+  /**
+   * 17c 的 HTTP API 未定义 doctor 端点；若部署版本在 config 响应里附带
+   * doctor 结果，Settings 会按 PASS/WARN/FAIL 渲染。Mock 提供这份数据。
+   */
+  doctor?: DoctorItem[]
+}
+
+export type WriteResponse = {
+  written: string[]
+  restart_required: boolean
+  backup: string | null
+  backups: string[]
+}
+
+export type PluginsResponse = {
+  plugins: string[]
+}
+
+export type Player = {
+  shard: string
+  userid: string
+  name: string
+  prefab: string
+  admin: boolean
+  onworld: boolean
+}
+
+export type PlayersResponse = {
+  shards: string[]
+  players: Player[]
+  errors: Array<{ shard: string; error: string }>
+}
+
+export type Item = {
+  prefab: string
+  name_en: string
+  name_zh: string
+  icon?: string
+  atlas?: string
+  uv?: [number, number, number, number]
+}
+
+export type ItemsResponse = {
+  count: number
+  items: Item[]
+}
+
+export type GiveResponse = {
+  result: string
+  userid: string
+  prefab: string
+  count: number
+  shard: string
+}
+
+export type KickResponse = {
+  result: 'OK' | 'ERR_PLAYER' | string
+  userid: string
+  shard: string
+}
+
+export type ScheduleStatus = 'ok' | 'skipped' | 'error'
+
+export type ScheduleLastRun = {
+  at: number
+  status: ScheduleStatus
+  error: string | null
+  output?: string
+}
+
+export type Schedule = {
+  id: string
+  name: string
+  type: 'lua'
+  cron: string
+  enabled: boolean
+  target: { shard: string }
+  script: string
+  created_at?: number
+  updated_at?: number
+  next_run: number | null
+  last_run: ScheduleLastRun | null
+}
+
+export type SchedulesResponse = {
+  schedules: Schedule[]
+}
+
+export type SchedulePreviewResponse = {
+  next: number[]
+}
+
+export type ScheduleRunResponse = {
+  status: ScheduleStatus
+  error?: string | null
+}
+
+export type ScheduleWriteBody = {
+  name: string
+  cron: string
+  script: string
+  target: { shard: string }
+  enabled?: boolean
+  type?: 'lua'
+}
+
+export type StartRequest = {
+  vm?: 'jit' | 'puc'
+  /** 新契约：要启动的 shard 列表。 */
+  shards?: string[]
+  /** 兼容 17a 的单 shard/``all`` 参数。 */
+  shard?: string
+  cluster?: string
+  skip_sign?: boolean
+}
+
+export type StopRequest = {
+  /** 只停这些 shard；缺省停全部。 */
+  shards?: string[]
+  graceful?: boolean
+  timeout_s?: number
+}
+
+export type StartResponse = {
+  ok: boolean
+  running: boolean
+  pids: Record<string, number>
+  vm: string
+  cluster: string
+}
+
+export type StopResponse = {
+  ok: boolean
+  last_exit: LastExit | null
+}
+
+export type DeleteModResponse = {
+  ok: boolean
+  id: string
+  removed: boolean
+  purged: string[]
+}
+
+/**
+ * doctor 结果：17c 的 HTTP API 没有单独的 doctor 端点。
+ * 若 `GET /api/config` 响应里带 `doctor`，Settings 会按 PASS/WARN/FAIL 渲染；
+ * 否则明确显示「后端未提供 doctor 结果」。Mock 会带上这份数据用于验收。
+ */
+export type DoctorStatus = 'PASS' | 'WARN' | 'FAIL'
+
+export type DoctorItem = {
+  name: string
+  status: DoctorStatus
+  detail: string
+}

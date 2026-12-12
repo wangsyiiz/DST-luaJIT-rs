@@ -1,0 +1,333 @@
+import { useState, type CSSProperties, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useConfigQuery } from '../app/queries'
+import { useTheme } from '../app/theme-context'
+import { useEffects } from '../app/effects'
+import { useCursorFx } from '../app/cursorFx'
+import { PlugIcon, RefreshIcon, SettingsIcon } from '../components/icons'
+import {
+  DangerConfirmDialog,
+  SchemaForm,
+  WriteResultPanel,
+} from '../components/schema/SchemaForm'
+import { useSchemaDraft } from '../lib/useSchemaDraft'
+import { Badge, type Tone } from '../components/ui/Badge'
+import { Button, IconButton } from '../components/ui/Button'
+import { Card, CardHeader } from '../components/ui/Card'
+import { PageHeader } from '../components/ui/PageHeader'
+import { Toggle } from '../components/ui/Field'
+import Stepper, { Step } from '../components/rb/Stepper/Stepper'
+import { ErrorBanner, ErrorState, LoadingBlock } from '../components/ui/State'
+import { toast } from '../components/ui/toast'
+import { api } from '../lib/api/endpoints'
+import { describeError } from '../lib/api/client'
+import type { DoctorStatus, WriteResponse } from '../lib/api/types'
+
+const DOCTOR_TONE: Record<DoctorStatus, Tone> = {
+  PASS: 'success',
+  WARN: 'warn',
+  FAIL: 'danger',
+}
+
+export function SettingsPage() {
+  const theme = useTheme()
+  const effects = useEffects()
+  const cursorFx = useCursorFx()
+  const queryClient = useQueryClient()
+  const config = useConfigQuery()
+  const schema = useQuery({
+    queryKey: ['config-schema'],
+    queryFn: ({ signal }) => api.configSchema(signal),
+  })
+
+  const fields = schema.data?.fields ?? []
+  const draft = useSchemaDraft(fields, config.data?.values ?? {})
+  const [result, setResult] = useState<WriteResponse | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [step, setStep] = useState(1)
+  const basicFields = fields.filter((field) => !field.path && field.type !== 'map')
+  const pathFields = fields.filter((field) => field.path)
+  const advancedFields = fields.filter((field) => field.type === 'map')
+  const stepFields = step === 1 ? basicFields : step === 2 ? pathFields : advancedFields
+  const stepHasErrors = stepFields.some((field) => Boolean(draft.errors[field.key]))
+  const nextDisabled = stepHasErrors || (step === 3 && draft.changes.length === 0)
+
+  const save = useMutation({
+    mutationFn: () => api.putConfig(draft.valuesForSubmit),
+  })
+
+  async function submit() {
+    if (Object.keys(draft.errors).length > 0 || draft.changes.length === 0) return
+    setSaveError(null)
+    try {
+      const response = await save.mutateAsync()
+      setResult(response)
+      setConfirmOpen(false)
+      draft.reset()
+      toast.success(`dstjit.json 已写入 ${response.written.length} 项`)
+      await queryClient.invalidateQueries({ queryKey: ['config'] })
+    } catch (error) {
+      setSaveError(describeError(error))
+    }
+  }
+
+  function requestSave() {
+    if (Object.keys(draft.errors).length > 0 || draft.changes.length === 0) return
+    if (draft.dangerFields.length > 0) {
+      setConfirmOpen(true)
+      return
+    }
+    void submit()
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      <PageHeader
+        eyebrow="Settings"
+        title="Settings"
+        description="dstjit.json 基础配置与 doctor 自检；配置管理只在这一页。"
+        actions={
+          <>
+            <Badge tone={draft.changes.length > 0 ? 'warn' : 'neutral'}>
+              {draft.changes.length > 0 ? `${draft.changes.length} 项待保存` : '无改动'}
+            </Badge>
+            <IconButton
+              label="刷新配置"
+              onClick={() => {
+                void config.refetch()
+                void schema.refetch()
+              }}
+            >
+              <RefreshIcon size={14} />
+            </IconButton>
+          </>
+        }
+      />
+
+      <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="mx-auto flex max-w-4xl flex-col gap-3">
+          <Card enterIndex={0} className="overflow-hidden">
+            <CardHeader title="外观" subtitle="主题在右上角切换；动效与光标特效即时生效" />
+            <div className="divide-y divide-line">
+              <SettingRow
+                label="界面动效"
+                help="关闭后面板光效、进场动画与其它悬浮特效退回静态；系统 reduced-motion 同样生效。"
+              >
+                <Toggle checked={effects.enabled} onChange={effects.setEnabled} label="UI 动效" />
+              </SettingRow>
+              <SettingRow
+                label="光标特效"
+                help={
+                  effects.motionEnabled
+                    ? 'SplashCursor 光标流体；关闭后不会加载它的懒加载 chunk。'
+                    : '不可用：全局「动效」已关闭，或系统开启了减少动态效果。'
+                }
+              >
+                <Toggle
+                  checked={cursorFx.enabled}
+                  onChange={cursorFx.setEnabled}
+                  disabled={!effects.motionEnabled}
+                  label={
+                    effects.motionEnabled ? '光标特效' : '光标特效（不可用：全局动效已关闭或系统减少动态效果）'
+                  }
+                />
+              </SettingRow>
+            </div>
+          </Card>
+
+          <Card enterIndex={1} className="overflow-hidden">
+            <CardHeader
+              title={
+                <span className="inline-flex items-center gap-2">
+                  <SettingsIcon size={14} className="text-faint" />
+                  dstjit.json
+                </span>
+              }
+              subtitle={
+                config.data?.path ? (
+                  <span className="font-mono text-xs">{config.data.path}</span>
+                ) : (
+                  'steamcmd / server_dir / saves_root / lua_vm_type / … / relocations'
+                )
+              }
+              aside={
+                config.data ? (
+                  <Badge tone={config.data.exists ? 'success' : 'warn'}>
+                    {config.data.exists ? '存在' : '缺失'}
+                  </Badge>
+                ) : null
+              }
+            />
+            <div className="p-3.5">
+              {config.error ? (
+                <ErrorState
+                  message={describeError(config.error)}
+                  onRetry={() => void config.refetch()}
+                />
+              ) : schema.error ? (
+                <ErrorState
+                  message={describeError(schema.error)}
+                  onRetry={() => void schema.refetch()}
+                />
+              ) : config.isPending || schema.isPending ? (
+                <LoadingBlock label="读取 /api/config 与 schema…" />
+              ) : (
+                <Stepper
+                  step={step}
+                  onStepChange={setStep}
+                  onFinalStepCompleted={() => {
+                    requestSave()
+                    setStep(4)
+                  }}
+                  indicator="numbers"
+                  orientation="horizontal"
+                  transition={effects.motionEnabled ? 'slide' : 'none'}
+                  linear
+                  frame={false}
+                  radius={12}
+                  width="100%"
+                  theme={theme.mode === 'dark' ? 'dark' : 'light'}
+                  backButtonText="上一步"
+                  nextButtonText="下一步"
+                  completeButtonText={save.isPending ? '保存中…' : '保存配置'}
+                  nextButtonProps={{ disabled: nextDisabled }}
+                  showFooter
+                  style={
+                    {
+                      '--stepper-frame': 'transparent',
+                      '--stepper-frame-edge': 'var(--border)',
+                      '--stepper-frame-highlight': 'transparent',
+                      '--stepper-frame-shadow': 'none',
+                      '--stepper-tile': 'transparent',
+                      '--stepper-tile-edge': 'var(--border)',
+                      '--stepper-tile-highlight': 'transparent',
+                      '--stepper-tile-shadow': 'none',
+                      '--stepper-well': 'transparent',
+                      '--stepper-track': 'var(--border)',
+                      '--stepper-ink': 'var(--text)',
+                      '--stepper-muted': 'var(--text-muted)',
+                      '--stepper-faint': 'var(--text-faint)',
+                      '--stepper-ring': 'var(--focus-ring)',
+                      '--stepper-solid': 'var(--accent)',
+                      '--stepper-solid-ink': 'var(--accent-contrast)',
+                      '--stepper-hover-fill': 'var(--hover)',
+                      '--stepper-hover': 'none',
+                      '--stepper-solid-hover': 'none',
+                      '--stepper-press': 'none',
+                    } as CSSProperties
+                  }
+                  completedContent={
+                    <div className="flex flex-col gap-3 p-3">
+                      {save.isPending ? (
+                        <LoadingBlock label="保存中…" />
+                      ) : saveError ? (
+                        <ErrorBanner message={saveError} />
+                      ) : result ? (
+                        <WriteResultPanel result={result} />
+                      ) : (
+                        <p className="text-sm text-muted">已保存。</p>
+                      )}
+                      <div>
+                        <Button variant="secondary" onClick={() => setStep(3)}>
+                          返回修改
+                        </Button>
+                      </div>
+                    </div>
+                  }
+                >
+                  <Step title="基础" description="VM 与行为">
+                    <SchemaForm
+                      fields={basicFields}
+                      current={draft.current}
+                      errors={draft.errors}
+                      onChange={draft.setValue}
+                      disabled={save.isPending}
+                    />
+                  </Step>
+                  <Step title="路径" description="安装与存档路径">
+                    <SchemaForm
+                      fields={pathFields}
+                      current={draft.current}
+                      errors={draft.errors}
+                      onChange={draft.setValue}
+                      disabled={save.isPending}
+                    />
+                  </Step>
+                  <Step title="高级" description="relocations">
+                    <SchemaForm
+                      fields={advancedFields}
+                      current={draft.current}
+                      errors={draft.errors}
+                      onChange={draft.setValue}
+                      disabled={save.isPending}
+                    />
+                  </Step>
+                </Stepper>
+              )}
+            </div>
+          </Card>
+
+          <Card enterIndex={2} className="overflow-hidden">
+            <CardHeader
+              title={
+                <span className="inline-flex items-center gap-2">
+                  <PlugIcon size={14} className="text-faint" />
+                  doctor
+                </span>
+              }
+              subtitle="steamcmd / platform / ports / writable / signature / wrapper / disk"
+            />
+            {config.data?.doctor && config.data.doctor.length > 0 ? (
+              <div className="divide-y divide-line">
+                {config.data.doctor.map((item) => (
+                  <div key={item.name} className="flex items-start gap-3 px-3.5 py-2">
+                    <Badge tone={DOCTOR_TONE[item.status]}>{item.status}</Badge>
+                    <code className="w-24 shrink-0 text-sm text-ink">{item.name}</code>
+                    <span className="min-w-0 flex-1 text-sm break-words text-muted">{item.detail}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-3.5 text-sm text-faint">
+                当前后端响应里没有 doctor 结果。17c 的 HTTP API 未定义 doctor 端点；
+                若部署版本没有附带，这里会保持为不可用状态。
+              </div>
+            )}
+          </Card>
+
+        </div>
+      </div>
+
+      <DangerConfirmDialog
+        open={confirmOpen}
+        fields={draft.dangerFields}
+        current={draft.current}
+        valuesForSubmit={draft.valuesForSubmit}
+        pending={save.isPending}
+        onClose={() => setConfirmOpen(false)}
+        onConfirm={() => void submit()}
+      />
+    </div>
+  )
+}
+
+function SettingRow({
+  label,
+  help,
+  children,
+}: {
+  label: string
+  help?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 px-3.5 py-3 sm:flex-row sm:items-center sm:gap-4">
+      <div className="min-w-0 sm:flex-1">
+        <p className="text-sm font-medium text-ink">{label}</p>
+        {help ? <p className="mt-0.5 text-xs text-faint">{help}</p> : null}
+      </div>
+      <div className="flex shrink-0 items-center justify-end">{children}</div>
+    </div>
+  )
+}
