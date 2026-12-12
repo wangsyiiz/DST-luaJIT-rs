@@ -224,7 +224,7 @@ fn read_required(path: &Path) -> Result<String, ApiError> {
         .map_err(|err| ApiError::not_found(format!("读取 {} 失败: {err}", path.display())))
 }
 
-fn shard_dir(state: &AppState, cluster: &str, shard: &str) -> Result<PathBuf, ApiError> {
+pub(crate) fn shard_dir(state: &AppState, cluster: &str, shard: &str) -> Result<PathBuf, ApiError> {
     if !saves::valid_name(shard) {
         return Err(ApiError::bad_request(format!("非法 shard 名: {shard}")));
     }

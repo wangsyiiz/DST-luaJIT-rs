@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde_json::{Value, json};
@@ -11,8 +11,8 @@ use crate::serve::error::ApiError;
 use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
 use crate::serve::{
-    config_api, connect, console, items, mods, players, plugins, save_config, saves, scheduler,
-    static_files, system,
+    config_api, connect, console, items, mod_options, mods, players, plugins, save_config, saves,
+    scheduler, static_files, system, upload,
 };
 
 pub fn router() -> StateRouter {
@@ -30,6 +30,10 @@ pub fn router() -> StateRouter {
         .route("/api/mods/add", post(add_mod))
         .route("/api/mods/{id}", delete(delete_mod))
         .route("/api/saves", get(list_saves))
+        .route(
+            "/api/saves/upload",
+            post(upload_save).layer(DefaultBodyLimit::max(upload::MAX_BODY_BYTES)),
+        )
         .route("/api/saves/active", get(active_save))
         .route("/api/saves/{cluster}/apply", post(apply_save))
         .route("/api/saves/{cluster}/schema", get(cluster_schema))
@@ -41,6 +45,11 @@ pub fn router() -> StateRouter {
         .route(
             "/api/saves/{cluster}/{shard}/values",
             get(shard_values).put(put_shard_values),
+        )
+        .route("/api/saves/{cluster}/{shard}/mods", get(list_shard_mods))
+        .route(
+            "/api/saves/{cluster}/{shard}/mods/{id}",
+            put(update_shard_mod),
         )
         .route("/api/config/schema", get(config_schema))
         .route("/api/config", get(config_values).put(put_config))
@@ -193,6 +202,14 @@ async fn list_saves(State(state): State<AppState>) -> Result<Json<Value>, ApiErr
     Ok(Json(saves::list(&state)?))
 }
 
+async fn upload_save(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+    multipart: Multipart,
+) -> Result<Json<Value>, ApiError> {
+    upload::upload(State(state), Query(query), multipart).await
+}
+
 async fn active_save(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     Ok(Json(saves::active_json(&state)?))
 }
@@ -247,6 +264,23 @@ async fn put_shard_values(
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(save_config::put_shard(
         &state, &cluster, &shard, &body,
+    )?))
+}
+
+async fn list_shard_mods(
+    State(state): State<AppState>,
+    Path((cluster, shard)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(mod_options::list(&state, &cluster, &shard)?))
+}
+
+async fn update_shard_mod(
+    State(state): State<AppState>,
+    Path((cluster, shard, id)): Path<(String, String, String)>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(mod_options::update(
+        &state, &cluster, &shard, &id, &body,
     )?))
 }
 

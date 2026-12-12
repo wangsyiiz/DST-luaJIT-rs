@@ -11,7 +11,9 @@ mod error;
 mod files;
 mod ini;
 mod items;
+mod lua_value;
 mod metrics;
+mod mod_options;
 mod mods;
 mod players;
 mod plugins;
@@ -22,6 +24,7 @@ mod scheduler;
 mod state;
 mod static_files;
 mod system;
+mod upload;
 
 // 插件公共入口：v1 没有调用方，但保留给未来插件使用。
 #[allow(unused_imports)]

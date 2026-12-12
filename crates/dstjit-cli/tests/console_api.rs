@@ -203,6 +203,10 @@ impl Serve {
         http_headers(self.addr, method, path)
     }
 
+    fn upload(&self, path: &str, filename: &str, bytes: &[u8]) -> (u16, String) {
+        http_multipart(self.addr, path, filename, bytes)
+    }
+
     fn stop_capture(mut self) -> String {
         let Some(mut child) = self.child.take() else {
             return String::new();
@@ -248,6 +252,34 @@ fn try_http(
 
 fn http(addr: SocketAddr, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
     try_http(addr, method, path, body).unwrap_or_else(|e| panic!("HTTP {method} {path}: {e}"))
+}
+
+fn http_multipart(addr: SocketAddr, path: &str, filename: &str, bytes: &[u8]) -> (u16, String) {
+    const BOUNDARY: &str = "----dstjit-test-boundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!(
+            "Content-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/zip\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary={BOUNDARY}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    stream.write_all(&body).unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    parse_response(&response)
 }
 
 fn http_headers(addr: SocketAddr, method: &str, path: &str) -> (u16, HashMap<String, String>) {
@@ -1214,6 +1246,278 @@ fn ini_preservation_and_negative_cases() {
     let (status, body) = serve.http("GET", "/api/saves/Cluster_A/Master/values", None);
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["values"]["bind_ip"], "127.0.0.1");
+}
+
+fn zip_bytes(entries: &[(&str, &[u8])], symlinks: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::Cursor;
+
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    for (name, target) in symlinks {
+        writer.add_symlink(*name, *target, options).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn save_upload_accepts_zip_and_enforces_limits() {
+    let fixture = Fixture::new_bare("upload");
+    let saves_root = fixture.saves_root();
+    let serve = Serve::spawn(&fixture.server(), &saves_root, &[]);
+
+    let cluster_ini = b"[GAMEPLAY]\nmax_players = 6\n";
+    let server_ini = b"[SHARD]\nis_master = true\n";
+    let payload = vec![7u8; 1_048_576];
+    let good = zip_bytes(
+        &[
+            ("Cluster_Upload/cluster.ini", cluster_ini),
+            ("Cluster_Upload/Master/server.ini", server_ini),
+            ("Cluster_Upload/Master/save/data.bin", payload.as_slice()),
+        ],
+        &[],
+    );
+    let (status, body) = serve.upload("/api/saves/upload", "Cluster_Upload.zip", &good);
+    assert_eq!(status, 200, "{body}");
+    let uploaded = json_body(&body);
+    assert_eq!(uploaded["cluster"], "Cluster_Upload");
+    assert_eq!(uploaded["files"], 3);
+    assert!(uploaded["size_mb"].as_f64().is_some_and(|size| size > 0.0));
+    assert_eq!(
+        fs::read(saves_root.join("Cluster_Upload/cluster.ini")).unwrap(),
+        cluster_ini
+    );
+
+    let (status, body) = serve.upload("/api/saves/upload", "Cluster_Upload.zip", &good);
+    assert_eq!(status, 409, "{body}");
+
+    let replacement = zip_bytes(
+        &[(
+            "Cluster_Upload/cluster.ini",
+            b"[GAMEPLAY]\nmax_players = 8\n",
+        )],
+        &[],
+    );
+    let (status, body) = serve.upload(
+        "/api/saves/upload?overwrite=1",
+        "Cluster_Upload.zip",
+        &replacement,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        fs::read(saves_root.join("Cluster_Upload/cluster.ini")).unwrap(),
+        b"[GAMEPLAY]\nmax_players = 8\n"
+    );
+    assert!(
+        fs::read_dir(&saves_root)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("Cluster_Upload.bak.")),
+        "overwrite must keep a backup"
+    );
+
+    let traversal = zip_bytes(
+        &[
+            ("Cluster_Traversal/cluster.ini", cluster_ini),
+            ("../evil.txt", b"evil"),
+        ],
+        &[],
+    );
+    let (status, body) = serve.upload("/api/saves/upload", "Cluster_Traversal.zip", &traversal);
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains(".."), "{body}");
+
+    let symlink = zip_bytes(
+        &[("Cluster_Link/cluster.ini", cluster_ini)],
+        &[("Cluster_Link/link", "../../etc/passwd")],
+    );
+    let (status, body) = serve.upload("/api/saves/upload", "Cluster_Link.zip", &symlink);
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("符号链接"), "{body}");
+
+    let missing = zip_bytes(&[("Cluster_Missing/Master/server.ini", server_ini)], &[]);
+    let (status, body) = serve.upload("/api/saves/upload", "Cluster_Missing.zip", &missing);
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("cluster.ini"), "{body}");
+
+    let mut too_many: Vec<(&str, &[u8])> = Vec::with_capacity(20_001);
+    too_many.push(("Cluster_Bomb/cluster.ini", cluster_ini));
+    let names: Vec<String> = (0..20_000)
+        .map(|index| format!("Cluster_Bomb/f{index}"))
+        .collect();
+    for name in &names {
+        too_many.push((name.as_str(), b"".as_slice()));
+    }
+    let bomb = zip_bytes(&too_many, &[]);
+    let (status, body) = serve.upload("/api/saves/upload", "Cluster_Bomb.zip", &bomb);
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("条目数"), "{body}");
+    assert!(!saves_root.join("Cluster_Bomb").exists());
+}
+
+#[test]
+fn shard_mod_options_list_update_and_validate() {
+    let fixture = Fixture::new("modopts");
+    fixture.add_cluster(
+        "Cluster_Console",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[
+            ("Master", true, "[SHARD]\nis_master = true\n"),
+            ("Caves", false, "[SHARD]\nis_master = false\n"),
+        ],
+    );
+    let mods_dir = fixture.server().join("mods");
+    let mod_dir = mods_dir.join("2001");
+    fs::create_dir_all(&mod_dir).unwrap();
+    fs::write(
+        mod_dir.join("modinfo.lua"),
+        r#"
+name = "Options Mod"
+configuration_options =
+{
+    { name = "amount", label = "Amount", default = 2, options = { 1, 5, 10 } },
+    { name = "mode", label = "Mode", default = "easy",
+      options = { { description = "Easy", value = "easy" },
+                  { description = "Hard", value = "hard" } } },
+    { name = "fast", label = "Fast", default = false, options = { true, false } },
+    { name = "list", label = "List", multi = true, default = { "a" }, options = { "a", "b" } },
+    { name = "color", label = "Color", default = "red", options = { "red", "blue" } },
+}
+"#,
+    )
+    .unwrap();
+    let broken_dir = mods_dir.join("3003");
+    fs::create_dir_all(&broken_dir).unwrap();
+    fs::write(
+        broken_dir.join("modinfo.lua"),
+        "configuration_options = { { name = external_name } }\n",
+    )
+    .unwrap();
+
+    let overrides = fixture
+        .saves_root()
+        .join("Cluster_Console/Master/modoverrides.lua");
+    fs::write(
+        &overrides,
+        "-- header keep\nreturn {\n  -- first mod\n  [\"12345\"] = { enabled = true, configuration_options = { x = 1 } },\n  [\"2001\"] = { enabled = true, configuration_options = { amount = 5, mode = \"hard\", fast = false, list = { \"a\" }, legacy = \"keep\" }, unknown = \"keep\" }, -- tail\n}\n",
+    )
+    .unwrap();
+
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_Console/Master/mods", None);
+    assert_eq!(status, 200, "{body}");
+    let listing = json_body(&body);
+    assert_eq!(listing["shard"], "Master");
+    let warnings = listing["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.as_str().is_some_and(|text| text.contains("3003"))),
+        "{warnings:?}"
+    );
+    let mods = listing["mods"].as_array().unwrap();
+    let ids: Vec<&str> = mods.iter().filter_map(|item| item["id"].as_str()).collect();
+    assert_eq!(ids, ["12345", "2001"], "{ids:?}");
+    let options_mod = mods.iter().find(|item| item["id"] == "2001").unwrap();
+    assert_eq!(options_mod["name"], "Options Mod");
+    assert_eq!(options_mod["enabled"], true);
+    let options = options_mod["options"].as_array().unwrap();
+    let by_key = |key: &str| options.iter().find(|option| option["key"] == key).unwrap();
+    assert_eq!(by_key("amount")["type"], "number");
+    assert_eq!(by_key("amount")["range"], json!({"min": 1, "max": 10}));
+    assert_eq!(by_key("mode")["type"], "select");
+    assert_eq!(by_key("fast")["type"], "boolean");
+    assert_eq!(by_key("list")["type"], "multi");
+    assert_eq!(options_mod["values"]["amount"], 5);
+    assert_eq!(options_mod["values"]["mode"], "hard");
+    assert_eq!(options_mod["values"]["fast"], false);
+    assert_eq!(options_mod["values"]["list"], json!(["a"]));
+    assert_eq!(options_mod["values"]["color"], "red");
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_Console/Master/mods/2001",
+        Some(
+            r#"{"enabled":false,"options":{"amount":10,"mode":"easy","fast":true,"list":["a","b"],"color":"blue"}}"#,
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let written = json_body(&body);
+    assert_eq!(written["restart_required"], true);
+    let written_keys = written["written"].as_array().unwrap();
+    for key in [
+        "enabled",
+        "options.amount",
+        "options.mode",
+        "options.fast",
+        "options.list",
+        "options.color",
+    ] {
+        assert!(
+            written_keys.iter().any(|value| value.as_str() == Some(key)),
+            "{written_keys:?}"
+        );
+    }
+    let backup = written["backup"].as_str().unwrap();
+    assert!(
+        backup.contains(".bak.") && Path::new(backup).exists(),
+        "{backup}"
+    );
+    let text = fs::read_to_string(&overrides).unwrap();
+    assert!(text.starts_with("-- header keep\n"), "{text}");
+    assert!(text.contains("-- first mod"), "{text}");
+    assert!(
+        text.contains("[\"12345\"] = { enabled = true, configuration_options = { x = 1 } }"),
+        "{text}"
+    );
+    assert!(text.contains("unknown = \"keep\""), "{text}");
+    assert!(text.contains("-- tail"), "{text}");
+    assert!(text.contains("enabled = false"), "{text}");
+    assert!(text.contains("amount = 10"), "{text}");
+    assert!(text.contains("mode = \"easy\""), "{text}");
+    assert!(text.contains("fast = true"), "{text}");
+    assert!(text.contains("list = { \"a\", \"b\" }"), "{text}");
+    assert!(text.contains("color = \"blue\""), "{text}");
+    assert!(text.contains("legacy = \"keep\""), "{text}");
+    assert!(!text.contains("amount = 5"), "{text}");
+
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_Console/Master/mods", None);
+    assert_eq!(status, 200, "{body}");
+    let listing = json_body(&body);
+    let options_mod = listing["mods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "2001")
+        .unwrap();
+    assert_eq!(options_mod["enabled"], false);
+    assert_eq!(options_mod["values"]["amount"], 10);
+    assert_eq!(options_mod["values"]["list"], json!(["a", "b"]));
+
+    let before = fs::read_to_string(&overrides).unwrap();
+    for (body, needle) in [
+        (r#"{"options":{"nope":1}}"#, "未知 option key"),
+        (r#"{"options":{"amount":"x"}}"#, "类型不符"),
+        (r#"{"options":{"amount":999}}"#, "超出范围"),
+        (r#"{"options":{"mode":"nope"}}"#, "options"),
+        (r#"{"options":{"list":["nope"]}}"#, "options"),
+        (r#"{"enabled":"yes"}"#, "bool"),
+    ] {
+        let (status, body) = serve.http(
+            "PUT",
+            "/api/saves/Cluster_Console/Master/mods/2001",
+            Some(body),
+        );
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains(needle), "{body}");
+        assert_eq!(fs::read_to_string(&overrides).unwrap(), before);
+    }
 }
 
 #[test]
