@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# 守护：CLI 已有能力在 serve 里只能复用唯一实现。
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SRC="$ROOT/crates/dstjit-cli/src"
+
+if [ ! -d "$SRC" ]; then
+  echo "check-single-impl: missing $SRC" >&2
+  exit 1
+fi
+
+# serve/process.rs 不允许再直接拼专服 Command。
+if grep -n 'Command::new' "$SRC/serve/process.rs" >/dev/null 2>&1; then
+  echo "check-single-impl: serve/process.rs must use run::spawn_shard, not Command::new" >&2
+  exit 1
+fi
+
+# 指向 entry 的 Command::new 只能有一处，且必须在 run.rs。
+hits="$(grep -RIn --include='*.rs' 'Command::new' "$SRC" | grep -E 'entry' || true)"
+count="$(printf '%s\n' "$hits" | grep -c . || true)"
+if [ "$count" -ne 1 ]; then
+  echo "check-single-impl: expected exactly one server-binary Command::new, found $count" >&2
+  printf '%s\n' "$hits" >&2
+  exit 1
+fi
+case "$hits" in
+  "$SRC/run.rs:"*) ;;
+  *)
+    echo "check-single-impl: the single Command::new must live in run.rs" >&2
+    printf '%s\n' "$hits" >&2
+    exit 1
+    ;;
+esac
+
+echo "check-single-impl: OK (spawn)"
+
+# libc::kill 只允许在 run.rs。
+bad_kill="$(grep -RIn --include='*.rs' 'libc::kill' "$SRC" | grep -v '/run.rs:' || true)"
+if [ -n "$bad_kill" ]; then
+  echo "check-single-impl: libc::kill outside run.rs" >&2
+  printf '%s\n' "$bad_kill" >&2
+  exit 1
+fi
+
+# 读日志等 marker 的轮询（read_new_lines）只允许 run.rs / cmd.rs。
+bad_poll="$(grep -RIn --include='*.rs' 'read_new_lines' "$SRC" | grep -vE '/(run|cmd)\.rs:' || true)"
+if [ -n "$bad_poll" ]; then
+  echo "check-single-impl: log polling outside cmd.rs/run.rs" >&2
+  printf '%s\n' "$bad_poll" >&2
+  exit 1
+fi
+
+# dstjit.json 键名清单只允许在 dstjit-host config；serve 不得再写死键名。
+CONFIG_API="$SRC/serve/config_api.rs"
+for key in steamcmd server_dir saves_root lua_vm_type disable_jit_when_server \
+  disable_game_scripts_zip fail_safe log_level signatures sentinel_dir relocations; do
+  if grep -n "\"$key\"" "$CONFIG_API" >/dev/null 2>&1; then
+    echo "check-single-impl: dstjit.json key \"$key\" duplicated in serve/config_api.rs" >&2
+    grep -n "\"$key\"" "$CONFIG_API" >&2
+    exit 1
+  fi
+done
+
+# cluster.ini/server.ini 的这三个键名只允许出现在 cluster.rs 与 serve/ini.rs。
+bad_ini_keys="$(grep -RIn --include='*.rs' -E '"(cluster_name|max_players|master_port)"' "$SRC" \
+  | grep -vE '/(cluster|ini)\.rs:' || true)"
+if [ -n "$bad_ini_keys" ]; then
+  echo "check-single-impl: cluster.ini/server.ini keys outside cluster.rs/serve/ini.rs" >&2
+  printf '%s\n' "$bad_ini_keys" >&2
+  exit 1
+fi
+
+echo "check-single-impl: OK (all rules)"

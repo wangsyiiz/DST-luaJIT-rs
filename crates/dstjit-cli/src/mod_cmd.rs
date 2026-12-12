@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
-use crate::cluster;
+use crate::cluster::{self, Cluster};
 use crate::log::CliLog;
 use crate::steam;
 use crate::util::{CliError, ServerPaths, default_dir};
@@ -318,7 +318,7 @@ fn open_log(dir: &Path) -> Result<CliLog, CliError> {
         .map_err(|e| CliError::install(format!("无法创建日志目录 {}: {e}", lib.display())))
 }
 
-fn parse_modid(raw: &str) -> Result<String, CliError> {
+pub(crate) fn parse_modid(raw: &str) -> Result<String, CliError> {
     let raw = raw.trim();
     if !raw.is_empty() && raw.chars().all(|c| c.is_ascii_digit()) {
         return Ok(raw.to_string());
@@ -337,11 +337,11 @@ fn parse_modid(raw: &str) -> Result<String, CliError> {
     Err(CliError::usage(format!("非法 modid 或创意工坊 URL: {raw}")))
 }
 
-fn setup_path(mods: &Path) -> PathBuf {
+pub(crate) fn setup_path(mods: &Path) -> PathBuf {
     mods.join("dedicated_server_mods_setup.lua")
 }
 
-fn update_setup(mods: &Path, modid: &str, add: bool) -> Result<(), CliError> {
+pub(crate) fn update_setup(mods: &Path, modid: &str, add: bool) -> Result<(), CliError> {
     fs::create_dir_all(mods)?;
     let path = setup_path(mods);
     let text = fs::read_to_string(&path).unwrap_or_default();
@@ -481,7 +481,7 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn write_override(shard_dir: &Path, modid: &str) -> Result<(), CliError> {
+pub(crate) fn write_override(shard_dir: &Path, modid: &str) -> Result<(), CliError> {
     let path = shard_dir.join("modoverrides.lua");
     let text = fs::read_to_string(&path).unwrap_or_default();
     let needle = format!("[\"{modid}\"]");
@@ -506,7 +506,7 @@ fn write_override(shard_dir: &Path, modid: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn remove_override(shard_dir: &Path, modid: &str) -> Result<(), CliError> {
+pub(crate) fn remove_override(shard_dir: &Path, modid: &str) -> Result<(), CliError> {
     let path = shard_dir.join("modoverrides.lua");
     if !path.is_file() {
         return Ok(());
@@ -537,7 +537,7 @@ fn backup(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn override_enabled(shard_dir: &Path, modid: &str) -> bool {
+pub(crate) fn override_enabled(shard_dir: &Path, modid: &str) -> bool {
     let Ok(text) = fs::read_to_string(shard_dir.join("modoverrides.lua")) else {
         return false;
     };
@@ -552,7 +552,7 @@ fn override_enabled(shard_dir: &Path, modid: &str) -> bool {
         && !block.contains("enabled=false")
 }
 
-fn list_modids(mods: &Path) -> Result<Vec<String>, CliError> {
+pub(crate) fn list_modids(mods: &Path) -> Result<Vec<String>, CliError> {
     let entries = match fs::read_dir(mods) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -577,7 +577,7 @@ fn list_modids(mods: &Path) -> Result<Vec<String>, CliError> {
     Ok(ids)
 }
 
-fn mod_name(mod_dir: &Path) -> Option<String> {
+pub(crate) fn mod_name(mod_dir: &Path) -> Option<String> {
     let text = fs::read_to_string(mod_dir.join("modinfo.lua")).ok()?;
     for line in text.lines() {
         let line = line.trim();
@@ -602,7 +602,7 @@ fn mod_name(mod_dir: &Path) -> Option<String> {
     None
 }
 
-fn dir_size(dir: &Path) -> u64 {
+pub(crate) fn dir_size(dir: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
@@ -618,6 +618,54 @@ fn dir_size(dir: &Path) -> u64 {
         }
     }
     total
+}
+
+/// 单个 mod 的 Web 记录（serve 只做 JSON 包装）。
+pub(crate) fn mod_record(mods_dir: &Path, id: &str, cluster: Option<&Cluster>) -> Value {
+    let mod_dir = mods_dir.join(id);
+    let name = mod_name(&mod_dir).unwrap_or_default();
+    let size_kb = dir_size(&mod_dir).div_ceil(1024);
+    let mut enabled = Map::new();
+    if let Some(cluster) = cluster {
+        for shard in &cluster.shards {
+            enabled.insert(shard.name.clone(), json!(override_enabled(&shard.dir, id)));
+        }
+    }
+    json!({
+        "id": id,
+        "name": name,
+        "size_kb": size_kb,
+        "enabled": enabled,
+        "installed": mod_dir.is_dir(),
+    })
+}
+
+/// `dedicated_server_mods_setup.lua` 里登记的 modid（尚未下载的也会列出）。
+pub(crate) fn setup_ids(mods_dir: &Path) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(setup_path(mods_dir)) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if !(line.contains("ServerModSetup(")
+            || line.contains("ServerModCollectionSetup(")
+            || line.contains("workshop_download_item"))
+        {
+            continue;
+        }
+        let Some(start) = line.find('"') else {
+            continue;
+        };
+        let digits: String = line[start + 1..]
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .collect();
+        if !digits.is_empty() {
+            ids.push(digits);
+        }
+    }
+    ids
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {

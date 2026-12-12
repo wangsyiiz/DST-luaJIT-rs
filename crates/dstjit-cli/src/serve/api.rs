@@ -1,0 +1,377 @@
+//! JSON API 路由与 handler。
+
+use std::collections::HashMap;
+
+use axum::extract::{Path, Query, State};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use serde_json::{Value, json};
+
+use crate::serve::error::ApiError;
+use crate::serve::process::{self, StartRequest};
+use crate::serve::state::{AppState, Router as StateRouter, Sample};
+use crate::serve::{
+    config_api, connect, console, items, mods, players, plugins, save_config, saves, scheduler,
+    static_files,
+};
+
+pub fn router() -> StateRouter {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/state", get(state))
+        .route("/api/metrics", get(metrics))
+        .route("/api/server/start", post(start))
+        .route("/api/server/stop", post(stop))
+        .route("/api/logs", get(logs))
+        .route("/api/console/shards", get(console_shards))
+        .route("/api/console/cmd", post(console_cmd))
+        .route("/api/mods", get(list_mods))
+        .route("/api/mods/add", post(add_mod))
+        .route("/api/mods/{id}", delete(delete_mod))
+        .route("/api/saves", get(list_saves))
+        .route("/api/saves/active", get(active_save))
+        .route("/api/saves/{cluster}/apply", post(apply_save))
+        .route("/api/saves/{cluster}/schema", get(cluster_schema))
+        .route(
+            "/api/saves/{cluster}/values",
+            get(cluster_values).put(put_cluster_values),
+        )
+        .route("/api/saves/{cluster}/{shard}/schema", get(shard_schema))
+        .route(
+            "/api/saves/{cluster}/{shard}/values",
+            get(shard_values).put(put_shard_values),
+        )
+        .route("/api/config/schema", get(config_schema))
+        .route("/api/config", get(config_values).put(put_config))
+        .route("/api/players", get(list_players))
+        .route("/api/players/give", post(give_item))
+        .route("/api/players/kick", post(kick_player))
+        .route("/api/items", get(list_items))
+        .route("/api/connect", get(connect_info))
+        .route("/api/schedules", get(list_schedules).post(create_schedule))
+        .route("/api/schedules/preview", get(preview_schedules))
+        .route(
+            "/api/schedules/{id}",
+            put(update_schedule).delete(delete_schedule),
+        )
+        .route("/api/schedules/{id}/run", post(run_schedule))
+        .route("/api/plugins", get(list_plugins))
+        .route("/", get(static_files::index))
+        .fallback(static_files::fallback)
+}
+
+async fn health(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "uptime_s": state.uptime_s(),
+    }))
+}
+
+async fn state(State(state): State<AppState>) -> Json<Value> {
+    Json(state.state_json())
+}
+
+async fn metrics(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let window = query
+        .get("window")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(600);
+    let samples: Vec<Value> = state
+        .metrics_window(window)
+        .iter()
+        .map(Sample::to_json)
+        .collect();
+    Json(json!({ "samples": samples, "interval_s": 1 }))
+}
+
+async fn start(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let request = StartRequest {
+        vm: string_field(&body, "vm"),
+        shard: string_field(&body, "shard"),
+        shards: shard_list(&body, "shards")?,
+        cluster: string_field(&body, "cluster"),
+        skip_sign: body
+            .get("skip_sign")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+    let state = state.clone();
+    let result = tokio::task::spawn_blocking(move || process::start(&state, request))
+        .await
+        .map_err(|e| ApiError::internal(format!("start 任务失败: {e}")))??;
+    Ok(Json(result))
+}
+
+async fn stop(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let graceful = body
+        .get("graceful")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let timeout_s = body
+        .get("timeout_s")
+        .and_then(Value::as_f64)
+        .unwrap_or(10.0);
+    let shards = shard_list(&body, "shards")?;
+    let state = state.clone();
+    let result =
+        tokio::task::spawn_blocking(move || process::stop(&state, graceful, timeout_s, shards))
+            .await
+            .map_err(|e| ApiError::internal(format!("stop 任务失败: {e}")))??;
+    Ok(Json(result))
+}
+
+async fn logs(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let shard = query
+        .get("shard")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ApiError::bad_request("缺少 shard 参数"))?;
+    let count = query
+        .get("lines")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(200)
+        .clamp(1, 10_000);
+    Ok(Json(console::logs_value(&state, shard, count)?))
+}
+
+async fn console_shards(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(console::shards_value(&state)?))
+}
+
+async fn console_cmd(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let state = state.clone();
+    let result = tokio::task::spawn_blocking(move || console::cmd_value(&state, &body))
+        .await
+        .map_err(|e| ApiError::internal(format!("console cmd 任务失败: {e}")))??;
+    Ok(Json(result))
+}
+
+async fn list_mods(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(mods::list(&state)?))
+}
+
+async fn add_mod(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(mods::add(&state, &body)?))
+}
+
+async fn delete_mod(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(mods::delete(&state, &id, &query)?))
+}
+
+async fn list_plugins() -> Json<Value> {
+    Json(json!({ "plugins": plugins::names() }))
+}
+
+async fn list_saves(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(saves::list(&state)?))
+}
+
+async fn active_save(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(saves::active_json(&state)?))
+}
+
+async fn apply_save(
+    State(state): State<AppState>,
+    Path(cluster): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(saves::apply(&state, &cluster)?))
+}
+
+async fn cluster_schema(
+    State(state): State<AppState>,
+    Path(cluster): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(save_config::cluster_schema(&state, &cluster)?))
+}
+
+async fn cluster_values(
+    State(state): State<AppState>,
+    Path(cluster): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(save_config::cluster_values(&state, &cluster)?))
+}
+
+async fn put_cluster_values(
+    State(state): State<AppState>,
+    Path(cluster): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(save_config::put_cluster(&state, &cluster, &body)?))
+}
+
+async fn shard_schema(
+    State(state): State<AppState>,
+    Path((cluster, shard)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(save_config::shard_schema(&state, &cluster, &shard)?))
+}
+
+async fn shard_values(
+    State(state): State<AppState>,
+    Path((cluster, shard)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(save_config::shard_values(&state, &cluster, &shard)?))
+}
+
+async fn put_shard_values(
+    State(state): State<AppState>,
+    Path((cluster, shard)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(save_config::put_shard(
+        &state, &cluster, &shard, &body,
+    )?))
+}
+
+async fn config_schema(State(state): State<AppState>) -> Json<Value> {
+    Json(config_api::schema(&state))
+}
+
+async fn config_values(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(config_api::values(&state)?))
+}
+
+async fn put_config(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(config_api::put(&state, &body)?))
+}
+
+async fn list_players(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let shard = query.get("shard").cloned();
+    let state = state.clone();
+    let result =
+        tokio::task::spawn_blocking(move || players::players_value(&state, shard.as_deref()))
+            .await
+            .map_err(|e| ApiError::internal(format!("players 任务失败: {e}")))??;
+    Ok(Json(result))
+}
+
+async fn give_item(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let state = state.clone();
+    let result = tokio::task::spawn_blocking(move || players::give_value(&state, &body))
+        .await
+        .map_err(|e| ApiError::internal(format!("give 任务失败: {e}")))??;
+    Ok(Json(result))
+}
+
+async fn kick_player(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let state = state.clone();
+    let result = tokio::task::spawn_blocking(move || players::kick_value(&state, &body))
+        .await
+        .map_err(|e| ApiError::internal(format!("kick 任务失败: {e}")))??;
+    Ok(Json(result))
+}
+
+async fn list_items() -> Result<Json<Value>, ApiError> {
+    Ok(Json(items::value()?))
+}
+
+async fn connect_info(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(connect::value(&state)?))
+}
+
+async fn list_schedules(State(state): State<AppState>) -> Json<Value> {
+    Json(state.scheduler.list())
+}
+
+async fn create_schedule(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.scheduler.create(&body)?))
+}
+
+async fn update_schedule(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.scheduler.update(&id, &body)?))
+}
+
+async fn delete_schedule(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.scheduler.delete(&id)?))
+}
+
+async fn run_schedule(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let state = state.clone();
+    let result = tokio::task::spawn_blocking(move || state.scheduler.run_now(&state, &id))
+        .await
+        .map_err(|e| ApiError::internal(format!("run schedule task failed: {e}")))??;
+    Ok(Json(result))
+}
+
+async fn preview_schedules(
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let cron = query.get("cron").map(String::as_str).unwrap_or("");
+    let count = match query.get("count") {
+        None => 3,
+        Some(value) => value
+            .parse::<usize>()
+            .map_err(|_| ApiError::bad_request("count must be an integer"))?,
+    };
+    Ok(Json(scheduler::Scheduler::preview(cron, count)?))
+}
+
+fn string_field(body: &Value, key: &str) -> Option<String> {
+    body.get(key)
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+}
+
+fn shard_list(body: &Value, key: &str) -> Result<Option<Vec<String>>, ApiError> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => {
+            let mut names = Vec::with_capacity(items.len());
+            for item in items {
+                let name = item
+                    .as_str()
+                    .ok_or_else(|| ApiError::bad_request(format!("{key} 必须是字符串数组")))?;
+                names.push(name.to_string());
+            }
+            Ok(Some(names))
+        }
+        Some(_) => Err(ApiError::bad_request(format!("{key} 必须是字符串数组"))),
+    }
+}

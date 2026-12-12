@@ -9,6 +9,7 @@ pub struct Shard {
     pub name: String,
     pub dir: PathBuf,
     pub is_master: bool,
+    pub master_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,7 +17,11 @@ pub struct Cluster {
     pub name: String,
     pub root: PathBuf,
     pub shards: Vec<Shard>,
+    pub cluster_name: Option<String>,
+    pub max_players: Option<i64>,
 }
+
+pub const MAX_PLAYERS_KEY: &str = "max_players";
 
 impl Cluster {
     pub fn candidates(&self) -> String {
@@ -80,8 +85,48 @@ pub fn resolve(server_dir: &Path, explicit: Option<&str>) -> Result<Cluster, Cli
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "cluster".into());
+    let (cluster_name, max_players) = read_cluster_meta(&root);
     let shards = discover_shards(&root)?;
-    Ok(Cluster { name, root, shards })
+    Ok(Cluster {
+        name,
+        root,
+        shards,
+        cluster_name,
+        max_players,
+    })
+}
+
+/// 直接以已知 cluster 根目录（如 `--saves-root/Cluster_A`）构建 Cluster。
+pub(crate) fn resolve_root(root: &Path) -> Result<Cluster, CliError> {
+    if !root.is_dir() {
+        return Err(CliError::usage(format!(
+            "cluster 目录不存在: {}",
+            root.display()
+        )));
+    }
+    let name = root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "cluster".into());
+    let (cluster_name, max_players) = read_cluster_meta(root);
+    let shards = discover_shards(root)?;
+    Ok(Cluster {
+        name,
+        root: root.to_path_buf(),
+        shards,
+        cluster_name,
+        max_players,
+    })
+}
+
+fn read_cluster_meta(root: &Path) -> (Option<String>, Option<i64>) {
+    let ini = root.join("cluster.ini");
+    let cluster_name = ini_get(&ini, "NETWORK", "cluster_name")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let max_players = ini_get(&ini, "GAMEPLAY", MAX_PLAYERS_KEY)
+        .and_then(|value| value.trim().parse::<i64>().ok());
+    (cluster_name, max_players)
 }
 
 fn candidate_names(candidates: &[PathBuf]) -> String {
@@ -112,6 +157,8 @@ fn cluster_dirs(base: &Path) -> Vec<PathBuf> {
 
 /// 枚举 `<cluster>/` 下每个含 `server.ini` 的子目录。
 pub fn discover_shards(cluster_root: &Path) -> Result<Vec<Shard>, CliError> {
+    let network_port = ini_get(&cluster_root.join("cluster.ini"), "NETWORK", "master_port")
+        .and_then(|value| value.trim().parse::<u16>().ok());
     let entries = std::fs::read_dir(cluster_root).map_err(|e| {
         CliError::usage(format!(
             "无法读取 cluster 目录 {}: {e}",
@@ -132,10 +179,14 @@ pub fn discover_shards(cluster_root: &Path) -> Result<Vec<Shard>, CliError> {
         let is_master = ini_get(&server_ini, "SHARD", "is_master")
             .map(|value| value.trim().eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+        let master_port = ini_get(&server_ini, "SHARD", "master_port")
+            .and_then(|value| value.trim().parse::<u16>().ok())
+            .or(network_port);
         shards.push(Shard {
             name,
             dir,
             is_master,
+            master_port,
         });
     }
     shards.sort_by(|a, b| a.name.cmp(&b.name));
@@ -294,5 +345,64 @@ mod tests {
         assert_eq!(err.code, 2);
         assert!(err.message.contains("MyCluster"));
         assert!(err.message.contains("Second"));
+    }
+
+    #[test]
+    fn cluster_meta_and_master_port_are_parsed() {
+        let temp = temp();
+        let root = temp.0.join("DoNotStarveTogether/WithMeta");
+        fs::create_dir_all(root.join("Master")).unwrap();
+        fs::create_dir_all(root.join("Caves")).unwrap();
+        fs::write(
+            root.join("cluster.ini"),
+            "[GAMEPLAY]\nmax_players = 8\n[NETWORK]\ncluster_name = World\nmaster_port = 11000\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Master/server.ini"),
+            "[SHARD]\nis_master = true\nmaster_port = 11001\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Caves/server.ini"),
+            "[SHARD]\nis_master = false\n",
+        )
+        .unwrap();
+        let cluster = resolve_root(&root).unwrap();
+        assert_eq!(cluster.cluster_name.as_deref(), Some("World"));
+        assert_eq!(cluster.max_players, Some(8));
+        assert_eq!(
+            cluster
+                .shards
+                .iter()
+                .find(|shard| shard.name == "Master")
+                .and_then(|shard| shard.master_port),
+            Some(11001)
+        );
+        assert_eq!(
+            cluster
+                .shards
+                .iter()
+                .find(|shard| shard.name == "Caves")
+                .and_then(|shard| shard.master_port),
+            Some(11000)
+        );
+    }
+
+    #[test]
+    fn missing_cluster_meta_and_ports_are_none() {
+        let temp = temp();
+        let root = temp.0.join("DoNotStarveTogether/NoMeta");
+        fs::create_dir_all(root.join("Master")).unwrap();
+        fs::write(root.join("cluster.ini"), "[SHARD]\n").unwrap();
+        fs::write(
+            root.join("Master/server.ini"),
+            "[SHARD]\nis_master = true\n",
+        )
+        .unwrap();
+        let cluster = resolve_root(&root).unwrap();
+        assert_eq!(cluster.cluster_name, None);
+        assert_eq!(cluster.max_players, None);
+        assert_eq!(cluster.shards[0].master_port, None);
     }
 }

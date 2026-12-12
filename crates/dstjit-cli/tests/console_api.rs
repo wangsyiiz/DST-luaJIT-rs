@@ -1,0 +1,2184 @@
+//! 17a：`dstjit serve` 后端 API 端到端用例（假可执行文件，不依赖真专服）。
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+const ENTRY: &str = "dontstarve_dedicated_server_nullrenderer_x64";
+const CLUSTER: &str = "Cluster_Console";
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(label: &str) -> Self {
+        let fixture = Self::new_bare(label);
+        fixture.add_cluster(
+            CLUSTER,
+            "[SHARD]\nshard_enabled = true\n",
+            &[
+                ("Master", true, "[SHARD]\nis_master = true\n"),
+                ("Caves", false, "[SHARD]\nis_master = false\n"),
+            ],
+        );
+        fs::write(
+            fixture
+                .saves_root()
+                .join(CLUSTER)
+                .join("Master/modoverrides.lua"),
+            "return {\n  [\"12345\"] = { enabled = true, configuration_options = {} },\n}\n",
+        )
+        .unwrap();
+        fixture
+    }
+
+    fn new_bare(label: &str) -> Self {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "dstjit-console-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let fixture = Self { root };
+        fixture.build_skeleton();
+        fixture
+    }
+
+    fn server(&self) -> PathBuf {
+        self.root.join("server")
+    }
+
+    fn saves_root(&self) -> PathBuf {
+        self.root.join("saves")
+    }
+
+    fn build_skeleton(&self) {
+        let server = self.server();
+        let bin64 = server.join("bin64");
+        fs::create_dir_all(&bin64).unwrap();
+        let entry = bin64.join(ENTRY);
+        fs::write(
+            &entry,
+            "#!/bin/sh\n\
+             echo \"$@\" >> \"$(dirname \"$DSTJIT_CONFIG\")/argv.txt\"\n\
+             pwd >> \"$(dirname \"$DSTJIT_CONFIG\")/cwd.txt\"\n\
+             echo \"fake-start shard=$2\"\n\
+             i=0\n\
+             while :; do i=$((i+1)); done\n",
+        )
+        .unwrap();
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mod_dir = server.join("mods/12345");
+        fs::create_dir_all(&mod_dir).unwrap();
+        fs::write(mod_dir.join("modinfo.lua"), "name = \"Test Mod\"\n").unwrap();
+        fs::write(mod_dir.join("data.bin"), vec![0u8; 5000]).unwrap();
+        fs::write(
+            server.join("mods/dedicated_server_mods_setup.lua"),
+            "ServerModSetup(\"12345\")\n",
+        )
+        .unwrap();
+    }
+
+    fn add_cluster(&self, name: &str, cluster_ini: &str, shards: &[(&str, bool, &str)]) {
+        let cluster = self.saves_root().join(name);
+        fs::create_dir_all(&cluster).unwrap();
+        fs::write(cluster.join("cluster.ini"), cluster_ini).unwrap();
+        for (shard, master, server_ini) in shards {
+            let dir = cluster.join(shard);
+            fs::create_dir_all(&dir).unwrap();
+            let text = if server_ini.is_empty() {
+                format!(
+                    "[SHARD]\nis_master = {}\n",
+                    if *master { "true" } else { "false" }
+                )
+            } else {
+                (*server_ini).to_string()
+            };
+            fs::write(dir.join("server.ini"), text).unwrap();
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+struct Serve {
+    child: Option<Child>,
+    addr: SocketAddr,
+}
+
+/// 串行化「选空闲端口 → spawn serve → 绑定完成」，避免并行测试抢到同一端口。
+static SERVE_SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+impl Serve {
+    fn spawn(server: &Path, saves_root: &Path, extra: &[&str]) -> Self {
+        Self::spawn_env(server, saves_root, extra, &[])
+    }
+
+    fn spawn_env(server: &Path, saves_root: &Path, extra: &[&str], envs: &[(&str, &str)]) -> Self {
+        Self::spawn_impl(server, Some(saves_root), extra, envs)
+    }
+
+    fn spawn_no_saves(server: &Path, extra: &[&str], envs: &[(&str, &str)]) -> Self {
+        Self::spawn_impl(server, None, extra, envs)
+    }
+
+    fn spawn_impl(
+        server: &Path,
+        saves_root: Option<&Path>,
+        extra: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Self {
+        let _spawn_guard = SERVE_SPAWN_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let addr = SocketAddr::from(([127, 0, 0, 1], free_port()));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dstjit"));
+        command
+            .arg("serve")
+            .arg("--dir")
+            .arg(server)
+            .arg("--bind")
+            .arg(addr.to_string());
+        if let Some(saves_root) = saves_root {
+            command.arg("--saves-root").arg(saves_root);
+        }
+        command
+            .args(extra)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let child = command.spawn().expect("spawn dstjit serve");
+        let mut serve = Self {
+            child: Some(child),
+            addr,
+        };
+        serve.wait_ready();
+        serve
+    }
+
+    fn wait_ready(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Some(child) = self.child.as_mut()
+                && let Ok(Some(status)) = child.try_wait()
+            {
+                panic!("serve exited early: {status:?}");
+            }
+            if let Ok((status, _)) = try_http(self.addr, "GET", "/api/health", None)
+                && status == 200
+            {
+                return;
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+        panic!("serve did not become ready on {}", self.addr);
+    }
+
+    fn http(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+        http(self.addr, method, path, body)
+    }
+
+    fn headers(&self, method: &str, path: &str) -> (u16, HashMap<String, String>) {
+        http_headers(self.addr, method, path)
+    }
+
+    fn stop_capture(mut self) -> String {
+        let Some(mut child) = self.child.take() else {
+            return String::new();
+        };
+        let _ = child.kill();
+        let output = child.wait_with_output().expect("wait serve");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    }
+}
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn try_http(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> std::io::Result<(u16, String)> {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let body = body.unwrap_or("");
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes())?;
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response)?;
+    Ok(parse_response(&response))
+}
+
+fn http(addr: SocketAddr, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+    try_http(addr, method, path, body).unwrap_or_else(|e| panic!("HTTP {method} {path}: {e}"))
+}
+
+fn http_headers(addr: SocketAddr, method: &str, path: &str) -> (u16, HashMap<String, String>) {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("response header terminator");
+    let headers = String::from_utf8_lossy(&response[..split]).into_owned();
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .expect("status code");
+    let mut map = HashMap::new();
+    for line in headers.lines().skip(1) {
+        if let Some((key, value)) = line.split_once(':') {
+            map.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+    }
+    (status, map)
+}
+
+fn parse_response(bytes: &[u8]) -> (u16, String) {
+    let split = bytes
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("response header terminator");
+    let headers = String::from_utf8_lossy(&bytes[..split]).into_owned();
+    let body = &bytes[split + 4..];
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .expect("status code");
+    let chunked = headers.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
+    });
+    let body = if chunked {
+        decode_chunked(body)
+    } else {
+        body.to_vec()
+    };
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+fn decode_chunked(mut data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(end) = data.windows(2).position(|window| window == b"\r\n") {
+        let size_text = String::from_utf8_lossy(&data[..end]);
+        let size = usize::from_str_radix(size_text.trim().split(';').next().unwrap_or("0"), 16)
+            .unwrap_or(0);
+        data = &data[end + 2..];
+        if size == 0 {
+            break;
+        }
+        let take = size.min(data.len());
+        out.extend_from_slice(&data[..take]);
+        data = &data[(take + 2).min(data.len())..];
+    }
+    out
+}
+
+fn json_body(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("bad JSON: {e}: {text}"))
+}
+
+fn wait_for_json(
+    serve: &Serve,
+    path: &str,
+    timeout: Duration,
+    mut predicate: impl FnMut(&Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + timeout;
+    let mut last = Value::Null;
+    while Instant::now() < deadline {
+        let (status, body) = serve.http("GET", path, None);
+        if status == 200 {
+            last = json_body(&body);
+            if predicate(&last) {
+                return last;
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    panic!("condition not met for {path}; last={last}");
+}
+
+fn wait_for_text_containing(path: &Path, needle: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(text) = fs::read_to_string(path)
+            && text.contains(needle)
+        {
+            return text;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("{} does not contain {needle}", path.display());
+}
+
+fn arg_value<'a>(line: &'a str, flag: &str) -> Option<&'a str> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    parts
+        .iter()
+        .position(|part| *part == flag)
+        .and_then(|index| parts.get(index + 1).copied())
+}
+
+fn mkfifo(path: &Path) {
+    let status = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "mkfifo failed: {}", path.display());
+}
+
+fn install_entry_script(server: &Path, script: &str) {
+    let entry = server.join("bin64").join(ENTRY);
+    fs::write(&entry, script).unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn read_fifo_once(path: PathBuf) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .open(&path)
+            .expect("open fifo");
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 256];
+        loop {
+            let count = file.read(&mut chunk).expect("read fifo");
+            if count == 0 {
+                break;
+            }
+            data.extend_from_slice(&chunk[..count]);
+            if data.contains(&b'\n') {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&data).into_owned()
+    })
+}
+
+#[test]
+fn console_backend_lifecycle_metrics_mods_plugins() {
+    let fixture = Fixture::new("api");
+    let server = fixture.server();
+    let saves_root = fixture.saves_root();
+    let serve = Serve::spawn(&server, &saves_root, &["--history", "600"]);
+
+    let (status, body) = serve.http("GET", "/api/health", None);
+    assert_eq!(status, 200, "{body}");
+    let health = json_body(&body);
+    assert_eq!(health["ok"], true);
+    assert!(health["version"].as_str().is_some_and(|v| !v.is_empty()));
+    assert!(health["uptime_s"].as_u64().is_some());
+
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    let state = json_body(&body);
+    assert_eq!(state["running"], false);
+    assert_eq!(state["pids"], json!({}));
+    assert_eq!(state["last_exit"], Value::Null);
+    assert!(
+        state["dir"]
+            .as_str()
+            .is_some_and(|dir| dir.ends_with("server"))
+    );
+
+    let (status, body) = serve.http("GET", "/api/metrics?window=600", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["samples"], json!([]));
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
+    );
+    assert_eq!(status, 409, "start before apply must conflict: {body}");
+    assert!(body.contains("select a save first"), "{body}");
+
+    let (status, body) = serve.http("POST", &format!("/api/saves/{CLUSTER}/apply"), Some("{}"));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["active_cluster"], CLUSTER);
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let started = json_body(&body);
+    assert_eq!(started["running"], true);
+    assert!(
+        started["pids"]["Master"]
+            .as_u64()
+            .is_some_and(|pid| pid > 0)
+    );
+    assert!(started["pids"]["Caves"].as_u64().is_some_and(|pid| pid > 0));
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
+    );
+    assert_eq!(status, 409, "second start must conflict: {body}");
+
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    let state = json_body(&body);
+    assert_eq!(state["running"], true);
+    assert!(state["pids"]["Master"].as_u64().is_some());
+    assert_eq!(state["vm"], "jit");
+    assert_eq!(state["cluster"], CLUSTER);
+
+    let metrics = wait_for_json(
+        &serve,
+        "/api/metrics?window=600",
+        Duration::from_secs(10),
+        |value| {
+            let samples = value["samples"].as_array().cloned().unwrap_or_default();
+            if samples.len() < 3 {
+                return false;
+            }
+            samples.last().is_some_and(|sample| {
+                sample["shards"].as_array().is_some_and(|shards| {
+                    shards.len() == 2
+                        && shards.iter().all(|shard| {
+                            shard["cpu_pct"].as_f64().is_some_and(|cpu| cpu > 0.0)
+                                && shard["rss_kb"].as_u64().is_some_and(|kb| kb > 0)
+                                && shard["cores"]
+                                    .as_array()
+                                    .is_some_and(|cores| !cores.is_empty())
+                        })
+                })
+            })
+        },
+    );
+    assert_eq!(metrics["interval_s"], 1);
+    let samples = metrics["samples"].as_array().unwrap();
+    assert!(samples.len() >= 3, "{samples:?}");
+    let last = samples.last().unwrap();
+    let shards = last["shards"].as_array().unwrap();
+    assert_eq!(shards.len(), 2, "{last}");
+    let names: Vec<&str> = shards.iter().filter_map(|s| s["name"].as_str()).collect();
+    assert_eq!(names, ["Caves", "Master"], "{last}");
+    for shard in shards {
+        let cores = shard["cores"].as_array().unwrap();
+        assert!(!cores.is_empty(), "{shard}");
+        let core_sum: f64 = cores
+            .iter()
+            .map(|core| core["cpu_pct"].as_f64().unwrap())
+            .sum();
+        assert!(
+            (shard["cpu_pct"].as_f64().unwrap() - core_sum).abs() < 0.01,
+            "{shard}"
+        );
+        let mut ids: Vec<u64> = cores
+            .iter()
+            .map(|core| core["core"].as_u64().unwrap())
+            .collect();
+        let sorted = ids.clone();
+        ids.sort();
+        assert_eq!(ids, sorted, "{shard}");
+    }
+    let cpu_sum: f64 = shards.iter().map(|s| s["cpu_pct"].as_f64().unwrap()).sum();
+    let rss_sum: u64 = shards.iter().map(|s| s["rss_kb"].as_u64().unwrap()).sum();
+    assert!(
+        (last["cpu_pct"].as_f64().unwrap() - cpu_sum).abs() < 0.01,
+        "{last}"
+    );
+    assert_eq!(last["rss_kb"].as_u64().unwrap(), rss_sum);
+
+    let (status, body) = serve.http("GET", "/api/logs?shard=Master&lines=50", None);
+    assert_eq!(status, 200, "{body}");
+    let lines = json_body(&body)["lines"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        lines.iter().any(|line| line
+            .as_str()
+            .is_some_and(|text| text.contains("fake-start"))),
+        "log lines: {lines:?}"
+    );
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["ok"], true);
+
+    let after_stop = wait_for_json(
+        &serve,
+        "/api/metrics?window=600",
+        Duration::from_secs(5),
+        |value| {
+            value["samples"]
+                .as_array()
+                .and_then(|samples| samples.last())
+                .is_some_and(|sample| {
+                    sample["shards"] == json!([])
+                        && sample["cpu_pct"].as_f64() == Some(0.0)
+                        && sample["rss_kb"].as_u64() == Some(0)
+                })
+        },
+    );
+    let last = after_stop["samples"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["shards"], json!([]));
+
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    let state = json_body(&body);
+    assert_eq!(state["running"], false);
+    assert_eq!(state["pids"], json!({}));
+    assert!(state["last_exit"].is_object(), "last_exit: {state}");
+    assert!(state["last_exit"]["code"].is_i64() || state["last_exit"]["signal"].is_i64());
+
+    let (status, body) = serve.http("GET", "/api/mods", None);
+    assert_eq!(status, 200, "{body}");
+    let mods = json_body(&body)["mods"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let test_mod = mods
+        .iter()
+        .find(|item| item["id"] == "12345")
+        .expect("fixture mod listed");
+    assert_eq!(test_mod["name"], "Test Mod");
+    assert!(test_mod["size_kb"].as_u64().is_some_and(|kb| kb > 0));
+    assert_eq!(test_mod["enabled"]["Master"], true);
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/mods/add",
+        Some(r#"{"id":"999","enable":true,"shard":"all"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["enabled"]["Master"], true);
+
+    let (_, body) = serve.http("GET", "/api/mods", None);
+    let mods = json_body(&body)["mods"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        mods.iter()
+            .any(|item| item["id"] == "999" && item["enabled"]["Master"] == true)
+    );
+
+    let (status, body) = serve.http(
+        "DELETE",
+        "/api/mods/999?purge_overrides=true&shard=all",
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["removed"], true);
+    let overrides =
+        fs::read_to_string(saves_root.join(CLUSTER).join("Master/modoverrides.lua")).unwrap();
+    assert!(!overrides.contains("[\"999\"]"), "{overrides}");
+
+    let (status, body) = serve.http("GET", "/api/plugins", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["plugins"], json!([]));
+    let (status, _) = serve.http("GET", "/api/plugins/unknown", None);
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn static_root_without_index_is_200_text() {
+    let fixture = Fixture::new("static");
+    let empty = fixture.root.join("empty-dist");
+    fs::create_dir_all(&empty).unwrap();
+    let serve = Serve::spawn(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &["--static-dir", empty.to_str().unwrap()],
+    );
+    let (status, body) = serve.http("GET", "/", None);
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("前端未构建"), "{body}");
+    let (status, headers) = serve.headers("GET", "/");
+    assert_eq!(status, 200);
+    assert_eq!(
+        headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+    assert_eq!(headers.get("pragma").map(String::as_str), Some("no-cache"));
+}
+
+#[test]
+fn static_root_serves_index_when_built() {
+    let fixture = Fixture::new("index");
+    let dist = fixture.root.join("dist");
+    fs::create_dir_all(&dist).unwrap();
+    fs::write(dist.join("index.html"), "<h1>console</h1>\n").unwrap();
+    let serve = Serve::spawn(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &["--static-dir", dist.to_str().unwrap()],
+    );
+    let (status, body) = serve.http("GET", "/", None);
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("console"), "{body}");
+    let (status, headers) = serve.headers("GET", "/");
+    assert_eq!(status, 200);
+    assert_eq!(
+        headers.get("cache-control").map(String::as_str),
+        Some("no-store")
+    );
+}
+
+#[test]
+fn static_cache_headers_by_path() {
+    let fixture = Fixture::new("cache");
+    let dist = fixture.root.join("dist");
+    fs::create_dir_all(dist.join("assets")).unwrap();
+    fs::write(dist.join("index.html"), "<h1>console</h1>\n").unwrap();
+    fs::write(dist.join("assets/app-1a2b3c4d.js"), "console.log(1)\n").unwrap();
+    fs::write(dist.join("icon.png"), b"png").unwrap();
+    fs::write(dist.join("app-1a2b3c4d.js"), "console.log(2)\n").unwrap();
+    let serve = Serve::spawn(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &["--static-dir", dist.to_str().unwrap()],
+    );
+
+    let (status, headers) = serve.headers("GET", "/assets/app-1a2b3c4d.js");
+    assert_eq!(status, 200);
+    let cache = headers
+        .get("cache-control")
+        .map(String::as_str)
+        .unwrap_or("");
+    assert!(cache.contains("immutable"), "{cache}");
+    assert!(cache.contains("max-age=31536000"), "{cache}");
+
+    let (status, headers) = serve.headers("GET", "/app-1a2b3c4d.js");
+    assert_eq!(status, 200);
+    let cache = headers
+        .get("cache-control")
+        .map(String::as_str)
+        .unwrap_or("");
+    assert!(cache.contains("immutable"), "{cache}");
+
+    let (status, headers) = serve.headers("GET", "/icon.png");
+    assert_eq!(status, 200);
+    assert_eq!(
+        headers.get("cache-control").map(String::as_str),
+        Some("public, max-age=300")
+    );
+}
+
+#[test]
+fn non_loopback_bind_logs_warn() {
+    let fixture = Fixture::new("bind");
+    let _spawn_guard = SERVE_SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let port = free_port();
+    let server = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        .arg("serve")
+        .arg("--dir")
+        .arg(fixture.server())
+        .arg("--bind")
+        .arg(format!("0.0.0.0:{port}"))
+        .arg("--saves-root")
+        .arg(fixture.saves_root())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let mut serve = Serve {
+        child: Some(server),
+        addr: SocketAddr::from(([127, 0, 0, 1], port)),
+    };
+    serve.wait_ready();
+    let stderr = serve.stop_capture();
+    assert!(stderr.contains("WARN"), "stderr: {stderr}");
+    assert!(stderr.contains("0.0.0.0"), "stderr: {stderr}");
+}
+
+fn saves_fixture(label: &str) -> Fixture {
+    let fixture = Fixture::new_bare(label);
+    for name in ["Cluster_A", "Cluster_B", "Cluster_C"] {
+        fixture.add_cluster(
+            name,
+            "[GAMEPLAY]\nmax_players = 6\n[NETWORK]\ntick_rate = 30\n",
+            &[("Master", true, "[SHARD]\nis_master = true\n")],
+        );
+    }
+    fixture
+}
+
+#[test]
+fn saves_list_apply_and_start_uses_active() {
+    let fixture = saves_fixture("saves");
+    let server = fixture.server();
+    let saves_root = fixture.saves_root();
+    let lib = server.join("bin64/lib64/dstjit");
+    let argv = lib.join("argv.txt");
+
+    {
+        let serve = Serve::spawn(&server, &saves_root, &["--history", "600"]);
+
+        let (status, body) = serve.http("GET", "/api/saves", None);
+        assert_eq!(status, 200, "{body}");
+        let saves = json_body(&body).as_array().cloned().unwrap_or_default();
+        assert_eq!(saves.len(), 3, "{saves:?}");
+        assert!(saves.iter().all(|save| save["active"] == false));
+        assert!(
+            saves
+                .iter()
+                .all(|save| save["shards"][0]["name"] == "Master")
+        );
+        let (status, _) = serve.http("GET", "/api/saves/active", None);
+        assert_eq!(status, 404);
+
+        let (status, body) = serve.http(
+            "POST",
+            "/api/server/start",
+            Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
+        );
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("select a save first"), "{body}");
+        assert!(!argv.exists(), "start before apply must not spawn");
+
+        let (status, body) = serve.http("POST", "/api/saves/Cluster_A/apply", Some("{}"));
+        assert_eq!(status, 200, "{body}");
+        let applied = json_body(&body);
+        assert_eq!(applied["active_cluster"], "Cluster_A");
+        assert_eq!(applied["restart_required"], false);
+
+        let (status, body) = serve.http("GET", "/api/saves/active", None);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(json_body(&body)["cluster"], "Cluster_A");
+
+        let (_, body) = serve.http("GET", "/api/saves", None);
+        let saves = json_body(&body).as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            saves.iter().filter(|save| save["active"] == true).count(),
+            1,
+            "{saves:?}"
+        );
+
+        let (status, body) = serve.http(
+            "POST",
+            "/api/server/start",
+            Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
+        );
+        assert_eq!(status, 200, "{body}");
+        let first_argv = wait_for_text_containing(&argv, "-cluster Cluster_A");
+        let line = first_argv
+            .lines()
+            .find(|line| line.contains("-cluster Cluster_A"))
+            .unwrap();
+        let conf_dir = arg_value(line, "-conf_dir").expect("conf_dir for custom saves-root");
+        assert!(!Path::new(conf_dir).is_absolute(), "{conf_dir}");
+        let resolved = PathBuf::from(std::env::var("HOME").unwrap())
+            .join(".klei")
+            .join(conf_dir)
+            .canonicalize()
+            .unwrap();
+        assert_eq!(resolved, saves_root.canonicalize().unwrap());
+        let cwd = wait_for_text_containing(&lib.join("cwd.txt"), "bin64");
+        assert_eq!(
+            PathBuf::from(cwd.lines().last().unwrap())
+                .canonicalize()
+                .unwrap(),
+            server.join("bin64").canonicalize().unwrap()
+        );
+        let (_, body) = serve.http("GET", "/api/saves", None);
+        let saves = json_body(&body).as_array().cloned().unwrap_or_default();
+        let active = saves
+            .iter()
+            .find(|save| save["cluster"] == "Cluster_A")
+            .unwrap();
+        assert_eq!(active["active"], true);
+        assert_eq!(active["running"], true);
+
+        let (status, body) = serve.http("POST", "/api/saves/Cluster_B/apply", Some("{}"));
+        assert_eq!(status, 200, "{body}");
+        let applied = json_body(&body);
+        assert_eq!(applied["active_cluster"], "Cluster_B");
+        assert_eq!(applied["restart_required"], true);
+        assert!(
+            applied["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("restart")),
+            "{applied}"
+        );
+
+        let (status, _) = serve.http(
+            "POST",
+            "/api/server/stop",
+            Some(r#"{"graceful":true,"timeout_s":2}"#),
+        );
+        assert_eq!(status, 200);
+
+        let (status, body) = serve.http(
+            "POST",
+            "/api/server/start",
+            Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
+        );
+        assert_eq!(status, 200, "{body}");
+        let argv_text = wait_for_text_containing(&argv, "-cluster Cluster_B");
+        let line = argv_text
+            .lines()
+            .find(|line| line.contains("-cluster Cluster_B"))
+            .unwrap();
+        assert_eq!(arg_value(line, "-cluster"), Some("Cluster_B"));
+        assert!(!Path::new(arg_value(line, "-conf_dir").unwrap()).is_absolute());
+        let (status, _) = serve.http(
+            "POST",
+            "/api/server/stop",
+            Some(r#"{"graceful":true,"timeout_s":2}"#),
+        );
+        assert_eq!(status, 200);
+    }
+
+    // 重启 serve 后 active 仍然保持。
+    let serve = Serve::spawn(&server, &saves_root, &["--history", "600"]);
+    let (status, body) = serve.http("GET", "/api/saves/active", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["cluster"], "Cluster_B");
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let argv_text = wait_for_text_containing(&argv, "-cluster Cluster_B");
+    assert!(
+        argv_text
+            .lines()
+            .any(|line| line.contains("-cluster Cluster_B"))
+    );
+    let _ = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"graceful":true,"timeout_s":2}"#),
+    );
+}
+
+#[test]
+fn spawn_uses_bin64_cwd_and_omits_conf_dir_for_default_saves_root() {
+    let fixture = Fixture::new_bare("defaultsaves");
+    let home = fixture.root.join("home");
+    let cluster = home.join(".klei/DoNotStarveTogether/Cluster_Default");
+    fs::create_dir_all(cluster.join("Master")).unwrap();
+    fs::write(
+        cluster.join("cluster.ini"),
+        "[SHARD]\nshard_enabled = true\n",
+    )
+    .unwrap();
+    fs::write(
+        cluster.join("Master/server.ini"),
+        "[SHARD]\nis_master = true\n",
+    )
+    .unwrap();
+    let server = fixture.server();
+    let serve = Serve::spawn_no_saves(&server, &[], &[("HOME", home.to_str().unwrap())]);
+    let (status, body) = serve.http("POST", "/api/saves/Cluster_Default/apply", Some("{}"));
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let lib = server.join("bin64/lib64/dstjit");
+    let argv = wait_for_text_containing(&lib.join("argv.txt"), "-cluster Cluster_Default");
+    let line = argv
+        .lines()
+        .find(|line| line.contains("-cluster Cluster_Default"))
+        .unwrap();
+    assert!(arg_value(line, "-conf_dir").is_none(), "{line}");
+    let cwd = wait_for_text_containing(&lib.join("cwd.txt"), "bin64");
+    assert_eq!(
+        PathBuf::from(cwd.lines().last().unwrap())
+            .canonicalize()
+            .unwrap(),
+        server.join("bin64").canonicalize().unwrap()
+    );
+    let _ = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"graceful":true,"timeout_s":2}"#),
+    );
+}
+
+#[test]
+fn serve_creates_console_fifo_relays_cmd_and_cleans_up() {
+    let fixture = Fixture::new_bare("consolefifo");
+    fixture.add_cluster(
+        "Cluster_Fifo",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[("Master", true, "[SHARD]\nis_master = true\n")],
+    );
+    let server = fixture.server();
+    let entry = server.join("bin64").join(ENTRY);
+    fs::write(
+        &entry,
+        "#!/bin/sh\n\
+         while IFS= read -r line; do echo \"$line\" >> \"$(dirname \"$DSTJIT_CONFIG\")/stdin.txt\"; done\n",
+    )
+    .unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let serve = Serve::spawn(&server, &fixture.saves_root(), &[]);
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Fifo/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let lib = server.join("bin64/lib64/dstjit");
+    let fifo = lib.join("console.Cluster_Fifo.Master");
+    let channel = wait_for_json(
+        &serve,
+        "/api/console/shards",
+        Duration::from_secs(5),
+        |value| {
+            value["shards"]
+                .as_array()
+                .and_then(|shards| shards.first())
+                .is_some_and(|shard| shard["channel_ready"] == true)
+        },
+    );
+    assert_eq!(channel["shards"][0]["channel_ready"], true);
+    assert!(fifo.exists(), "fifo missing: {}", fifo.display());
+    assert!(fs::metadata(&fifo).unwrap().file_type().is_fifo());
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"hello from fifo","shard":"master","wait":false}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let stdin_text = wait_for_text_containing(&lib.join("stdin.txt"), "hello from fifo");
+    assert!(stdin_text.contains("hello from fifo"), "{stdin_text}");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["shards"], json!(["Master"]));
+    assert!(!fifo.exists(), "fifo not cleaned: {}", fifo.display());
+    let (status, body) = serve.http("GET", "/api/console/shards", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["shards"][0]["channel_ready"], false);
+}
+
+#[test]
+fn serve_refuses_foreign_fifo_and_does_not_delete_it() {
+    let fixture = Fixture::new_bare("consoleforeign");
+    fixture.add_cluster(
+        "Cluster_Foreign",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[("Master", true, "[SHARD]\nis_master = true\n")],
+    );
+    let server = fixture.server();
+    let lib = server.join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    let fifo = lib.join("console.Cluster_Foreign.Master");
+    let owner = PathBuf::from(format!("{}.owner", fifo.display()));
+    mkfifo(&fifo);
+    fs::write(&owner, std::process::id().to_string()).unwrap();
+
+    let serve = Serve::spawn(&server, &fixture.saves_root(), &[]);
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Foreign/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("console channel"), "{body}");
+    assert!(fifo.exists(), "foreign fifo was deleted");
+    assert!(owner.exists(), "foreign owner file was deleted");
+}
+
+const CLUSTER_INI: &str = "; cluster comment\n[GAMEPLAY]\nmax_players = 6\npvp = false\nunknown_key = keep me\n[NETWORK]\ntick_rate = 30\ncluster_password = secret  # inline\n[SHARD]\nshard_enabled = true\ncluster_key = abc\n";
+const SERVER_INI: &str = "; shard comment\n[SHARD]\nis_master = true\nbind_ip = 0.0.0.0\nunknown_shard = keep\n[ACCOUNT]\nencode_user_path = false\n";
+
+#[test]
+fn ini_preservation_and_negative_cases() {
+    let fixture = Fixture::new_bare("ini");
+    fixture.add_cluster("Cluster_A", CLUSTER_INI, &[("Master", true, SERVER_INI)]);
+    let overrides = fixture
+        .saves_root()
+        .join("Cluster_A/Master/modoverrides.lua");
+    fs::write(
+        &overrides,
+        "return {\n  [\"12345\"] = { enabled = true, configuration_options = { x = 1 } },\n}\n",
+    )
+    .unwrap();
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let cluster_ini = fixture.saves_root().join("Cluster_A/cluster.ini");
+    let server_ini = fixture.saves_root().join("Cluster_A/Master/server.ini");
+
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/schema", None);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        json_body(&body)["fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|field| field["key"] == "max_players"))
+    );
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/values", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["values"]["max_players"], 6);
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_A/values",
+        Some(r#"{"values":{"max_players":10,"pvp":true}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let written = json_body(&body);
+    assert_eq!(written["restart_required"], true);
+    let backup = written["backup"].as_str().unwrap();
+    assert!(
+        backup.contains(".bak.") && Path::new(backup).exists(),
+        "{backup}"
+    );
+    let expected = CLUSTER_INI
+        .replace("max_players = 6", "max_players = 10")
+        .replace("pvp = false", "pvp = true");
+    assert_eq!(fs::read_to_string(&cluster_ini).unwrap(), expected);
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/values", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["values"]["max_players"], 10);
+
+    for (body, needle) in [
+        (r#"{"values":{"cluster_key":"changed"}}"#, "只读"),
+        (r#"{"values":{"max_players":0}}"#, "max_players"),
+        (r#"{"values":{"tick_rate":1000}}"#, "tick_rate"),
+        (r#"{"values":{"cluster_password":"new"}}"#, "confirm"),
+    ] {
+        let before = fs::read_to_string(&cluster_ini).unwrap();
+        let (status, body) = serve.http("PUT", "/api/saves/Cluster_A/values", Some(body));
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains(needle), "{body}");
+        assert_eq!(fs::read_to_string(&cluster_ini).unwrap(), before);
+    }
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_A/values",
+        Some(r#"{"values":{"cluster_password":"new"},"confirm":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let text = fs::read_to_string(&cluster_ini).unwrap();
+    assert!(text.contains("cluster_password = new  # inline"), "{text}");
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_A/Master/values",
+        Some(r#"{"values":{"bind_ip":"127.0.0.1","encode_user_path":true}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        fs::read_to_string(&server_ini).unwrap(),
+        SERVER_INI
+            .replace("bind_ip = 0.0.0.0", "bind_ip = 127.0.0.1")
+            .replace("encode_user_path = false", "encode_user_path = true")
+    );
+
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/Master/schema", None);
+    assert_eq!(status, 200, "{body}");
+    assert!(json_body(&body)["fields"].as_array().is_some_and(|fields| {
+        fields
+            .iter()
+            .any(|field| field["key"] == "mod:12345:enabled")
+    }));
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/Master/values", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["values"]["mod:12345:enabled"], true);
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_A/Master/values",
+        Some(r#"{"values":{"mod:12345:enabled":false}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let text = fs::read_to_string(&overrides).unwrap();
+    assert!(text.contains("enabled = false"), "{text}");
+    assert!(text.contains("configuration_options = { x = 1 }"), "{text}");
+
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/Master/schema", None);
+    assert_eq!(status, 200, "{body}");
+    let schema = json_body(&body);
+    assert!(
+        schema["fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|field| field["key"] == "bind_ip"))
+    );
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_A/Master/values", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["values"]["bind_ip"], "127.0.0.1");
+}
+
+#[test]
+fn dstjit_json_config_api_validates_paths_and_preserves_unknown_keys() {
+    let fixture = Fixture::new_bare("configapi");
+    fixture.add_cluster(
+        "Cluster_A",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[("Master", true, "[SHARD]\nis_master = true\n")],
+    );
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    let config = lib.join("dstjit.json");
+    fs::write(
+        &config,
+        r#"{"lua_vm_type":"jit","disable_jit_when_server":false,"log_level":"info","custom_keep":7}"#,
+    )
+    .unwrap();
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+
+    let (status, body) = serve.http("GET", "/api/config/schema", None);
+    assert_eq!(status, 200, "{body}");
+    let schema = json_body(&body);
+    let keys: Vec<&str> = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|field| field["key"].as_str())
+        .collect();
+    for key in [
+        "steamcmd",
+        "server_dir",
+        "saves_root",
+        "lua_vm_type",
+        "disable_jit_when_server",
+        "disable_game_scripts_zip",
+        "fail_safe",
+        "log_level",
+        "signatures",
+        "sentinel_dir",
+        "relocations",
+    ] {
+        assert!(keys.contains(&key), "missing {key}: {keys:?}");
+    }
+    for field in schema["fields"].as_array().unwrap() {
+        for key in ["label", "help"] {
+            let text = field[key].as_str().unwrap_or("");
+            assert!(
+                !text.contains("上游"),
+                "user-facing text contains 上游: {text}"
+            );
+            let lower = text.to_ascii_lowercase();
+            for banned in ["bent", "fde", "pattern", "签名", "接管"] {
+                assert!(
+                    !lower.contains(banned),
+                    "user-facing text contains {banned}: {text}"
+                );
+            }
+        }
+    }
+
+    let (status, body) = serve.http("GET", "/api/config", None);
+    assert_eq!(status, 200, "{body}");
+    let current = json_body(&body);
+    assert_eq!(current["exists"], true);
+    assert_eq!(current["values"]["log_level"], "info");
+    assert_eq!(current["values"]["lua_vm_type"], "jit");
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"log_level":"debug"}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let result = json_body(&body);
+    assert_eq!(result["written"], json!(["log_level"]));
+    let backup = result["backup"].as_str().unwrap();
+    assert!(
+        backup.contains(".bak.") && Path::new(backup).exists(),
+        "{backup}"
+    );
+    let value: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(value["log_level"], "debug");
+    assert_eq!(value["custom_keep"], 7);
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"steamcmd":"/definitely/not/here/steamcmd"}}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.contains("steamcmd") && body.contains("路径不存在"),
+        "{body}"
+    );
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"server_dir":"/definitely/not/here/server"}}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("server_dir"), "{body}");
+
+    let server_dir = fixture.server();
+    let body = serde_json::to_string(&json!({
+        "values": { "server_dir": server_dir.to_string_lossy() }
+    }))
+    .unwrap();
+    let (status, body) = serve.http("PUT", "/api/config", Some(&body));
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"relocations":{"a.lua":"b.lua"}}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(value["relocations"]["a.lua"], "b.lua");
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"log_level":"nope"}}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    let (status, body) = serve.http("PUT", "/api/config", Some(r#"{"values":{"unknown":"x"}}"#));
+    assert_eq!(status, 400, "{body}");
+}
+
+#[test]
+fn cli_help_has_no_saves_or_config_commands() {
+    let top = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        .arg("--help")
+        .output()
+        .expect("dstjit --help");
+    let top = String::from_utf8_lossy(&top.stdout).into_owned();
+    for banned in ["saves", "存档", "config/schema", "/api/config"] {
+        assert!(
+            !top.contains(banned),
+            "top-level help contains {banned}: {top}"
+        );
+    }
+    assert!(
+        !top.lines()
+            .any(|line| line.trim_start().starts_with("saves"))
+    );
+
+    for cmd in [
+        "mod",
+        "run",
+        "cmd",
+        "steam",
+        "install",
+        "uninstall",
+        "status",
+        "doctor",
+        "sign",
+        "verify",
+        "check",
+        "engine",
+        "exports",
+        "reset-sentinel",
+        "plan",
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+            .arg(cmd)
+            .arg("--help")
+            .output()
+            .expect("subcommand help");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        for banned in ["saves", "存档", "config/schema", "/api/config"] {
+            assert!(
+                !text.contains(banned),
+                "{cmd} --help contains {banned}: {text}"
+            );
+        }
+    }
+
+    let unknown = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        .arg("saves")
+        .arg("--help")
+        .output()
+        .expect("unknown subcommand");
+    assert!(!unknown.status.success());
+}
+
+#[test]
+fn console_shards_logs_and_cmd_contract() {
+    let fixture = Fixture::new_bare("consolecmd");
+    fixture.add_cluster(
+        "Cluster_Multi",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[
+            ("Master", true, "[SHARD]\nis_master = true\n"),
+            ("Caves", false, "[SHARD]\nis_master = false\n"),
+        ],
+    );
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    let master_fifo = lib.join("console.Cluster_Multi.Master");
+    let caves_fifo = lib.join("console.Cluster_Multi.Caves");
+    let master_log = lib.join("DSTJIT_Cluster_Multi_Master.log");
+
+    let (status, body) = serve.http("POST", "/api/saves/Cluster_Multi/apply", Some("{}"));
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = serve.http("GET", "/api/console/shards", None);
+    assert_eq!(status, 200, "{body}");
+    let listing = json_body(&body);
+    assert_eq!(listing["cluster"], "Cluster_Multi");
+    let shards = listing["shards"].as_array().unwrap();
+    assert_eq!(shards.len(), 2);
+    assert!(shards.iter().all(|shard| shard["channel_ready"] == false));
+    assert!(shards.iter().all(|shard| shard["log_exists"] == false));
+    assert!(
+        shards
+            .iter()
+            .find(|shard| shard["name"] == "Master")
+            .is_some_and(|shard| shard["log_path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("DSTJIT_Cluster_Multi_Master.log")))
+    );
+
+    let (status, body) = serve.http("GET", "/api/logs?shard=Master&lines=50", None);
+    assert_eq!(status, 200, "{body}");
+    let logs = json_body(&body);
+    assert_eq!(logs["cluster"], "Cluster_Multi");
+    assert_eq!(logs["shard"], "Master");
+    assert!(
+        logs["path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with(".log"))
+    );
+    assert_eq!(logs["lines"], json!([]));
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"c_save()","shard":"Caves"}"#),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(json_body(&body)["error"], "console channel not found");
+    assert_eq!(json_body(&body)["shard"], "Caves");
+
+    mkfifo(&master_fifo);
+    let (status, body) = serve.http("GET", "/api/console/shards", None);
+    assert_eq!(status, 200, "{body}");
+    let shards = json_body(&body)["shards"].as_array().cloned().unwrap();
+    let master = shards
+        .iter()
+        .find(|shard| shard["name"] == "Master")
+        .unwrap();
+    let caves = shards
+        .iter()
+        .find(|shard| shard["name"] == "Caves")
+        .unwrap();
+    assert_eq!(master["channel_ready"], true);
+    assert_eq!(caves["channel_ready"], false);
+
+    let reader = read_fifo_once(master_fifo.clone());
+    thread::sleep(Duration::from_millis(100));
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"c_save()","shard":"master","wait":false}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let result = json_body(&body);
+    assert_eq!(result["error"], Value::Null);
+    assert_eq!(result["sent"][0]["shard"], "Master");
+    assert_eq!(result["sent"][0]["ok"], true);
+    assert_eq!(reader.join().unwrap(), "c_save()\n");
+
+    mkfifo(&caves_fifo);
+    let master_reader = read_fifo_once(master_fifo.clone());
+    let caves_reader = read_fifo_once(caves_fifo.clone());
+    thread::sleep(Duration::from_millis(100));
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"c_save()","shard":"all"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let result = json_body(&body);
+    let sent = result["sent"].as_array().cloned().unwrap();
+    assert_eq!(sent.len(), 2, "{result}");
+    assert_eq!(master_reader.join().unwrap(), "c_save()\n");
+    assert_eq!(caves_reader.join().unwrap(), "c_save()\n");
+
+    fs::write(&master_log, "old line\n").unwrap();
+    let (status, body) = serve.http("GET", "/api/logs?shard=Master&lines=1", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["lines"], json!(["old line"]));
+
+    let fifo_for_reader = master_fifo.clone();
+    let log_for_reader = master_log.clone();
+    let responder = thread::spawn(move || {
+        let mut fifo = std::fs::OpenOptions::new()
+            .read(true)
+            .open(&fifo_for_reader)
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(&mut fifo), &mut line)
+            .expect("read command");
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log_for_reader)
+            .unwrap();
+        log.write_all(line.as_bytes()).unwrap();
+    });
+    thread::sleep(Duration::from_millis(100));
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"c_save()","shard":"master","wait":true,"timeout_ms":3000}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let result = json_body(&body);
+    assert_eq!(result["sent"][0]["lines"], json!(["c_save()"]));
+    responder.join().unwrap();
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"   ","shard":"master"}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+}
+
+#[test]
+fn start_stop_shard_granularity_contract() {
+    let fixture = Fixture::new_bare("shardgranularity");
+    fixture.add_cluster(
+        "Cluster_Shards",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[
+            ("Master", true, "[SHARD]\nis_master = true\n"),
+            ("Caves", false, "[SHARD]\nis_master = false\n"),
+        ],
+    );
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = serve.http("POST", "/api/saves/Cluster_Shards/apply", Some("{}"));
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master","Caves"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let started = json_body(&body);
+    assert_eq!(started["shards"], json!(["Master", "Caves"]));
+    assert_eq!(started["pids"].as_object().unwrap().len(), 2);
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"shards":["Caves"],"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let stopped = json_body(&body);
+    assert_eq!(stopped["shards"], json!(["Caves"]));
+    assert_eq!(stopped["last_exit"], Value::Null);
+    let (_, body) = serve.http("GET", "/api/state", None);
+    let state = json_body(&body);
+    assert_eq!(state["running"], true);
+    assert!(state["pids"]["Master"].as_u64().is_some());
+    assert!(state["pids"].get("Caves").is_none(), "{state}");
+    assert_eq!(state["last_exit"], Value::Null);
+
+    // 已停的 shard 再停一次是幂等的。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"shards":["Caves"],"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["shards"], json!([]));
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"shards":["Master"],"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let stopped = json_body(&body);
+    assert_eq!(stopped["shards"], json!(["Master"]));
+    assert!(stopped["last_exit"].is_object(), "{stopped}");
+    let (_, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(json_body(&body)["running"], false);
+
+    // 非法选择：缺 master / 空数组 / 未知名字 / 重复名字。
+    for body in [
+        r#"{"vm":"jit","shards":["Caves"],"skip_sign":true}"#,
+        r#"{"vm":"jit","shards":[],"skip_sign":true}"#,
+        r#"{"vm":"jit","shards":["Master","Nope"],"skip_sign":true}"#,
+        r#"{"vm":"jit","shards":["Master","Master"],"skip_sign":true}"#,
+    ] {
+        let (status, response) = serve.http("POST", "/api/server/start", Some(body));
+        assert_eq!(status, 400, "{body} -> {response}");
+        assert!(response.contains("候选"), "{response}");
+    }
+
+    // 旧字段 shard 仍然兼容：master 只拉起 Master。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shard":"master","skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let started = json_body(&body);
+    assert_eq!(started["shards"], json!(["Master"]));
+    assert_eq!(started["pids"].as_object().unwrap().len(), 1);
+
+    let (status, body) = serve.http("POST", "/api/server/stop", Some(r#"{"shards":["Nope"]}"#));
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("候选"), "{body}");
+
+    // 空 stop shards 等价于全部。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"shards":[],"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["shards"], json!(["Master"]));
+    assert!(json_body(&body)["last_exit"].is_object());
+}
+
+fn players_fixture(label: &str) -> Fixture {
+    let fixture = Fixture::new_bare(label);
+    fixture.add_cluster(
+        "Cluster_Players",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[
+            ("Master", true, "[SHARD]\nis_master = true\n"),
+            ("Caves", false, "[SHARD]\nis_master = false\n"),
+        ],
+    );
+    fixture
+}
+
+#[test]
+fn players_aggregate_resolve_give_kick_and_errors() {
+    let fixture = players_fixture("players");
+    install_entry_script(
+        &fixture.server(),
+        r#"#!/bin/sh
+shard="$2"
+case "$shard" in
+  Master)
+    players='[{"userid":"KU_master","name":"Alice","prefab":"wilson","admin":false,"onworld":true},{"userid":"KU_both","name":"Both","prefab":"wickerbottom","admin":false,"onworld":true}]'
+    give_result='ERR_PLAYER'
+    kick_result='ERR_PLAYER'
+    ;;
+  Caves)
+    players='[{"userid":"KU_caves","name":"Bob","prefab":"wx78","admin":true,"onworld":true},{"userid":"KU_both","name":"Both","prefab":"wickerbottom","admin":false,"onworld":true},{"userid":"OU_76561198102028156","name":"Owner","prefab":"willow","admin":false,"onworld":true}]'
+    give_result='OK'
+    kick_result='OK'
+    ;;
+esac
+give_count=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$DSTJIT_LOG_PATH.cmds"
+  case "$line" in
+    *DSTJIT_PLAYERS*) printf '%s\n' "DSTJIT_PLAYERS $players" >> "$DSTJIT_LOG_PATH" ;;
+    *DSTJIT_GIVE*)
+      give_count=$((give_count + 1))
+      if [ "$shard" = "Caves" ] && [ "$give_count" -gt 1 ]; then result='PARTIAL 2/3'; else result="$give_result"; fi
+      printf '%s\n' "DSTJIT_GIVE $result" >> "$DSTJIT_LOG_PATH" ;;
+    *DSTJIT_KICK*) printf '%s\n' "DSTJIT_KICK $kick_result" >> "$DSTJIT_LOG_PATH" ;;
+  esac
+done
+"#,
+    );
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = serve.http("POST", "/api/saves/Cluster_Players/apply", Some("{}"));
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master","Caves"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    let master_cmds = lib.join("DSTJIT_Cluster_Players_Master.log.cmds");
+    let caves_cmds = lib.join("DSTJIT_Cluster_Players_Caves.log.cmds");
+
+    let (status, body) = serve.http("GET", "/api/players", None);
+    assert_eq!(status, 200, "{body}");
+    let players = json_body(&body);
+    assert_eq!(players["shards"], json!(["Caves", "Master"]));
+    assert_eq!(players["errors"], json!([]));
+    let list = players["players"].as_array().unwrap();
+    assert_eq!(list.len(), 5, "{players}");
+    for player in list {
+        assert!(player["shard"].as_str().is_some(), "{player}");
+    }
+    assert!(
+        list.iter()
+            .any(|player| player["userid"] == "KU_master" && player["shard"] == "Master")
+    );
+    assert!(
+        list.iter()
+            .any(|player| player["userid"] == "KU_caves" && player["shard"] == "Caves")
+    );
+    assert!(
+        list.iter()
+            .any(|player| player["userid"] == "OU_76561198102028156" && player["shard"] == "Caves")
+    );
+
+    let (status, body) = serve.http("GET", "/api/players?shard=Master", None);
+    assert_eq!(status, 200, "{body}");
+    let single = json_body(&body);
+    assert_eq!(single["shard"], "Master");
+    assert!(
+        single["players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|player| player["shard"] == "Master")
+    );
+
+    // 提示 shard 写错，后端仍按玩家实际所在 shard 发到 Caves；OU_ 前缀必须通过白名单。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/give",
+        Some(
+            r#"{"userid":"OU_76561198102028156","prefab":"goldnugget","count":1,"shard":"Master"}"#,
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let given = json_body(&body);
+    assert_eq!(given["result"], "OK");
+    assert_eq!(given["shard"], "Caves");
+    assert_eq!(given["prefab"], "goldnugget");
+    let caves_cmd_log = wait_for_text_containing(&caves_cmds, "DSTJIT_GIVE");
+    assert!(caves_cmd_log.contains("DSTJIT_GIVE"));
+    let master_cmd_log = fs::read_to_string(&master_cmds).unwrap_or_default();
+    assert!(
+        !master_cmd_log.contains("DSTJIT_GIVE"),
+        "give must not hit Master"
+    );
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/give",
+        Some(r#"{"userid":"KU_caves","prefab":"axe","count":3}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["result"], "PARTIAL 2/3");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/give",
+        Some(r#"{"userid":"KU_master","prefab":"axe","count":1,"shard":"Master"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let given = json_body(&body);
+    assert_eq!(given["result"], "ERR_PLAYER");
+    assert_eq!(given["shard"], "Master");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/kick",
+        Some(r#"{"userid":"OU_76561198102028156","shard":"Master"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let kicked = json_body(&body);
+    assert_eq!(kicked["result"], "OK");
+    assert_eq!(kicked["shard"], "Caves");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/kick",
+        Some(r#"{"userid":"KU_master","shard":"Master"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let kicked = json_body(&body);
+    assert_eq!(kicked["result"], "ERR_PLAYER");
+    assert_eq!(kicked["shard"], "Master");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/give",
+        Some(r#"{"userid":"KU_none","prefab":"axe","count":1}"#),
+    );
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(json_body(&body)["error"], "player not found in any shard");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/players/give",
+        Some(r#"{"userid":"KU_both","prefab":"axe","count":1}"#),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(json_body(&body)["shards"], json!(["Caves", "Master"]));
+
+    for payload in [
+        r#"{"userid":"","prefab":"axe","count":1}"#,
+        r#"{"userid":"KU_x","prefab":"axe","count":"1"}"#,
+        r#"{"userid":"KU_x","prefab":"axe","count":0}"#,
+        r#"{"userid":"KU_x","prefab":"axe","count":65}"#,
+    ] {
+        let (status, body) = serve.http("POST", "/api/players/give", Some(payload));
+        assert_eq!(status, 400, "{payload} -> {body}");
+    }
+}
+
+#[test]
+fn players_aggregate_reports_missing_channel() {
+    let fixture = players_fixture("playersmissing");
+    install_entry_script(
+        &fixture.server(),
+        r#"#!/bin/sh
+if [ "$2" = "Master" ]; then players='[{"userid":"KU_master","name":"Alice","prefab":"wilson","admin":false,"onworld":true}]'; else players='[]'; fi
+while IFS= read -r line; do
+  case "$line" in *DSTJIT_PLAYERS*) printf '%s\n' "DSTJIT_PLAYERS $players" >> "$DSTJIT_LOG_PATH" ;; esac
+done
+"#,
+    );
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Players/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master","Caves"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    fs::remove_file(lib.join("console.Cluster_Players.Caves")).unwrap();
+
+    let (status, body) = serve.http("GET", "/api/players", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["players"].as_array().unwrap().len(), 1);
+    let errors = value["errors"].as_array().unwrap();
+    assert!(
+        errors.iter().any(|error| error["shard"] == "Caves"
+            && error["error"] == "console channel not found"),
+        "{value}"
+    );
+}
+
+#[test]
+fn players_timeout_returns_504() {
+    let fixture = players_fixture("playerstimeout");
+    install_entry_script(
+        &fixture.server(),
+        "#!/bin/sh\nwhile IFS= read -r line; do :; done\n",
+    );
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Players/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = serve.http("GET", "/api/players?shard=Master", None);
+    assert_eq!(status, 504, "{body}");
+    assert_eq!(json_body(&body)["marker"], "DSTJIT_PLAYERS");
+}
+
+#[test]
+fn items_api_reads_catalog_and_reports_missing() {
+    let fixture = Fixture::new_bare("items");
+    let catalog = fixture.root.join("items.json");
+    fs::write(
+        &catalog,
+        r#"{"items":[{"prefab":"axe","name_en":"Axe","name_zh":"斧头","icon":"axe","atlas":"inventoryimages","uv":[0,0,1,1]},{"prefab":"torch","name_en":"Torch","name_zh":"火炬","icon":"torch","atlas":"inventoryimages","uv":[0,0,1,1]}]}"#,
+    )
+    .unwrap();
+    let serve = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[("DSTJIT_ITEMS_CATALOG", catalog.to_str().unwrap())],
+    );
+    let (status, body) = serve.http("GET", "/api/items", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["count"], 2);
+    assert_eq!(value["items"][0]["prefab"], "axe");
+
+    let missing = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[(
+            "DSTJIT_ITEMS_CATALOG",
+            "/definitely/not/here/items_catalog.json",
+        )],
+    );
+    let (status, body) = missing.http("GET", "/api/items", None);
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("items catalog"), "{body}");
+
+    let default = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = default.http("GET", "/api/items", None);
+    assert_eq!(status, 200, "{body}");
+    assert!(json_body(&body)["count"].as_u64().is_some_and(|n| n > 1000));
+}
+
+#[test]
+fn connect_info_uses_ini_and_advertise_ip() {
+    let fixture = Fixture::new_bare("connect");
+    fixture.add_cluster(
+        "Cluster_Connect",
+        "[GAMEPLAY]\nmax_players = 8\n[NETWORK]\ncluster_name = My World\n",
+        &[(
+            "Master",
+            true,
+            "[SHARD]\nis_master = true\nmaster_port = 11001\n",
+        )],
+    );
+    fixture.add_cluster(
+        "Cluster_Fallback",
+        "[GAMEPLAY]\n",
+        &[("Master", true, "[SHARD]\nis_master = true\n")],
+    );
+    let serve = Serve::spawn(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &["--advertise-ip", "192.168.1.10"],
+    );
+
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Connect/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http("GET", "/api/connect", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["cluster"], "Cluster_Connect");
+    assert_eq!(value["world_name"], "My World");
+    assert_eq!(value["ip"], "192.168.1.10");
+    assert_eq!(value["port"], 11001);
+    assert_eq!(value["command"], "c_connect(\"192.168.1.10\", 11001)");
+    assert_eq!(value["max_players"], 8);
+    assert_eq!(value["shard"], "Master");
+
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Fallback/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http("GET", "/api/connect", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["world_name"], "Cluster_Fallback");
+    assert_eq!(value["port"], 10998);
+    assert_eq!(value["max_players"], 6);
+}
+
+#[test]
+fn schedules_crud_preview_and_persistence() {
+    let fixture = Fixture::new_bare("schedules");
+    fixture.add_cluster(
+        "Cluster_Sched",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[("Master", true, "[SHARD]\nis_master = true\n")],
+    );
+    let server = fixture.server();
+    let saves_root = fixture.saves_root();
+    {
+        let serve = Serve::spawn(&server, &saves_root, &[]);
+        let (status, body) = serve.http(
+            "POST",
+            "/api/schedules",
+            Some(
+                r#"{"name":"每天凌晨存档","cron":"0 4 * * *","script":"c_save()","target":{"shard":"master"},"enabled":true}"#,
+            ),
+        );
+        assert_eq!(status, 200, "{body}");
+        let created = json_body(&body);
+        let id = created["id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("sch_"), "{created}");
+        assert_eq!(id.len(), 12, "{created}");
+        assert_eq!(created["type"], "lua");
+        assert!(created["next_run"].as_i64().is_some_and(|t| t > 0));
+        assert_eq!(created["last_run"], Value::Null);
+
+        let (status, body) = serve.http("GET", "/api/schedules", None);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(json_body(&body)["schedules"].as_array().unwrap().len(), 1);
+
+        let (status, body) = serve.http(
+            "PUT",
+            &format!("/api/schedules/{id}"),
+            Some(r#"{"name":"改名","cron":"*/5 * * * *","enabled":false}"#),
+        );
+        assert_eq!(status, 200, "{body}");
+        let updated = json_body(&body);
+        assert_eq!(updated["name"], "改名");
+        assert_eq!(updated["cron"], "*/5 * * * *");
+        assert_eq!(updated["enabled"], false);
+        assert_eq!(updated["next_run"], Value::Null);
+        assert!(updated["updated_at"].as_i64().is_some());
+
+        let (status, body) = serve.http(
+            "PUT",
+            &format!("/api/schedules/{id}"),
+            Some(r#"{"enabled":true}"#),
+        );
+        assert_eq!(status, 200, "{body}");
+        let updated = json_body(&body);
+        assert_eq!(updated["enabled"], true);
+        assert!(updated["next_run"].as_i64().is_some_and(|t| t > 0));
+        assert_eq!(updated["script"], "c_save()");
+
+        for payload in [
+            r#"{"name":"bad","cron":"not a cron","script":"c_save()","target":{"shard":"master"}}"#,
+            r#"{"name":"bad","cron":"","script":"c_save()","target":{"shard":"master"}}"#,
+            r#"{"name":"bad","cron":"0 4 * * *","script":"c_save()","target":{"shard":"master"},"type":"shell"}"#,
+            r#"{"name":"","cron":"0 4 * * *","script":"c_save()","target":{"shard":"master"}}"#,
+        ] {
+            let (status, body) = serve.http("POST", "/api/schedules", Some(payload));
+            assert_eq!(status, 400, "{payload} -> {body}");
+        }
+
+        let (status, body) = serve.http(
+            "GET",
+            "/api/schedules/preview?cron=0%204%20*%20*%20*&count=3",
+            None,
+        );
+        assert_eq!(status, 200, "{body}");
+        let next = json_body(&body)["next"].as_array().cloned().unwrap();
+        assert_eq!(next.len(), 3);
+        let times: Vec<i64> = next.iter().map(|t| t.as_i64().unwrap()).collect();
+        assert!(times[0] < times[1] && times[1] < times[2], "{times:?}");
+
+        let (status, _) = serve.http(
+            "GET",
+            "/api/schedules/preview?cron=*%20*%20*%20*&count=11",
+            None,
+        );
+        assert_eq!(status, 400);
+        let (status, body) = serve.http("GET", "/api/schedules/preview?cron=bad&count=3", None);
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(json_body(&body)["error"], "invalid cron");
+
+        let (status, _) = serve.http("DELETE", &format!("/api/schedules/{id}"), None);
+        assert_eq!(status, 200);
+        let (_, body) = serve.http("GET", "/api/schedules", None);
+        assert_eq!(json_body(&body)["schedules"].as_array().unwrap().len(), 0);
+
+        let (status, body) = serve.http(
+            "POST",
+            "/api/schedules",
+            Some(
+                r#"{"name":"持久化","cron":"0 4 * * *","script":"c_save()","target":{"shard":"master"}}"#,
+            ),
+        );
+        assert_eq!(status, 200, "{body}");
+    }
+
+    let serve = Serve::spawn(&server, &saves_root, &[]);
+    let (status, body) = serve.http("GET", "/api/schedules", None);
+    assert_eq!(status, 200, "{body}");
+    let list = json_body(&body)["schedules"].as_array().cloned().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["name"], "持久化");
+    assert!(list[0]["next_run"].as_i64().is_some());
+}
+
+#[test]
+fn schedules_run_now_skipped_disabled_and_triggered() {
+    let fixture = Fixture::new_bare("schedrun");
+    fixture.add_cluster(
+        "Cluster_Sched",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[
+            ("Master", true, "[SHARD]\nis_master = true\n"),
+            ("Caves", false, "[SHARD]\nis_master = false\n"),
+        ],
+    );
+    install_entry_script(
+        &fixture.server(),
+        "#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> \"$DSTJIT_LOG_PATH.stdin\"; done\n",
+    );
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, _) = serve.http("POST", "/api/saves/Cluster_Sched/apply", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master","Caves"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    fs::remove_file(lib.join("console.Cluster_Sched.Caves")).unwrap();
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/schedules",
+        Some(
+            r#"{"name":"run-now","cron":"0 4 * * *","script":"local x=1\nc_save();","target":{"shard":"master"}}"#,
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let run_id = json_body(&body)["id"].as_str().unwrap().to_string();
+    let next_before = json_body(&body)["next_run"].as_i64();
+
+    let (status, body) = serve.http("POST", &format!("/api/schedules/{run_id}/run"), Some("{}"));
+    assert_eq!(status, 200, "{body}");
+    let run_result = json_body(&body);
+    assert_eq!(run_result["status"], "ok");
+    assert_eq!(run_result["error"], Value::Null);
+    let stdin = wait_for_text_containing(
+        &lib.join("DSTJIT_Cluster_Sched_Master.log.stdin"),
+        "local x=1; c_save()",
+    );
+    assert!(stdin.contains("local x=1; c_save()"), "{stdin}");
+
+    let (_, body) = serve.http("GET", "/api/schedules", None);
+    let record = json_body(&body)["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == run_id)
+        .cloned()
+        .unwrap();
+    assert_eq!(record["last_run"]["status"], "ok");
+    assert_eq!(record["next_run"].as_i64(), next_before);
+
+    // Caves 没有 FIFO：run-now 记 skipped。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/schedules",
+        Some(
+            r#"{"name":"missing-channel","cron":"0 4 * * *","script":"c_save()","target":{"shard":"Caves"}}"#,
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let missing_id = json_body(&body)["id"].as_str().unwrap().to_string();
+    let (status, body) = serve.http(
+        "POST",
+        &format!("/api/schedules/{missing_id}/run"),
+        Some("{}"),
+    );
+    assert_eq!(status, 200, "{body}");
+    let result = json_body(&body);
+    assert_eq!(result["status"], "skipped");
+    assert_eq!(result["error"], "console channel not found");
+    let (_, body) = serve.http("GET", "/api/schedules", None);
+    let record = json_body(&body)["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == missing_id)
+        .cloned()
+        .unwrap();
+    assert_eq!(record["last_run"]["status"], "skipped");
+    assert_eq!(record["last_run"]["error"], "console channel not found");
+
+    // disabled 的每秒任务不应触发。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/schedules",
+        Some(
+            r#"{"name":"disabled","cron":"* * * * * *","script":"c_save()","target":{"shard":"master"},"enabled":false}"#,
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let disabled_id = json_body(&body)["id"].as_str().unwrap().to_string();
+    thread::sleep(Duration::from_millis(2100));
+    let (_, body) = serve.http("GET", "/api/schedules", None);
+    let record = json_body(&body)["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == disabled_id)
+        .cloned()
+        .unwrap();
+    assert_eq!(record["last_run"], Value::Null);
+
+    // 每秒任务在 ~2s 内触发并更新 next_run。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/schedules",
+        Some(
+            r#"{"name":"every-second","cron":"* * * * * *","script":"c_save()","target":{"shard":"master"}}"#,
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let every_id = json_body(&body)["id"].as_str().unwrap().to_string();
+    let triggered = wait_for_json(&serve, "/api/schedules", Duration::from_secs(4), |value| {
+        value["schedules"]
+            .as_array()
+            .and_then(|list| {
+                list.iter()
+                    .find(|record| record["id"].as_str() == Some(every_id.as_str()))
+            })
+            .is_some_and(|record| record["last_run"].is_object())
+    });
+    let record = triggered["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"].as_str() == Some(every_id.as_str()))
+        .cloned()
+        .unwrap();
+    assert_eq!(record["last_run"]["status"], "ok");
+    assert!(record["next_run"].as_i64().is_some_and(|t| t > 0));
+}
