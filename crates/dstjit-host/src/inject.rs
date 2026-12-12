@@ -245,6 +245,7 @@ pub fn inject_once() -> bool {
     let mode = mode_for(config, check.ok);
 
     // 5/6. game 只写一行；jit 走 #11：dlopen LuaJIT → 装 API 钩。
+    let mut jit_live = false;
     match mode {
         VmMode::Game => logging::append_line("INFO", "vm: mode=game (no api replacement)"),
         VmMode::Jit => {
@@ -252,6 +253,7 @@ pub fn inject_once() -> bool {
             match signatures {
                 Some(signatures) => match crate::vm_wire::enable_jit(signatures) {
                     Ok(wire) => {
+                        jit_live = true;
                         logging::append_line(
                             "INFO",
                             &format!(
@@ -300,6 +302,9 @@ pub fn inject_once() -> bool {
             }
         }
     }
+
+    // 4c. 可选：host 侧每帧耗时打点（DSTJIT_TICK_PROBE=1，默认关闭）。
+    crate::tick_probe::install_if_enabled(&exe.path, config, jit_live, check.ok);
 
     // 7. 可选层：require / kleiloadlua 文件名重定向钩子（失败只 WARN）。
     maybe_install_io_hooks(&exe.path, config, check.ok);

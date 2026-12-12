@@ -14,6 +14,7 @@ pub mod logging;
 pub mod plugin;
 pub mod puc_dump;
 pub mod seams;
+pub mod tick_probe;
 pub mod vm_wire;
 
 pub use inject::inject;
