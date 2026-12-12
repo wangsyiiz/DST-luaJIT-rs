@@ -62,4 +62,13 @@ for key in steamcmd server_dir saves_root lua_vm_type disable_jit_when_server \
   fi
 done
 
+# cluster.ini/server.ini 的这三个键名只允许出现在 cluster.rs 与 serve/ini.rs。
+bad_ini_keys="$(grep -RIn --include='*.rs' -E '"(cluster_name|max_players|master_port)"' "$SRC" \
+  | grep -vE '/(cluster|ini)\.rs:' || true)"
+if [ -n "$bad_ini_keys" ]; then
+  echo "check-single-impl: cluster.ini/server.ini keys outside cluster.rs/serve/ini.rs" >&2
+  printf '%s\n' "$bad_ini_keys" >&2
+  exit 1
+fi
+
 echo "check-single-impl: OK (all rules)"

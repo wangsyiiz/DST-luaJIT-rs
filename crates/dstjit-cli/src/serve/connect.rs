@@ -1,47 +1,29 @@
 //! 连接信息：世界名、最大玩家数、对外 IP/端口与 `c_connect` 命令。
 
 use std::net::Ipv4Addr;
-use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
+use crate::cluster::MAX_PLAYERS_KEY;
 use crate::serve::error::ApiError;
-use crate::serve::ini::IniDoc;
 use crate::serve::state::AppState;
 
 const DEFAULT_PORT: u16 = 10998;
 
 pub fn value(state: &AppState) -> Result<Value, ApiError> {
     let cluster = crate::serve::console::console_cluster(state)?;
-    let cluster_doc = read_ini(&cluster.root.join("cluster.ini"));
     let master = cluster
         .shards
         .iter()
         .find(|shard| shard.is_master)
         .ok_or_else(|| ApiError::bad_request("master shard not found"))?;
-    let shard_doc = read_ini(&master.dir.join("server.ini"));
 
-    let world_name = cluster_doc
-        .as_ref()
-        .and_then(|doc| doc.raw("NETWORK", "cluster_name"))
-        .filter(|name| !name.trim().is_empty())
+    let world_name = cluster
+        .cluster_name
+        .clone()
         .unwrap_or_else(|| cluster.name.clone());
-    let max_players = cluster_doc
-        .as_ref()
-        .and_then(|doc| doc.raw("GAMEPLAY", "max_players"))
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(6);
-    let port = shard_doc
-        .as_ref()
-        .and_then(|doc| doc.raw("SHARD", "master_port"))
-        .and_then(|value| value.parse::<u16>().ok())
-        .or_else(|| {
-            cluster_doc
-                .as_ref()
-                .and_then(|doc| doc.raw("NETWORK", "master_port"))
-                .and_then(|value| value.parse::<u16>().ok())
-        })
-        .unwrap_or(DEFAULT_PORT);
+    let max_players = cluster.max_players.unwrap_or(6);
+    let port = master.master_port.unwrap_or(DEFAULT_PORT);
     let ip = state
         .advertise_ip
         .as_deref()
@@ -49,21 +31,18 @@ pub fn value(state: &AppState) -> Result<Value, ApiError> {
         .filter(|ip| !ip.is_empty())
         .map(ToString::to_string)
         .unwrap_or_else(detect_local_ip);
-    Ok(json!({
-        "cluster": cluster.name,
-        "world_name": world_name,
-        "ip": ip,
-        "port": port,
-        "command": format!("c_connect(\"{ip}\", {port})"),
-        "max_players": max_players,
-        "shard": master.name,
-    }))
-}
-
-fn read_ini(path: &Path) -> Option<IniDoc> {
-    std::fs::read_to_string(path)
-        .ok()
-        .map(|text| IniDoc::parse(&text))
+    let mut out = Map::new();
+    out.insert("cluster".into(), json!(cluster.name));
+    out.insert("world_name".into(), json!(world_name));
+    out.insert("ip".into(), json!(ip));
+    out.insert("port".into(), json!(port));
+    out.insert(
+        "command".into(),
+        json!(format!("c_connect(\"{ip}\", {port})")),
+    );
+    out.insert(MAX_PLAYERS_KEY.into(), json!(max_players));
+    out.insert("shard".into(), json!(master.name));
+    Ok(Value::Object(out))
 }
 
 /// 默认路由出口地址（UDP connect 不发包）；失败退回 127.0.0.1。
