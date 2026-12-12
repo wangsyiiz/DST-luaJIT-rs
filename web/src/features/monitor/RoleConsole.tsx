@@ -187,9 +187,9 @@ export function RoleConsole({ enterIndex = 0 }: { enterIndex?: number }) {
                 )}
               >
                 {desktop ? (
-                  <>
+                  <div className="flex min-w-0 items-center gap-2">
                     <PlayerBody player={player} />
-                    <div className="mt-1.5 flex gap-1.5">
+                    <div className="flex shrink-0 gap-1.5">
                       <Button
                         size="sm"
                         variant="secondary"
@@ -212,7 +212,7 @@ export function RoleConsole({ enterIndex = 0 }: { enterIndex?: number }) {
                         踢出
                       </Button>
                     </div>
-                  </>
+                  </div>
                 ) : (
                   <SwipeRow
                     className="rb-swipe-row"
@@ -347,9 +347,9 @@ export function RoleConsole({ enterIndex = 0 }: { enterIndex?: number }) {
 
 function PlayerBody({ player }: { player: Player }) {
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+    <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5">
       <span
-        className="min-w-0 max-w-[45%] truncate text-sm font-semibold text-ink"
+        className="min-w-0 flex-1 truncate text-sm font-semibold text-ink"
         title={player.name || player.userid}
       >
         {player.name || player.userid}
@@ -376,7 +376,7 @@ function PlayerBody({ player }: { player: Player }) {
           ADMIN
         </Badge>
       ) : null}
-      <Badge tone="info" className="ml-auto shrink-0">
+      <Badge tone="info" className="shrink-0">
         {player.shard}
       </Badge>
     </div>
