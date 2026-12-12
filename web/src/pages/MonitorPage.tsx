@@ -1,4 +1,11 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useMediaQuery } from '../lib/useMediaQuery'
 import {
@@ -202,7 +209,15 @@ export function MonitorPage() {
               intro={false}
               disableAnimations={!effects.motionEnabled}
               className="rb-magic-bento"
-              style={{ gridTemplateRows: `${bento.chart}px ${bento.control}px` }}
+              style={
+                {
+                  gridTemplateRows: `${bento.chart}px ${bento.control}px`,
+                  // 图表卡自己带边框：去掉 MagicBento 内容层的内边距与外圈描边。
+                  '--mb-pad': '0px',
+                  '--mb-edge': 'transparent',
+                  '--mb-highlight': 'transparent',
+                } as CSSProperties
+              }
             />
           </div>
 

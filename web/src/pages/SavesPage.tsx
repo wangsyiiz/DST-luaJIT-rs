@@ -1,21 +1,23 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ChangeEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useActiveSaveQuery, useSavesQuery } from '../app/queries'
-import { ArchiveIcon, RefreshIcon, SearchIcon, XIcon } from '../components/icons'
+import { ArchiveIcon, RefreshIcon, SearchIcon, UploadIcon, XIcon } from '../components/icons'
 import { Badge, StatusDot } from '../components/ui/Badge'
 import { Button, IconButton } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
+import { Dialog } from '../components/ui/Dialog'
 import { TextInput } from '../components/ui/Field'
 import { PageHeader } from '../components/ui/PageHeader'
 import { SegmentedTabs } from '../components/ui/SegmentedTabs'
 import { EmptyState, ErrorBanner, ErrorState, SkeletonRows } from '../components/ui/State'
 import { toast } from '../components/ui/toast'
 import { SaveConfigPanel } from '../features/saves/SaveConfigPanel'
+import { SaveModsPanel } from '../features/saves/SaveModsPanel'
 import { api } from '../lib/api/endpoints'
-import { describeError } from '../lib/api/client'
+import { ApiError, describeError } from '../lib/api/client'
 import type { SaveEntry } from '../lib/api/types'
 import { useDebouncedValue } from '../lib/useDebouncedValue'
-import { cn, formatMB, formatTimeAgo, formatUnixTime } from '../lib/format'
+import { cn, formatKB, formatMB, formatTimeAgo, formatUnixTime } from '../lib/format'
 
 export function SavesPage() {
   const queryClient = useQueryClient()
@@ -29,6 +31,12 @@ export function SavesPage() {
   const [search, setSearch] = useState('')
   const listRef = useRef<HTMLDivElement | null>(null)
   const [notice, setNotice] = useState<{ tone: 'success' | 'warn'; text: string } | null>(null)
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [uploadFile, setUploadFile] = useState<File | null>(null)
+  const [uploadError, setUploadError] = useState<string | null>(null)
+  const [uploadConflict, setUploadConflict] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState(0)
+  const uploadInput = useRef<HTMLInputElement | null>(null)
 
   const list = saves.data ?? []
   const debouncedSearch = useDebouncedValue(search, 250).trim().toLowerCase()
@@ -62,13 +70,18 @@ export function SavesPage() {
             </span>
           ),
         })),
+        {
+          value: 'mods',
+          label: '模组',
+        },
       ]
     : []
   // 切到别的 cluster 时 derive 回「集群配置」，不需要 effect 里 setState。
   const activeTab =
     configTab.cluster === selectedSave?.cluster &&
-    configTab.tab !== 'cluster' &&
-    selectedSave?.shards.some((shard) => shard.name === configTab.tab)
+    (configTab.tab === 'mods' ||
+      (configTab.tab !== 'cluster' &&
+        selectedSave?.shards.some((shard) => shard.name === configTab.tab)))
       ? configTab.tab
       : 'cluster'
 
@@ -97,6 +110,58 @@ export function SavesPage() {
     },
   })
 
+  const upload = useMutation({
+    mutationFn: (input: { file: File; overwrite: boolean }) =>
+      api.uploadSave(input.file, input.overwrite, setUploadProgress),
+    onSuccess: async (result, input) => {
+      const cluster =
+        result.cluster ??
+        result.active_cluster ??
+        result.name ??
+        input.file.name.replace(/\.zip$/i, '')
+      setUploadError(null)
+      setUploadConflict(false)
+      setUploadProgress(100)
+      toast.success(`已上传存档 ${cluster}`)
+      await queryClient.invalidateQueries({ queryKey: ['saves'] })
+      setSelected(cluster)
+      setConfigTab({ cluster, tab: 'cluster' })
+      setUploadOpen(false)
+      setUploadFile(null)
+      setUploadProgress(0)
+    },
+    onError: (error) => {
+      setUploadProgress(0)
+      setUploadError(describeError(error))
+      setUploadConflict(error instanceof ApiError && error.status === 409)
+    },
+  })
+
+  function openUpload() {
+    setUploadOpen(true)
+    setUploadFile(null)
+    setUploadError(null)
+    setUploadConflict(false)
+    setUploadProgress(0)
+  }
+
+  function chooseUploadFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0] ?? null
+    event.target.value = ''
+    setUploadError(null)
+    setUploadConflict(false)
+    if (!file) {
+      setUploadFile(null)
+      return
+    }
+    if (!/\.zip$/i.test(file.name)) {
+      setUploadFile(null)
+      setUploadError('只接受 .zip')
+      return
+    }
+    setUploadFile(file)
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader
@@ -105,6 +170,14 @@ export function SavesPage() {
         description="saves-root 下的 Cluster_*；应用后监控页的启停控制台会使用 active_cluster。"
         actions={
           <>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<UploadIcon size={13} />}
+              onClick={openUpload}
+            >
+              上传存档
+            </Button>
             <Badge tone={active.data ? 'success' : 'warn'}>
               <StatusDot tone={active.data ? 'success' : 'warn'} />
               {active.data ? `active: ${active.data}` : '未应用存档'}
@@ -304,11 +377,19 @@ export function SavesPage() {
                   </div>
                   <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2">
                     <Card enterIndex={0} className="shrink-0">
-                      <SaveConfigPanel
-                        key={activeTab}
-                        cluster={selectedSave.cluster}
-                        shard={activeTab === 'cluster' ? null : activeTab}
-                      />
+                      {activeTab === 'mods' ? (
+                        <SaveModsPanel
+                          key={`${selectedSave.cluster}:mods`}
+                          cluster={selectedSave.cluster}
+                          shards={selectedSave.shards}
+                        />
+                      ) : (
+                        <SaveConfigPanel
+                          key={activeTab}
+                          cluster={selectedSave.cluster}
+                          shard={activeTab === 'cluster' ? null : activeTab}
+                        />
+                      )}
                     </Card>
                   </div>
                 </Card>
@@ -325,8 +406,94 @@ export function SavesPage() {
           )}
         </div>
       </div>
+
+      <Dialog
+        open={uploadOpen}
+        onClose={() => {
+          if (!upload.isPending) setUploadOpen(false)
+        }}
+        title="上传存档"
+        width="md"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => setUploadOpen(false)}
+              disabled={upload.isPending}
+            >
+              取消
+            </Button>
+            {uploadConflict ? (
+              <Button
+                variant="danger"
+                loading={upload.isPending}
+                disabled={!uploadFile}
+                onClick={() => uploadFile && upload.mutate({ file: uploadFile, overwrite: true })}
+              >
+                覆盖
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                loading={upload.isPending}
+                disabled={!uploadFile}
+                onClick={() => uploadFile && upload.mutate({ file: uploadFile, overwrite: false })}
+              >
+                上传
+              </Button>
+            )}
+          </>
+        }
+      >
+        <div className="grid gap-3">
+          {uploadError ? <ErrorBanner message={uploadError} /> : null}
+          <input
+            ref={uploadInput}
+            type="file"
+            accept=".zip,application/zip"
+            className="hidden"
+            onChange={chooseUploadFile}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              disabled={upload.isPending}
+              onClick={() => uploadInput.current?.click()}
+            >
+              选择文件
+            </Button>
+            {uploadFile ? (
+              <span className="min-w-0 truncate text-sm text-muted" title={uploadFile.name}>
+                {uploadFile.name} · {formatUploadSize(uploadFile.size)}
+              </span>
+            ) : null}
+          </div>
+          {upload.isPending ? (
+            <div className="grid gap-1">
+              <div
+                className="h-1.5 overflow-hidden rounded-full bg-hover/70"
+                role="progressbar"
+                aria-label="上传进度"
+                aria-valuenow={uploadProgress}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div
+                  className="h-full rounded-full bg-accent transition-[width] duration-150"
+                  style={{ width: `${uploadProgress}%` }}
+                />
+              </div>
+              <span className="tnum text-xs text-faint">{uploadProgress}%</span>
+            </div>
+          ) : null}
+        </div>
+      </Dialog>
     </div>
   )
+}
+
+function formatUploadSize(bytes: number) {
+  return bytes < 1024 ? `${bytes} B` : formatKB(bytes / 1024)
 }
 
 function SaveRow({

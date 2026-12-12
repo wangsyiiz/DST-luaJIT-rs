@@ -147,6 +147,15 @@ export type ActiveSaveResponse = {
   cluster: string
 }
 
+/** `POST /api/saves/upload?overwrite=1`：后端解包后返回新建/覆盖的存档。 */
+export type UploadSaveResponse = {
+  cluster?: string
+  active_cluster?: string
+  name?: string
+  overwritten?: boolean
+  size_mb?: number
+}
+
 export type ApplySaveResponse = {
   active_cluster: string
   restart_required: boolean
@@ -212,6 +221,47 @@ export type WriteResponse = {
   restart_required: boolean
   backup: string | null
   backups: string[]
+}
+
+export type ModOptionChoice =
+  | string
+  | number
+  | { value: string | number; label?: string }
+
+export type ModOptionType = 'number' | 'string' | 'boolean' | 'select' | 'multi'
+
+/** `GET /api/saves/{cluster}/{shard}/mods` 里每个模组的设置项元数据。 */
+export type ModOption = {
+  key?: string
+  name?: string
+  label?: string
+  type?: ModOptionType | string
+  default?: JsonValue
+  options?: ModOptionChoice[]
+  range?: { min: number; max: number }
+  min?: number
+  max?: number
+}
+
+export type SaveMod = {
+  id: string
+  name?: string
+  enabled: boolean
+  options?: ModOption[] | Record<string, Omit<ModOption, 'key'>>
+  values?: Record<string, JsonValue>
+  /** 兼容 configuration_options 命名。 */
+  configuration_options?: Record<string, JsonValue>
+}
+
+export type SaveModsResponse = {
+  cluster?: string
+  shard?: string
+  mods?: SaveMod[] | Record<string, Omit<SaveMod, 'id'>>
+}
+
+export type SaveModWriteRequest = {
+  enabled: boolean
+  values: Record<string, JsonValue>
 }
 
 export type PluginsResponse = {

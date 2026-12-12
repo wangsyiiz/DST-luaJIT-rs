@@ -7,9 +7,12 @@ import type {
   JsonValue,
   LogsResponse,
   MetricsResponse,
+  ModOption,
   ModRecord,
   Player,
   PlayersResponse,
+  SaveMod,
+  SaveModsResponse,
   Schedule,
   SchedulePreviewResponse,
   ScheduleRunResponse,
@@ -48,6 +51,8 @@ const SAVE_META: Record<ClusterName, { size_mb: number; mtime: number }> = {
   Cluster_Beta: { size_mb: 96.12, mtime: nowSec() - 3600 * 26 },
   Cluster_Winter: { size_mb: 244.03, mtime: nowSec() - 3600 * 72 },
 }
+
+const UPLOADED_SAVES: SaveEntry[] = []
 
 export type MockServer = {
   running: boolean
@@ -115,7 +120,7 @@ export const server: MockServer = {
 }
 
 export function saves(): SaveEntry[] {
-  return CLUSTERS.map((cluster) => ({
+  const known = CLUSTERS.map((cluster) => ({
     cluster,
     shards: SHARDS,
     active: server.activeCluster === cluster,
@@ -123,6 +128,46 @@ export function saves(): SaveEntry[] {
     mtime: SAVE_META[cluster].mtime,
     running: server.running && server.cluster === cluster,
   }))
+  return [...known, ...UPLOADED_SAVES].sort((left, right) =>
+    left.cluster.localeCompare(right.cluster),
+  )
+}
+
+export function uploadSave(
+  filename: string,
+  size: number,
+  overwrite: boolean,
+): { result?: { cluster: string; overwritten: boolean; size_mb: number }; error?: { status: number; message: string } } {
+  if (!/\.zip$/i.test(filename)) {
+    return { error: { status: 400, message: 'only .zip archives are accepted' } }
+  }
+  const base = filename.replace(/\.zip$/i, '').trim()
+  if (!base) return { error: { status: 400, message: 'empty archive name' } }
+  const cluster = base.startsWith('Cluster_') ? base : `Cluster_${base}`
+  const exists = saves().some((save) => save.cluster === cluster)
+  if (exists && !overwrite) {
+    return { error: { status: 409, message: `存档已存在: ${cluster}` } }
+  }
+  const sizeMb = Math.max(0.01, Math.round((size / 1_048_576) * 100) / 100)
+  if ((CLUSTERS as readonly string[]).includes(cluster)) {
+    SAVE_META[cluster as ClusterName] = { size_mb: sizeMb, mtime: nowSec() }
+    return { result: { cluster, overwritten: exists && overwrite, size_mb: sizeMb } }
+  }
+  const existing = UPLOADED_SAVES.find((save) => save.cluster === cluster)
+  if (existing) {
+    existing.size_mb = sizeMb
+    existing.mtime = nowSec()
+  } else {
+    UPLOADED_SAVES.push({
+      cluster,
+      shards: SHARDS,
+      active: server.activeCluster === cluster,
+      size_mb: sizeMb,
+      mtime: nowSec(),
+      running: false,
+    })
+  }
+  return { result: { cluster, overwritten: exists && overwrite, size_mb: sizeMb } }
 }
 
 /* ── 指标与日志 ─────────────────────────────────────────────────────── */
@@ -409,14 +454,20 @@ export function clusterSchema(cluster: string): SchemaResponse {
 export function clusterValues(cluster: ClusterName): { values: Record<string, JsonValue>; path: string } {
   return {
     path: `/home/dst/.klei/DoNotStarveTogether/${cluster}/cluster.ini`,
-    values: { ...CLUSTER_VALUES[cluster] },
+    values: { ...CLUSTER_VALUES[clusterProfile(cluster)] },
   }
+}
+
+function clusterProfile(cluster: string): ClusterName {
+  return (CLUSTERS as readonly string[]).includes(cluster)
+    ? (cluster as ClusterName)
+    : 'Cluster_Alpha'
 }
 
 /* ── server.ini ─────────────────────────────────────────────────────── */
 
 function baseShardSchema(cluster: ClusterName, shard: string): FieldSchema[] {
-  const clusterPort = CLUSTER_VALUES[cluster].master_port as number
+  const clusterPort = CLUSTER_VALUES[clusterProfile(cluster)].master_port as number
   return [
     field({ key: 'is_master', section: 'SHARD', type: 'bool', default: shard === 'Master', label: '是否 Master', edit: 'readonly', restart: false }),
     field({ key: 'name', section: 'SHARD', type: 'string', default: shard, label: 'Shard 名称', edit: 'readonly', restart: false }),
@@ -481,7 +532,7 @@ export function shardValues(cluster: ClusterName, shard: string): ValuesResponse
 const SHARD_VALUES: Record<string, Record<string, JsonValue>> = {}
 
 function baseShardValues(cluster: ClusterName, shard: string): Record<string, JsonValue> {
-  const port = CLUSTER_VALUES[cluster].master_port as number
+  const port = CLUSTER_VALUES[clusterProfile(cluster)].master_port as number
   const mods: Record<string, JsonValue> = {}
   for (const mod of server.mods) {
     mods[`mod:${mod.id}:enabled`] = Boolean(mod.enabled[shard])
@@ -815,7 +866,7 @@ export function putClusterValues(
   const error = validateWrite(CLUSTER_SCHEMA, values, confirm)
   if (error) return { error: { status: 400, message: error } }
   const name = cluster as ClusterName
-  const existing = CLUSTER_VALUES[name]
+  const existing = CLUSTER_VALUES[clusterProfile(name)]
   if (!existing) return { error: { status: 404, message: `存档不存在: ${cluster}` } }
   Object.assign(existing, values)
   const restart = CLUSTER_SCHEMA.some((fieldDef) => fieldDef.key in values && fieldDef.restart)
@@ -855,6 +906,140 @@ export function putShardValues(
       written: Object.keys(values),
       restart_required: restart || modEdits.length > 0,
       ...backupPaths(`/home/dst/.klei/DoNotStarveTogether/${cluster}/${shard}/server.ini`),
+    },
+  }
+}
+
+/* ── 存档模组设置（17c 扩展） ───────────────────────────────────────── */
+
+const SAVE_MOD_OPTIONS: Record<string, ModOption[]> = {
+  '378160973': [
+    { key: 'show_health', label: '显示血量', type: 'boolean', default: true },
+    { key: 'refresh_rate', label: '刷新间隔', type: 'number', default: 2, range: { min: 1, max: 10 } },
+    {
+      key: 'display_mode',
+      label: '显示模式',
+      type: 'select',
+      default: 'compact',
+      options: [
+        { value: 'compact', label: '紧凑' },
+        { value: 'full', label: '完整' },
+      ],
+    },
+  ],
+  '351325790': [
+    { key: 'theme', label: '主题', type: 'string', default: 'dark' },
+    {
+      key: 'show_status',
+      label: '显示项目',
+      type: 'multi',
+      default: ['health', 'hunger'],
+      options: [
+        { value: 'health', label: '生命' },
+        { value: 'hunger', label: '饥饿' },
+        { value: 'sanity', label: '理智' },
+      ],
+    },
+  ],
+}
+
+const SAVE_MOD_VALUES: Record<string, Record<string, JsonValue>> = {}
+
+function modValuesKey(cluster: string, shard: string, id: string) {
+  return `${cluster}/${shard}/${id}`
+}
+
+function optionDefault(option: ModOption): JsonValue {
+  if (option.default !== undefined) return option.default
+  if (option.type === 'boolean') return false
+  if (option.type === 'number') return 0
+  if (option.type === 'multi') return []
+  return ''
+}
+
+export function saveMods(cluster: string, shard: string): SaveModsResponse {
+  if (cluster === 'Cluster_Winter') return { cluster, shard, mods: [] }
+  const mods: SaveMod[] = server.mods.map((mod) => {
+    const options = SAVE_MOD_OPTIONS[mod.id] ?? []
+    const key = modValuesKey(cluster, shard, mod.id)
+    let values = SAVE_MOD_VALUES[key]
+    if (!values) {
+      values = Object.fromEntries(options.map((option) => [String(option.key), optionDefault(option)]))
+      SAVE_MOD_VALUES[key] = values
+    }
+    return {
+      id: mod.id,
+      name: mod.name,
+      enabled: Boolean(mod.enabled[shard]),
+      options,
+      values,
+    }
+  })
+  return { cluster, shard, mods }
+}
+
+export function putSaveMod(
+  cluster: string,
+  shard: string,
+  id: string,
+  body: { enabled?: boolean; values?: Record<string, JsonValue> },
+): WriteResult {
+  if (cluster === 'Cluster_Winter') {
+    return { error: { status: 404, message: `模组不存在: ${id}` } }
+  }
+  const mod = server.mods.find((item) => item.id === id)
+  if (!mod) return { error: { status: 404, message: `模组不存在: ${id}` } }
+  const options = SAVE_MOD_OPTIONS[id] ?? []
+  const values = body.values ?? {}
+  for (const [key, value] of Object.entries(values)) {
+    const option = options.find((item) => item.key === key)
+    if (!option) return { error: { status: 400, message: `未知设置项: ${key}` } }
+    if (option.type === 'boolean' && typeof value !== 'boolean') {
+      return { error: { status: 400, message: `${key} 需要 bool` } }
+    }
+    if (option.type === 'number') {
+      const number = typeof value === 'number' ? value : Number(value)
+      if (!Number.isFinite(number)) return { error: { status: 400, message: `${key} 需要数字` } }
+      if (option.range && (number < option.range.min || number > option.range.max)) {
+        return {
+          error: {
+            status: 400,
+            message: `${key} 超出范围 ${option.range.min}–${option.range.max}`,
+          },
+        }
+      }
+    }
+    if (option.type === 'string' && typeof value !== 'string') {
+      return { error: { status: 400, message: `${key} 需要字符串` } }
+    }
+    if (option.type === 'select') {
+      const allowed = (option.options ?? []).map((choice) =>
+        typeof choice === 'object' ? String(choice.value) : String(choice),
+      )
+      if (!allowed.includes(String(value))) {
+        return { error: { status: 400, message: `${key} 不在可选项内` } }
+      }
+    }
+    if (option.type === 'multi') {
+      const allowed = (option.options ?? []).map((choice) =>
+        typeof choice === 'object' ? String(choice.value) : String(choice),
+      )
+      if (!Array.isArray(value) || value.some((item) => !allowed.includes(String(item)))) {
+        return { error: { status: 400, message: `${key} 含不可选项` } }
+      }
+    }
+  }
+  SAVE_MOD_VALUES[modValuesKey(cluster, shard, id)] = { ...values }
+  if (typeof body.enabled === 'boolean') mod.enabled[shard] = body.enabled
+  const backup = backupPaths(
+    `/home/dst/.klei/DoNotStarveTogether/${cluster}/${shard}/modoverrides.lua`,
+  ).backup
+  return {
+    result: {
+      written: ['enabled', ...Object.keys(values)],
+      restart_required: true,
+      backup,
+      backups: [backup],
     },
   }
 }
