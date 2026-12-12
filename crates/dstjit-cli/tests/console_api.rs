@@ -534,6 +534,10 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
         "{last}"
     );
     assert_eq!(last["rss_kb"].as_u64().unwrap(), rss_sum);
+    assert!(
+        last["mem_total_kb"].as_u64().is_some_and(|kb| kb > 0),
+        "{last}"
+    );
 
     let (status, body) = serve.http("GET", "/api/logs?shard=Master&lines=50", None);
     assert_eq!(status, 200, "{body}");
