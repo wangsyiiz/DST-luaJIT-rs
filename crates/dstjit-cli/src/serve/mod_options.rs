@@ -1,0 +1,659 @@
+//! 存档表单的「模组」tab：读取 modinfo 配置项，保真写 modoverrides。
+
+use std::fs;
+use std::path::Path;
+
+use serde_json::{Map, Value, json};
+
+use crate::mod_cmd;
+use crate::serve::error::ApiError;
+use crate::serve::files;
+use crate::serve::lua_value::{self, LuaTable, LuaValue, Scan};
+use crate::serve::save_config;
+use crate::serve::state::AppState;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OptionKind {
+    Number,
+    String,
+    Boolean,
+    Select,
+    Multi,
+}
+
+impl OptionKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Number => "number",
+            Self::String => "string",
+            Self::Boolean => "boolean",
+            Self::Select => "select",
+            Self::Multi => "multi",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct OptionSpec {
+    key: String,
+    label: String,
+    default: Value,
+    kind: OptionKind,
+    options: Vec<Value>,
+    range: Option<(f64, f64)>,
+}
+
+impl OptionSpec {
+    fn to_json(&self) -> Value {
+        let mut value = json!({
+            "key": self.key,
+            "label": self.label,
+            "default": self.default,
+            "type": self.kind.as_str(),
+            "options": self.options,
+        });
+        if let Some((min, max)) = self.range
+            && let Some(object) = value.as_object_mut()
+        {
+            object.insert(
+                "range".into(),
+                json!({ "min": json_number(min), "max": json_number(max) }),
+            );
+        }
+        value
+    }
+}
+
+fn json_number(value: f64) -> Value {
+    if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
+        return Value::from(value as i64);
+    }
+    serde_json::Number::from_f64(value)
+        .map(Value::Number)
+        .unwrap_or(Value::Null)
+}
+
+pub fn list(state: &AppState, cluster: &str, shard: &str) -> Result<Value, ApiError> {
+    let shard_dir = save_config::shard_dir(state, cluster, shard)?;
+    let mods_dir = state.dir.join("mods");
+    let mut ids = Vec::new();
+    let entries = match fs::read_dir(&mods_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(json!({
+                "shard": shard,
+                "mods": [],
+                "warnings": [],
+            }));
+        }
+        Err(err) => {
+            return Err(ApiError::internal(format!(
+                "读取 mod 目录 {} 失败: {err}",
+                mods_dir.display()
+            )));
+        }
+    };
+    for entry in entries.flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(ToString::to_string) else {
+            continue;
+        };
+        ids.push(name);
+    }
+    ids.sort();
+
+    let overrides = read_overrides(&shard_dir);
+    let mut warnings = Vec::new();
+    if let Err(err) = &overrides {
+        warnings.push(format!("modoverrides.lua: {err}"));
+    }
+    let mut mods = Vec::new();
+    for id in ids {
+        let mod_dir = mods_dir.join(&id);
+        let (name, specs) = match load_modinfo(&mod_dir) {
+            Ok((name, specs)) => (name, specs),
+            Err(err) => {
+                warnings.push(format!("mod {id}: {err}"));
+                continue;
+            }
+        };
+        let entry = overrides
+            .as_ref()
+            .ok()
+            .and_then(|table| table.get(&id))
+            .and_then(LuaValue::as_table);
+        let enabled = entry
+            .and_then(|table| table.get("enabled"))
+            .and_then(LuaValue::as_bool)
+            .unwrap_or(entry.is_some());
+        let current = entry
+            .and_then(|table| table.get("configuration_options"))
+            .and_then(LuaValue::as_table);
+        let mut values = Map::new();
+        for spec in &specs {
+            let value = current
+                .and_then(|table| table.get(&spec.key))
+                .map(LuaValue::to_json)
+                .unwrap_or_else(|| spec.default.clone());
+            values.insert(spec.key.clone(), value);
+        }
+        mods.push(json!({
+            "id": id,
+            "name": name,
+            "enabled": enabled,
+            "options": specs.iter().map(OptionSpec::to_json).collect::<Vec<_>>(),
+            "values": values,
+        }));
+    }
+
+    Ok(json!({
+        "shard": shard,
+        "mods": mods,
+        "warnings": warnings,
+    }))
+}
+
+pub fn update(
+    state: &AppState,
+    cluster: &str,
+    shard: &str,
+    id: &str,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    let id = mod_cmd::parse_modid(id).map_err(|_| ApiError::bad_request("非法 mod id"))?;
+    let shard_dir = save_config::shard_dir(state, cluster, shard)?;
+    let mod_dir = state.dir.join("mods").join(&id);
+    if !mod_dir.is_dir() {
+        return Err(ApiError::not_found(format!("模组不存在: {id}")));
+    }
+    let (_, specs) = load_modinfo(&mod_dir)
+        .map_err(|err| ApiError::bad_request(format!("modinfo.lua 解析失败: {err}")))?;
+
+    let enabled = match body.get("enabled") {
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => return Err(ApiError::bad_request("enabled 必须是 bool")),
+        None => None,
+    };
+    let options = match body.get("options") {
+        Some(Value::Object(options)) => Some(options.clone()),
+        Some(_) => return Err(ApiError::bad_request("options 必须是对象")),
+        None => None,
+    };
+    if enabled.is_none() && options.is_none() {
+        return Err(ApiError::bad_request("至少需要 enabled 或 options"));
+    }
+    if let Some(options) = &options {
+        validate_options(&specs, options)?;
+    }
+    let mut merged_options = options.clone();
+    if let Some(provided) = &options {
+        let mut merged = current_options(&shard_dir, &id).unwrap_or_default();
+        for (key, value) in provided {
+            merged.insert(key.clone(), value.clone());
+        }
+        merged_options = Some(merged);
+    }
+
+    let path = shard_dir.join("modoverrides.lua");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => {
+            return Err(ApiError::internal(format!(
+                "读取 {} 失败: {err}",
+                path.display()
+            )));
+        }
+    };
+    let output =
+        apply(&text, &id, enabled, merged_options.as_ref()).map_err(ApiError::bad_request)?;
+    let backup = files::write_with_backup(&path, output.as_bytes())
+        .map_err(|err| ApiError::internal(format!("写入 {} 失败: {err}", path.display())))?;
+
+    let mut written = Vec::new();
+    if enabled.is_some() {
+        written.push("enabled".to_string());
+    }
+    if let Some(options) = &options {
+        written.extend(options.keys().map(|key| format!("options.{key}")));
+    }
+    Ok(json!({
+        "written": written,
+        "restart_required": true,
+        "backup": backup.map(|path| path.to_string_lossy().into_owned()),
+    }))
+}
+
+fn load_modinfo(mod_dir: &Path) -> Result<(String, Vec<OptionSpec>), String> {
+    let path = mod_dir.join("modinfo.lua");
+    let text =
+        fs::read_to_string(&path).map_err(|err| format!("读取 {} 失败: {err}", path.display()))?;
+    let (name, options) =
+        lua_value::parse_modinfo(&text).map_err(|err| format!("解析 modinfo.lua 失败: {err}"))?;
+    let specs = match options {
+        Some(table) => parse_options(&table)?,
+        None => Vec::new(),
+    };
+    Ok((name.unwrap_or_default(), specs))
+}
+
+fn parse_options(table: &LuaTable) -> Result<Vec<OptionSpec>, String> {
+    let mut specs = Vec::new();
+    for entry in &table.entries {
+        let Some(option) = entry.value.as_table() else {
+            return Err("configuration_options 元素不是表".into());
+        };
+        let key = option
+            .get("name")
+            .and_then(LuaValue::as_str)
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| "configuration_options 元素缺 name".to_string())?
+            .to_string();
+        let label = option
+            .get("label")
+            .and_then(LuaValue::as_str)
+            .unwrap_or(&key)
+            .to_string();
+        let options = match option.get("options") {
+            Some(LuaValue::Table(options)) => option_values(options)?,
+            Some(_) => return Err(format!("{key}.options 不是表")),
+            None => Vec::new(),
+        };
+        let kind = option_kind(option, &options);
+        let default = option
+            .get("default")
+            .map(LuaValue::to_json)
+            .unwrap_or_else(|| options.first().cloned().unwrap_or(Value::Null));
+        let range = if kind == OptionKind::Number {
+            explicit_range(option).or_else(|| numeric_range(&options))
+        } else {
+            None
+        };
+        specs.push(OptionSpec {
+            key,
+            label,
+            default,
+            kind,
+            options,
+            range,
+        });
+    }
+    Ok(specs)
+}
+
+fn option_values(table: &LuaTable) -> Result<Vec<Value>, String> {
+    let mut values = Vec::new();
+    for entry in &table.entries {
+        match &entry.value {
+            LuaValue::Table(option) => {
+                let value = option
+                    .get("value")
+                    .ok_or_else(|| "options 元素缺 value".to_string())?;
+                values.push(value.to_json());
+            }
+            value => values.push(value.to_json()),
+        }
+    }
+    Ok(values)
+}
+
+fn option_kind(option: &LuaTable, options: &[Value]) -> OptionKind {
+    if option
+        .get("multi")
+        .and_then(LuaValue::as_bool)
+        .unwrap_or(false)
+    {
+        return OptionKind::Multi;
+    }
+    if let Some(name) = option.get("type").and_then(LuaValue::as_str) {
+        match name {
+            "number" => return OptionKind::Number,
+            "string" => return OptionKind::String,
+            "boolean" => return OptionKind::Boolean,
+            "select" => return OptionKind::Select,
+            "multi" => return OptionKind::Multi,
+            _ => {}
+        }
+    }
+    if option
+        .get("default")
+        .is_some_and(|value| matches!(value, LuaValue::Table(_)))
+    {
+        return OptionKind::Multi;
+    }
+    if !options.is_empty() {
+        if options.iter().all(Value::is_boolean) {
+            return OptionKind::Boolean;
+        }
+        if options.iter().all(Value::is_number) {
+            return OptionKind::Number;
+        }
+        if options.iter().all(Value::is_string) {
+            return OptionKind::Select;
+        }
+    }
+    match option.get("default") {
+        Some(LuaValue::Bool(_)) => OptionKind::Boolean,
+        Some(LuaValue::Number(_)) => OptionKind::Number,
+        Some(LuaValue::String(_)) => OptionKind::String,
+        Some(LuaValue::Table(_)) => OptionKind::Multi,
+        _ => OptionKind::String,
+    }
+}
+
+fn explicit_range(option: &LuaTable) -> Option<(f64, f64)> {
+    if let Some(table) = option.get("range").and_then(LuaValue::as_table) {
+        let min = table.get("min").and_then(LuaValue::as_f64)?;
+        let max = table.get("max").and_then(LuaValue::as_f64)?;
+        return Some((min, max));
+    }
+    let min = option.get("min").and_then(LuaValue::as_f64)?;
+    let max = option.get("max").and_then(LuaValue::as_f64)?;
+    Some((min, max))
+}
+
+fn numeric_range(options: &[Value]) -> Option<(f64, f64)> {
+    let mut iter = options.iter().filter_map(Value::as_f64);
+    let first = iter.next()?;
+    let mut min = first;
+    let mut max = first;
+    for value in iter {
+        min = min.min(value);
+        max = max.max(value);
+    }
+    Some((min, max))
+}
+
+fn validate_options(specs: &[OptionSpec], options: &Map<String, Value>) -> Result<(), ApiError> {
+    for (key, value) in options {
+        let spec = specs
+            .iter()
+            .find(|spec| &spec.key == key)
+            .ok_or_else(|| ApiError::bad_request(format!("未知 option key: {key}")))?;
+        validate_value(spec, value)?;
+    }
+    Ok(())
+}
+
+fn validate_value(spec: &OptionSpec, value: &Value) -> Result<(), ApiError> {
+    let invalid = || {
+        ApiError::bad_request(format!(
+            "option {} 类型不符（需要 {}）",
+            spec.key,
+            spec.kind.as_str()
+        ))
+    };
+    match spec.kind {
+        OptionKind::Boolean => {
+            if !value.is_boolean() {
+                return Err(invalid());
+            }
+        }
+        OptionKind::Number => {
+            let Some(number) = value.as_f64() else {
+                return Err(invalid());
+            };
+            if !number.is_finite() {
+                return Err(invalid());
+            }
+            if let Some((min, max)) = spec.range
+                && (number < min || number > max)
+            {
+                return Err(ApiError::bad_request(format!(
+                    "option {} 超出范围 [{min}, {max}]: {number}",
+                    spec.key
+                )));
+            }
+        }
+        OptionKind::String => {
+            if !value.is_string() {
+                return Err(invalid());
+            }
+        }
+        OptionKind::Select => {
+            if !value.is_string() {
+                return Err(invalid());
+            }
+            if !spec.options.is_empty() && !spec.options.contains(value) {
+                return Err(ApiError::bad_request(format!(
+                    "option {} 不在 options 列表中: {value}",
+                    spec.key
+                )));
+            }
+        }
+        OptionKind::Multi => {
+            let Some(items) = value.as_array() else {
+                return Err(invalid());
+            };
+            for item in items {
+                if !(item.is_string() || item.is_number() || item.is_boolean()) {
+                    return Err(invalid());
+                }
+                if !spec.options.is_empty() && !spec.options.contains(item) {
+                    return Err(ApiError::bad_request(format!(
+                        "option {} 含不在 options 列表中的值: {item}",
+                        spec.key
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_overrides(shard_dir: &Path) -> Result<LuaTable, lua_value::LuaError> {
+    let text = match fs::read_to_string(shard_dir.join("modoverrides.lua")) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LuaTable::default());
+        }
+        Err(err) => {
+            return Err(lua_value::LuaError {
+                message: format!("读取失败: {err}"),
+            });
+        }
+    };
+    lua_value::parse_return_table(&text)
+}
+
+fn current_options(shard_dir: &Path, id: &str) -> Option<Map<String, Value>> {
+    let table = read_overrides(shard_dir).ok()?;
+    let options = table
+        .get(id)
+        .and_then(LuaValue::as_table)?
+        .get("configuration_options")
+        .and_then(LuaValue::as_table)?;
+    match options.to_json() {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+fn apply(
+    text: &str,
+    id: &str,
+    enabled: Option<bool>,
+    options: Option<&Map<String, Value>>,
+) -> Result<String, String> {
+    if text.trim().is_empty() {
+        let mut entry = format!("return {{\n  [\"{id}\"] = {{");
+        entry.push_str(&render_fields(enabled, options));
+        entry.push_str("},\n}\n");
+        return Ok(entry);
+    }
+
+    let scan = Scan::new(text).map_err(|err| format!("modoverrides.lua 解析失败: {err}"))?;
+    let Some((open, close)) = scan.string_keyed_table(id) else {
+        let Some(table_close) = scan.table_close() else {
+            return Err("modoverrides.lua 没有 return 表".into());
+        };
+        let entry = format!("  [\"{id}\"] = {{{}}},\n", render_fields(enabled, options));
+        let before = &text[..table_close];
+        let trimmed = before.trim_end();
+        let needs_comma = !trimmed.ends_with('{') && !trimmed.ends_with(',');
+        let mut output = String::with_capacity(text.len() + entry.len() + 4);
+        output.push_str(before);
+        if needs_comma {
+            output.push(',');
+        }
+        if !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output.push_str(&entry);
+        output.push_str(&text[table_close..]);
+        return Ok(output);
+    };
+
+    let mut patches: Vec<(usize, usize, String)> = Vec::new();
+    if let Some(value) = enabled {
+        match scan.field_value(open, close, "enabled") {
+            Some((start, end)) => {
+                patches.push((start, end, if value { "true" } else { "false" }.to_string()));
+            }
+            None => patches.push((open + 1, open + 1, format!(" enabled = {value},"))),
+        }
+    }
+    if let Some(options) = options {
+        let rendered = render_options(options);
+        match scan.field_value(open, close, "configuration_options") {
+            Some((start, end)) => patches.push((start, end, rendered)),
+            None => patches.push((
+                open + 1,
+                open + 1,
+                format!(" configuration_options = {rendered},"),
+            )),
+        }
+    }
+    patches.sort_by(|left, right| right.0.cmp(&left.0).then(right.1.cmp(&left.1)));
+    let mut output = text.to_string();
+    for (start, end, replacement) in patches {
+        output.replace_range(start..end, &replacement);
+    }
+    Ok(output)
+}
+
+fn render_fields(enabled: Option<bool>, options: Option<&Map<String, Value>>) -> String {
+    let mut fields = Vec::new();
+    if let Some(enabled) = enabled {
+        fields.push(format!("enabled = {enabled}"));
+    }
+    if let Some(options) = options {
+        fields.push(format!(
+            "configuration_options = {}",
+            render_options(options)
+        ));
+    }
+    if fields.is_empty() {
+        String::new()
+    } else {
+        format!(" {} ", fields.join(", "))
+    }
+}
+
+fn render_options(options: &Map<String, Value>) -> String {
+    let fields: Vec<String> = options
+        .iter()
+        .map(|(key, value)| format!("{} = {}", lua_key(key), render_value(value)))
+        .collect();
+    format!("{{ {} }}", fields.join(", "))
+}
+
+fn lua_key(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        key.to_string()
+    } else {
+        format!("[{}]", lua_string(key))
+    }
+}
+
+fn lua_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch.is_control() => out.push_str(&format!("\\{:03}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn render_value(value: &Value) -> String {
+    match value {
+        Value::Null => "nil".into(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => lua_string(text),
+        Value::Array(items) => format!(
+            "{{ {} }}",
+            items
+                .iter()
+                .map(render_value)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(object) => render_options(object),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn update_preserves_comments_and_other_mods() {
+        let text = "-- keep header\nreturn {\n  -- first\n  [\"1\"] = { enabled = true, configuration_options = { x = 1 } },\n  [\"2\"] = { enabled = false, unknown = { nested = 1 } }, -- tail\n}\n";
+        let mut options = Map::new();
+        options.insert("x".into(), json!(2));
+        let output = apply(text, "1", Some(false), Some(&options)).unwrap();
+        assert!(output.starts_with("-- keep header\n"));
+        assert!(output.contains("-- first\n"));
+        assert!(output.contains("unknown = { nested = 1 }"));
+        assert!(output.contains("-- tail"));
+        assert!(output.contains("enabled = false"));
+        assert!(output.contains("configuration_options = { x = 2 }"));
+        assert!(!output.contains("x = 1"));
+    }
+
+    #[test]
+    fn inserts_missing_fields_and_mod_entries() {
+        let text = "return {\n  [\"1\"] = { configuration_options = { x = 1 } },\n}\n";
+        let output = apply(text, "1", Some(false), None).unwrap();
+        assert!(output.contains("enabled = false"));
+        assert!(output.contains("configuration_options = { x = 1 }"));
+
+        let mut options = Map::new();
+        options.insert("x".into(), json!(3));
+        let output = apply(text, "9", Some(true), Some(&options)).unwrap();
+        assert!(output.contains("[\"9\"] = { enabled = true, configuration_options = { x = 3 } }"));
+        assert!(output.contains("},\n  [\"9\"]"), "{output}");
+    }
+
+    #[test]
+    fn creates_file_from_empty_text() {
+        let mut options = Map::new();
+        options.insert("x".into(), json!(1));
+        let output = apply("", "7", Some(true), Some(&options)).unwrap();
+        assert!(output.contains("[\"7\"]"));
+        assert!(output.contains("enabled = true"));
+        assert!(output.contains("configuration_options = { x = 1 }"));
+    }
+}
