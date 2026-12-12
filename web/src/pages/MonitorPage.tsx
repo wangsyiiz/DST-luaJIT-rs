@@ -4,18 +4,22 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type RefObject,
   type ReactNode,
 } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useMediaQuery } from '../lib/useMediaQuery'
 import {
   CartesianGrid,
+  DefaultTooltipContent,
   Line,
   LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
+  type TooltipContentProps,
 } from 'recharts'
 import { useMetricsQuery, useStateQuery, useTickQuery } from '../app/queries'
 import { useEffects } from '../app/effects'
@@ -25,7 +29,8 @@ import { Badge, StatusDot } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
-import { ErrorBanner, ErrorState } from '../components/ui/State'
+import { ErrorState } from '../components/ui/State'
+import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { ControlConsole } from '../features/control/ControlConsole'
 import { useShardSelection } from '../features/control/shard-selection-context'
 import MagicBento from '../components/rb/MagicBento/MagicBento'
@@ -47,6 +52,108 @@ const CHART_COLORS = [
   'var(--chart-6)',
 ]
 
+/**
+ * 监控左栏三行（图表 / Tick / 启停控制台）以 1080 高为设计基准：
+ * 左栏高 872px，去掉 2×12px 行距后为 848px，即 322 / 198 / 328。
+ * 用 fr 比例让大屏等比放大、矮屏按最小高度收缩，避免固定 px 行高把内容顶出栏外。
+ */
+const BENTO_ROWS =
+  'minmax(240px, 0.3797fr) minmax(180px, 0.2335fr) minmax(248px, 0.3868fr)'
+
+type ChartPointer = { x: number; y: number }
+
+/**
+ * Recharts 默认把 tooltip 画在图表容器内部，会被 Card/MagicBento 的
+ * overflow-hidden 裁掉。这里用 portal 渲染到 body 并固定定位，按鼠标
+ * 视口坐标翻转/夹紧，保证靠近图表四条边时也能完整显示。
+ */
+function ChartTooltip({
+  active,
+  payload,
+  label,
+  coordinate,
+  anchorRef,
+  pointerRef,
+  contentStyle,
+  itemStyle,
+  labelStyle,
+  labelFormatter,
+  formatter,
+  separator,
+  itemSorter,
+  wrapperClassName,
+  labelClassName,
+  accessibilityLayer,
+}: TooltipContentProps & {
+  anchorRef: RefObject<HTMLDivElement | null>
+  pointerRef: RefObject<ChartPointer | null>
+}) {
+  const elementRef = useRef<HTMLDivElement | null>(null)
+
+  useLayoutEffect(() => {
+    const element = elementRef.current
+    if (!element) return
+
+    const anchor =
+      pointerRef.current ??
+      (() => {
+      if (!coordinate || !anchorRef.current) return null
+      const wrapper =
+        anchorRef.current.querySelector('.recharts-wrapper') ?? anchorRef.current
+      const rect = wrapper.getBoundingClientRect()
+      return { x: rect.left + coordinate.x, y: rect.top + coordinate.y }
+      })()
+    if (anchor === null) return
+
+    const rect = element.getBoundingClientRect()
+    const MARGIN = 8
+    const OFFSET = 14
+    const viewportWidth = window.innerWidth
+    const viewportHeight = window.innerHeight
+
+    let left = anchor.x + OFFSET
+    if (left + rect.width > viewportWidth - MARGIN) {
+      left = anchor.x - OFFSET - rect.width
+    }
+    left = Math.max(MARGIN, Math.min(left, viewportWidth - MARGIN - rect.width))
+
+    let top = anchor.y - rect.height / 2
+    if (top < MARGIN) top = MARGIN
+    if (top + rect.height > viewportHeight - MARGIN) {
+      top = Math.max(MARGIN, viewportHeight - MARGIN - rect.height)
+    }
+
+    element.style.left = `${left}px`
+    element.style.top = `${top}px`
+  }, [active, payload, label, coordinate, anchorRef, pointerRef])
+
+  if (!active || !payload || payload.length === 0) return null
+
+  return createPortal(
+    <div
+      ref={elementRef}
+      data-chart-tooltip=""
+      style={{ position: 'fixed', left: 0, top: 0, zIndex: 50, pointerEvents: 'none' }}
+    >
+      <DefaultTooltipContent
+        payload={payload}
+        label={label}
+        labelFormatter={labelFormatter}
+        formatter={formatter}
+        separator={separator}
+        itemSorter={itemSorter}
+        contentStyle={contentStyle}
+        itemStyle={itemStyle}
+        labelStyle={labelStyle}
+        wrapperClassName={wrapperClassName}
+        labelClassName={labelClassName}
+        accessibilityLayer={accessibilityLayer}
+      />
+    </div>,
+    document.body,
+  )
+}
+
 export function MonitorPage() {
   const state = useStateQuery()
   const metrics = useMetricsQuery(WINDOW_SECONDS)
@@ -66,36 +173,6 @@ export function MonitorPage() {
     (theme.mode === 'system' &&
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches)
-
-  /**
-   * 监控左栏高度：MagicBento 的行高由容器实际高度换算，图表行吃掉剩余空间，
-   * 控制台固定一段（约等于其自然高度）。容器更矮时保留图表最小高度，
-   * 由左栏自己的 overflow-y-auto 承担，绝不撑高整页。
-   */
-  const CONTROL_ROW = 328
-  const TICK_ROW = 180
-  const leftRef = useRef<HTMLDivElement | null>(null)
-  const [bento, setBento] = useState({ chart: 320, tick: TICK_ROW, control: CONTROL_ROW })
-  useLayoutEffect(() => {
-    const element = leftRef.current
-    if (!element) return undefined
-    const measure = () => {
-      const height = element.clientHeight
-      if (!height) return
-      const available = Math.max(0, height - CONTROL_ROW - 24)
-      const tick = Math.max(TICK_ROW, Math.round(available * 0.38))
-      const chart = Math.max(240, available - tick)
-      setBento((current) =>
-        current.chart === chart && current.tick === tick && current.control === CONTROL_ROW
-          ? current
-          : { chart, tick, control: CONTROL_ROW },
-      )
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
 
   if (state.error && !state.data) {
     return (
@@ -140,12 +217,12 @@ export function MonitorPage() {
       <div className="min-h-0 flex-1 p-4">
         <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_minmax(0,1fr)] gap-3 min-[1200px]:grid-cols-[minmax(0,1.4fr)_minmax(430px,0.75fr)] min-[1200px]:grid-rows-1 min-[1400px]:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)_minmax(430px,0.45fr)]">
           <div
-            ref={leftRef}
             className="scroll-slim flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto pr-0.5"
           >
-            {state.error ? (
-              <ErrorBanner message={describeError(state.error)} onRetry={() => void state.refetch()} />
-            ) : null}
+            <ToastOnChange
+              message={state.error ? describeError(state.error) : null}
+              onceKey="state"
+            />
 
             <MagicBento
               items={[
@@ -163,7 +240,6 @@ export function MonitorPage() {
                       unit="%"
                       pending={metrics.isPending}
                       error={metrics.error ? describeError(metrics.error) : null}
-                      onRetry={() => void metrics.refetch()}
                     />
                   ),
                   colSpan: 1,
@@ -183,7 +259,6 @@ export function MonitorPage() {
                       unit="MB"
                       pending={metrics.isPending}
                       error={metrics.error ? describeError(metrics.error) : null}
-                      onRetry={() => void metrics.refetch()}
                     />
                   ),
                   colSpan: 1,
@@ -203,7 +278,7 @@ export function MonitorPage() {
                 },
               ]}
               columns={2}
-              rowHeight={bento.chart}
+              rowHeight={0}
               gap={12}
               radius={12}
               theme={dark ? 'dark' : 'light'}
@@ -218,10 +293,10 @@ export function MonitorPage() {
               clickEffect={false}
               intro={false}
               disableAnimations={!effects.motionEnabled}
-              className="rb-magic-bento"
+              className="rb-magic-bento min-h-0 flex-1"
               style={
                 {
-                  gridTemplateRows: `${bento.chart}px ${bento.tick}px ${bento.control}px`,
+                  gridTemplateRows: BENTO_ROWS,
                   // 图表卡自己带边框：去掉 MagicBento 内容层的内边距与外圈描边。
                   '--mb-pad': '0px',
                   '--mb-edge': 'transparent',
@@ -396,6 +471,8 @@ function formatTickMs(value: number) {
 function TickCard({ enterIndex }: { enterIndex: number }) {
   const { activeShard } = useShardSelection()
   const state = useStateQuery()
+  const chartRef = useRef<HTMLDivElement | null>(null)
+  const pointerRef = useRef<ChartPointer | null>(null)
   const running = state.data?.running ?? false
   const probeOn = state.data?.tick_probe !== false
   const tick = useTickQuery(activeShard, running, probeOn)
@@ -459,7 +536,7 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
           <div className="flex h-5 items-center gap-1.5 whitespace-nowrap">
             <span className="tnum text-sm font-semibold text-ink">
               p99 {window === null ? '—' : formatNumber(window.p99, 3)} / avg{' '}
-              {window === null ? '—' : formatNumber(window.avg, 3)}
+              {window === null ? '—' : formatNumber(window.avg, 2)}
             </span>
             <span className="text-xs font-normal text-faint">ms</span>
             <span className="text-xs text-faint">·</span>
@@ -470,12 +547,11 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
         }
       />
       <div id="chart-tick" className="relative min-h-0 flex-1 px-2 pt-2 pb-1">
-        {tick.error ? (
-          <div className="p-2">
-            <ErrorBanner message={describeError(tick.error)} onRetry={() => void tick.refetch()} />
-          </div>
-        ) : (
-          <div className="flex h-full min-h-[100px] flex-col">
+        <ToastOnChange
+          message={tick.error ? describeError(tick.error) : null}
+          onceKey="tick"
+        />
+        <div className="flex h-full min-h-[100px] flex-col">
             {!empty ? (
               <div className="scroll-slim mb-1 flex max-h-10 flex-wrap justify-end gap-x-3 gap-y-1 overflow-y-auto pr-1 text-xs text-muted">
                 {TICK_SERIES.map((item) => (
@@ -498,7 +574,16 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
                 ))}
               </div>
             ) : null}
-            <div className="relative min-h-0 flex-1">
+            <div
+              ref={chartRef}
+              className="relative min-h-0 flex-1"
+              onMouseMove={(event) => {
+                pointerRef.current = { x: event.clientX, y: event.clientY }
+              }}
+              onMouseLeave={() => {
+                pointerRef.current = null
+              }}
+            >
               {empty ? (
                 <div className="pointer-events-none absolute inset-0 grid place-items-center">
                   <span
@@ -538,6 +623,13 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
                     />
                     <Tooltip
                       cursor={{ stroke: 'var(--border-strong)', strokeDasharray: '3 3' }}
+                      content={(props) => (
+                        <ChartTooltip
+                          {...props}
+                          anchorRef={chartRef}
+                          pointerRef={pointerRef}
+                        />
+                      )}
                       contentStyle={{
                         background: 'var(--surface)',
                         border: '1px solid var(--border)',
@@ -571,8 +663,7 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
                 </ResponsiveContainer>
               )}
             </div>
-          </div>
-        )}
+        </div>
       </div>
     </Card>
   )
@@ -591,7 +682,6 @@ function ChartCard({
   unit,
   pending,
   error,
-  onRetry,
 }: {
   id: string
   enterIndex: number
@@ -605,9 +695,10 @@ function ChartCard({
   unit: '%' | 'MB'
   pending: boolean
   error: string | null
-  onRetry: () => void
 }) {
   const { points, series, domain, ticks } = useChartData(samples, dataKey)
+  const chartRef = useRef<HTMLDivElement | null>(null)
+  const pointerRef = useRef<ChartPointer | null>(null)
   const yAxis = useMemo(() => {
     if (dataKey === 'cpu') {
       return { domain: [0, 100] as [number, number], ticks: [0, 25, 50, 75, 100] }
@@ -684,12 +775,8 @@ function ChartCard({
         }
       />
       <div id={id} className="relative min-h-0 flex-1 px-2 pt-2 pb-1">
-        {error ? (
-          <div className="p-2">
-            <ErrorBanner message={error} onRetry={onRetry} />
-          </div>
-        ) : (
-          <div className="flex h-full min-h-[120px] flex-col">
+        <ToastOnChange message={error} onceKey="metrics" />
+        <div className="flex h-full min-h-[120px] flex-col">
             {series.length > 0 ? (
               <div className="scroll-slim mb-1 flex max-h-10 flex-wrap justify-end gap-x-3 gap-y-1 overflow-y-auto pr-1 text-xs text-muted">
                 {dataKey === 'cpu' && cpuCount ? (
@@ -717,7 +804,16 @@ function ChartCard({
                 ))}
               </div>
             ) : null}
-            <div className="relative min-h-0 flex-1">
+            <div
+              ref={chartRef}
+              className="relative min-h-0 flex-1"
+              onMouseMove={(event) => {
+                pointerRef.current = { x: event.clientX, y: event.clientY }
+              }}
+              onMouseLeave={() => {
+                pointerRef.current = null
+              }}
+            >
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={points} margin={{ top: 4, right: 12, bottom: 0, left: -8 }}>
                 <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
@@ -745,6 +841,9 @@ function ChartCard({
                 />
                 <Tooltip
                   cursor={{ stroke: 'var(--border-strong)', strokeDasharray: '3 3' }}
+                  content={(props) => (
+                    <ChartTooltip {...props} anchorRef={chartRef} pointerRef={pointerRef} />
+                  )}
                   contentStyle={{
                     background: 'var(--surface)',
                     border: '1px solid var(--border)',
@@ -789,8 +888,7 @@ function ChartCard({
                 </div>
               ) : null}
             </div>
-          </div>
-        )}
+        </div>
       </div>
     </Card>
   )

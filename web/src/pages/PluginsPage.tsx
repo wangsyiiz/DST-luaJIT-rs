@@ -3,7 +3,8 @@ import { PlugIcon } from '../components/icons'
 import { Badge } from '../components/ui/Badge'
 import { Card, CardHeader } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
-import { EmptyState, ErrorBanner } from '../components/ui/State'
+import { EmptyState } from '../components/ui/State'
+import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { api } from '../lib/api/endpoints'
 import { describeError } from '../lib/api/client'
 
@@ -24,12 +25,10 @@ export function PluginsPage() {
       />
       <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4">
         <div className="mx-auto flex max-w-3xl flex-col gap-3">
-          {plugins.error ? (
-            <ErrorBanner
-              message={describeError(plugins.error)}
-              onRetry={() => void plugins.refetch()}
-            />
-          ) : null}
+          <ToastOnChange
+            message={plugins.error ? describeError(plugins.error) : null}
+            onceKey="plugins"
+          />
           <Card enterIndex={0} className="overflow-hidden">
             <CardHeader
               title={

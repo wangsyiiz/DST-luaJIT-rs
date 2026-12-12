@@ -12,7 +12,8 @@ import { useSchemaDraft } from '../../lib/useSchemaDraft'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { CardHeader } from '../../components/ui/Card'
-import { EmptyState, ErrorBanner, ErrorState, LoadingBlock } from '../../components/ui/State'
+import { EmptyState, ErrorState, LoadingBlock } from '../../components/ui/State'
+import { ToastOnChange } from '../../components/ui/ToastOnChange'
 import { toast } from '../../components/ui/toast'
 import { ArchiveIcon } from '../../components/icons'
 
@@ -127,7 +128,7 @@ export function SaveConfigPanel({
           />
         ) : (
           <div className="flex flex-col gap-3">
-            {saveError ? <ErrorBanner message={saveError} /> : null}
+            <ToastOnChange message={saveError} />
             {result ? <WriteResultPanel result={result} /> : null}
             <SchemaForm
               fields={fields}

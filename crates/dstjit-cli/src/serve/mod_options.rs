@@ -1,5 +1,6 @@
 //! 存档表单的「模组」tab：读取 modinfo 配置项，保真写 modoverrides。
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -8,8 +9,8 @@ use serde_json::{Map, Value, json};
 use crate::mod_cmd;
 use crate::serve::error::ApiError;
 use crate::serve::files;
-use crate::serve::lua_value::{self, LuaTable, LuaValue, Scan};
-use crate::serve::save_config;
+use crate::serve::lua_value::{self, LuaKey, LuaTable, LuaValue, Scan};
+use crate::serve::saves;
 use crate::serve::state::AppState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,103 +74,181 @@ fn json_number(value: f64) -> Value {
         .unwrap_or(Value::Null)
 }
 
-pub fn list(state: &AppState, cluster: &str, shard: &str) -> Result<Value, ApiError> {
-    let shard_dir = save_config::shard_dir(state, cluster, shard)?;
-    let mods_dir = state.dir.join("mods");
-    let mut ids = Vec::new();
-    let entries = match fs::read_dir(&mods_dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(json!({
-                "shard": shard,
-                "mods": [],
-                "warnings": [],
-            }));
+fn override_id(key: Option<&LuaKey>) -> Option<String> {
+    match key? {
+        LuaKey::Name(name) => Some(name.clone()),
+        LuaKey::Value(LuaValue::String(name)) => Some(name.clone()),
+        LuaKey::Value(LuaValue::Number(number)) if number.fract() == 0.0 => {
+            Some(format!("{number:.0}"))
         }
-        Err(err) => {
-            return Err(ApiError::internal(format!(
-                "读取 mod 目录 {} 失败: {err}",
-                mods_dir.display()
-            )));
-        }
-    };
-    for entry in entries.flatten() {
-        if !entry.path().is_dir() {
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str().map(ToString::to_string) else {
-            continue;
-        };
-        ids.push(name);
+        _ => None,
     }
-    ids.sort();
+}
 
-    let overrides = read_overrides(&shard_dir);
-    let mut warnings = Vec::new();
-    if let Err(err) = &overrides {
-        warnings.push(format!("modoverrides.lua: {err}"));
+fn override_ids(table: &LuaTable) -> Vec<String> {
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    for entry in &table.entries {
+        if let Some(id) = override_id(entry.key.as_ref()) {
+            ids.insert(id);
+        }
     }
-    let mut mods = Vec::new();
-    for id in ids {
-        let mod_dir = mods_dir.join(&id);
-        let (name, specs) = match load_modinfo(&mod_dir) {
-            Ok((name, specs)) => (name, specs),
-            Err(err) => {
-                warnings.push(format!("mod {id}: {err}"));
-                continue;
-            }
+    ids.into_iter().collect()
+}
+
+#[derive(PartialEq)]
+struct ModState {
+    enabled: bool,
+    options: Value,
+}
+
+fn mod_state(table: &LuaTable, id: &str) -> ModState {
+    let entry = table.get(id).and_then(LuaValue::as_table);
+    let enabled = entry
+        .and_then(|table| table.get("enabled"))
+        .and_then(LuaValue::as_bool)
+        .unwrap_or(false);
+    let options = entry
+        .and_then(|table| table.get("configuration_options"))
+        .and_then(LuaValue::as_table)
+        .map(LuaTable::to_json)
+        .unwrap_or_else(|| json!({}));
+    ModState { enabled, options }
+}
+
+pub fn list(state: &AppState, cluster: &str) -> Result<Value, ApiError> {
+    let root = saves::save_dir(state, cluster)?;
+    let shards = crate::cluster::discover_shards(&root).map_err(ApiError::from)?;
+    let shard_names: Vec<String> = shards.iter().map(|shard| shard.name.clone()).collect();
+    if shards.is_empty() {
+        return Ok(json!({
+            "cluster": cluster,
+            "shards": [],
+            "mods": [],
+            "inconsistent": false,
+            "inconsistent_shards": [],
+            "warnings": [],
+        }));
+    }
+    let master = shards
+        .iter()
+        .find(|shard| shard.is_master)
+        .unwrap_or(&shards[0]);
+    let master_overrides = read_overrides(&master.dir);
+    let mut warnings = Vec::new();
+    if let Err(err) = &master_overrides {
+        warnings.push(format!("{} modoverrides.lua: {err}", master.name));
+    }
+    let master_table = master_overrides.unwrap_or_default();
+    let master_ids = override_ids(&master_table);
+
+    let mut shard_tables: Vec<(String, Result<LuaTable, String>)> = Vec::new();
+    for shard in &shards {
+        let table = if shard.name == master.name {
+            Ok(master_table.clone())
+        } else {
+            read_overrides(&shard.dir).map_err(|err| err.to_string())
         };
-        let entry = overrides
-            .as_ref()
-            .ok()
-            .and_then(|table| table.get(&id))
-            .and_then(LuaValue::as_table);
-        let enabled = entry
-            .and_then(|table| table.get("enabled"))
-            .and_then(LuaValue::as_bool)
-            .unwrap_or(entry.is_some());
-        let current = entry
+        if let Err(err) = &table {
+            warnings.push(format!("{} modoverrides.lua: {err}", shard.name));
+        }
+        shard_tables.push((shard.name.clone(), table));
+    }
+
+    let mut inconsistent_shards: BTreeSet<String> = BTreeSet::new();
+    for (name, table) in &shard_tables {
+        let Ok(table) = table else {
+            inconsistent_shards.insert(name.clone());
+            continue;
+        };
+        for id in override_ids(table) {
+            if !master_ids.contains(&id) {
+                inconsistent_shards.insert(name.clone());
+                warnings.push(format!("{name} 多出模组 {id}"));
+            }
+        }
+    }
+
+    let mods_dir = state.dir.join("mods");
+    let mut mods = Vec::new();
+    for id in master_ids {
+        let mod_dir = mods_dir.join(&id);
+        let installed = mod_dir.join("modinfo.lua").is_file();
+        let state = mod_state(&master_table, &id);
+        let current = master_table
+            .get(&id)
+            .and_then(LuaValue::as_table)
             .and_then(|table| table.get("configuration_options"))
             .and_then(LuaValue::as_table);
-        let mut values = Map::new();
-        for spec in &specs {
-            let value = current
-                .and_then(|table| table.get(&spec.key))
-                .map(LuaValue::to_json)
-                .unwrap_or_else(|| spec.default.clone());
-            values.insert(spec.key.clone(), value);
+        let mut values = match current.map(LuaTable::to_json) {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        let mut name = Value::Null;
+        let mut options = Vec::new();
+        if installed {
+            match load_modinfo(&mod_dir) {
+                Ok((loaded, specs)) => {
+                    name = json!(loaded);
+                    for spec in &specs {
+                        if !values.contains_key(&spec.key) {
+                            values.insert(spec.key.clone(), spec.default.clone());
+                        }
+                    }
+                    options = specs.iter().map(OptionSpec::to_json).collect();
+                }
+                Err(err) => warnings.push(format!("mod {id}: {err}")),
+            }
         }
-        mods.push(json!({
+
+        let master_state = &state;
+        let mut mismatch = Vec::new();
+        for (shard_name, table) in &shard_tables {
+            if shard_name == &master.name {
+                continue;
+            }
+            let same = table
+                .as_ref()
+                .is_ok_and(|table| mod_state(table, &id) == *master_state);
+            if !same {
+                mismatch.push(shard_name.clone());
+                inconsistent_shards.insert(shard_name.clone());
+            }
+        }
+        let mut entry = json!({
             "id": id,
             "name": name,
-            "enabled": enabled,
-            "options": specs.iter().map(OptionSpec::to_json).collect::<Vec<_>>(),
+            "enabled": state.enabled,
+            "installed": installed,
+            "options": options,
             "values": values,
-        }));
+        });
+        if !mismatch.is_empty()
+            && let Some(object) = entry.as_object_mut()
+        {
+            object.insert("mismatch".into(), json!(mismatch));
+        }
+        mods.push(entry);
     }
 
     Ok(json!({
-        "shard": shard,
+        "cluster": cluster,
+        "shards": shard_names,
         "mods": mods,
+        "inconsistent": !inconsistent_shards.is_empty(),
+        "inconsistent_shards": inconsistent_shards.into_iter().collect::<Vec<_>>(),
         "warnings": warnings,
     }))
 }
 
-pub fn update(
-    state: &AppState,
-    cluster: &str,
-    shard: &str,
-    id: &str,
-    body: &Value,
-) -> Result<Value, ApiError> {
+pub fn update(state: &AppState, cluster: &str, id: &str, body: &Value) -> Result<Value, ApiError> {
     let id = mod_cmd::parse_modid(id).map_err(|_| ApiError::bad_request("非法 mod id"))?;
-    let shard_dir = save_config::shard_dir(state, cluster, shard)?;
-    let mod_dir = state.dir.join("mods").join(&id);
-    if !mod_dir.is_dir() {
-        return Err(ApiError::not_found(format!("模组不存在: {id}")));
+    let root = saves::save_dir(state, cluster)?;
+    let shards = crate::cluster::discover_shards(&root).map_err(ApiError::from)?;
+    if shards.is_empty() {
+        return Err(ApiError::not_found("存档没有 shard"));
     }
-    let (_, specs) = load_modinfo(&mod_dir)
-        .map_err(|err| ApiError::bad_request(format!("modinfo.lua 解析失败: {err}")))?;
+    let mod_dir = state.dir.join("mods").join(&id);
+    let installed = mod_dir.join("modinfo.lua").is_file();
 
     let enabled = match body.get("enabled") {
         Some(Value::Bool(value)) => Some(*value),
@@ -184,33 +263,14 @@ pub fn update(
     if enabled.is_none() && options.is_none() {
         return Err(ApiError::bad_request("至少需要 enabled 或 options"));
     }
+    if options.is_some() && !installed {
+        return Err(ApiError::bad_request("模组未下载，不能修改 options"));
+    }
     if let Some(options) = &options {
+        let (_, specs) = load_modinfo(&mod_dir)
+            .map_err(|err| ApiError::bad_request(format!("modinfo.lua 解析失败: {err}")))?;
         validate_options(&specs, options)?;
     }
-    let mut merged_options = options.clone();
-    if let Some(provided) = &options {
-        let mut merged = current_options(&shard_dir, &id).unwrap_or_default();
-        for (key, value) in provided {
-            merged.insert(key.clone(), value.clone());
-        }
-        merged_options = Some(merged);
-    }
-
-    let path = shard_dir.join("modoverrides.lua");
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => {
-            return Err(ApiError::internal(format!(
-                "读取 {} 失败: {err}",
-                path.display()
-            )));
-        }
-    };
-    let output =
-        apply(&text, &id, enabled, merged_options.as_ref()).map_err(ApiError::bad_request)?;
-    let backup = files::write_with_backup(&path, output.as_bytes())
-        .map_err(|err| ApiError::internal(format!("写入 {} 失败: {err}", path.display())))?;
 
     let mut written = Vec::new();
     if enabled.is_some() {
@@ -219,10 +279,58 @@ pub fn update(
     if let Some(options) = &options {
         written.extend(options.keys().map(|key| format!("options.{key}")));
     }
+
+    let shard_names: Vec<String> = shards.iter().map(|shard| shard.name.clone()).collect();
+    let mut backups = Vec::new();
+    let mut errors = Vec::new();
+    for shard in &shards {
+        let path = shard.dir.join("modoverrides.lua");
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => {
+                errors.push(json!({
+                    "shard": shard.name,
+                    "error": format!("读取 {} 失败: {err}", path.display()),
+                }));
+                continue;
+            }
+        };
+        let mut merged_options = options.clone();
+        if let Some(provided) = &options {
+            let mut merged = current_options(&shard.dir, &id).unwrap_or_default();
+            for (key, value) in provided {
+                merged.insert(key.clone(), value.clone());
+            }
+            merged_options = Some(merged);
+        }
+        let output = match apply(&text, &id, enabled, merged_options.as_ref()) {
+            Ok(output) => output,
+            Err(err) => {
+                errors.push(json!({ "shard": shard.name, "error": err }));
+                continue;
+            }
+        };
+        match files::write_with_backup(&path, output.as_bytes()) {
+            Ok(backup) => {
+                if let Some(backup) = backup {
+                    backups.push(backup.to_string_lossy().into_owned());
+                }
+            }
+            Err(err) => errors.push(json!({
+                "shard": shard.name,
+                "error": format!("写入 {} 失败: {err}", path.display()),
+            })),
+        }
+    }
+
     Ok(json!({
+        "ok": errors.is_empty(),
         "written": written,
+        "shards": shard_names,
         "restart_required": true,
-        "backup": backup.map(|path| path.to_string_lossy().into_owned()),
+        "backups": backups,
+        "errors": errors,
     }))
 }
 

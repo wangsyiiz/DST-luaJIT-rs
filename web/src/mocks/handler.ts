@@ -27,7 +27,6 @@ import {
   saveMods,
   saves,
   server,
-  SHARDS,
   shardSchema,
   shardValues,
   systemInfo,
@@ -35,8 +34,6 @@ import {
   uploadSave,
 } from './data'
 import type { ClusterName } from './data'
-
-const SHARD_NAMES = SHARDS.map((shard) => shard.name)
 
 export type MockResponse = {
   status: number
@@ -287,24 +284,22 @@ export async function mockRequest(
       if (result.error) return err(result.error.status, result.error.message)
       return ok(result.result)
     }
-    const shard = rest[1] ? decodeURIComponent(rest[1]) : ''
-    if (rest[2] === 'mods' && method === 'GET') {
+    if (rest[1] === 'mods' && method === 'GET') {
       if (!hasCluster(cluster)) return err(404, `存档不存在: ${cluster}`)
-      if (!SHARD_NAMES.includes(shard)) return err(404, `shard 不存在: ${shard}`)
-      return ok(saveMods(cluster, shard))
+      return ok(saveMods(cluster))
     }
-    if (rest[2] === 'mods' && method === 'PUT' && rest[3]) {
+    if (rest[1] === 'mods' && method === 'PUT' && rest[2]) {
       if (!hasCluster(cluster)) return err(404, `存档不存在: ${cluster}`)
-      if (!SHARD_NAMES.includes(shard)) return err(404, `shard 不存在: ${shard}`)
-      const id = decodeURIComponent(rest[3])
+      const id = decodeURIComponent(rest[2])
       const record = (body ?? {}) as {
         enabled?: boolean
-        values?: Record<string, JsonValue>
+        options?: Record<string, JsonValue>
       }
-      const result = putSaveMod(cluster, shard, id, record)
+      const result = putSaveMod(cluster, id, record)
       if (result.error) return err(result.error.status, result.error.message)
       return ok(result.result)
     }
+    const shard = rest[1] ? decodeURIComponent(rest[1]) : ''
     if (rest[2] === 'schema' && method === 'GET') {
       if (!hasCluster(cluster)) return err(404, `存档不存在: ${cluster}`)
       return ok(shardSchema(cluster, shard))

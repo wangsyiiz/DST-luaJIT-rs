@@ -12,34 +12,38 @@ use crate::serve::state::{AppState, CoreSample, Sample, ShardSample, unix_now_se
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
-pub fn spawn_sampler(state: AppState) {
-    thread::spawn(move || sampler_loop(&state));
+/// 由第一次 `/api/metrics` 请求触发；`generation` 用于避免空闲退出与
+/// 紧接着的新请求之间出现两个采样线程同时写样本。
+pub fn spawn_sampler(state: AppState, generation: u64) {
+    thread::spawn(move || sampler_loop(&state, generation));
 }
 
-fn sampler_loop(state: &AppState) {
+fn sampler_loop(state: &AppState, generation: u64) {
     let proc_root = proc_root();
     let mut previous: HashMap<(u32, u32), u64> = HashMap::new();
     let mut last = Instant::now();
-    // 第一次 start 之前不产样本；start 过之后，全停时持续产 0 样本。
-    let mut armed = false;
     loop {
         thread::sleep(SAMPLE_INTERVAL);
+        if state.metrics_generation() != generation {
+            break;
+        }
+        if state.metrics_idle_expired() {
+            state.stop_metrics_generation(generation);
+            break;
+        }
         let mut pids = state.live_pids();
         pids.sort_by(|left, right| left.0.cmp(&right.0));
         if pids.is_empty() {
             previous.clear();
             last = Instant::now();
-            if armed {
-                state.push_sample(Sample {
-                    t: unix_now_secs(),
-                    cpu_pct: 0.0,
-                    rss_kb: 0,
-                    shards: Vec::new(),
-                });
-            }
+            state.push_sample(Sample {
+                t: unix_now_secs(),
+                cpu_pct: 0.0,
+                rss_kb: 0,
+                shards: Vec::new(),
+            });
             continue;
         }
-        armed = true;
 
         let now = Instant::now();
         let elapsed = now.duration_since(last).as_secs_f64().max(0.001);

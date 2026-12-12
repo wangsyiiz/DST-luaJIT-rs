@@ -175,11 +175,21 @@ export function uploadSave(
 /* ── 指标与日志 ─────────────────────────────────────────────────────── */
 
 export function metrics(window: number): MetricsResponse {
-  if (!server.running) return { samples: [], interval_s: 1 }
   const names = Object.keys(server.pids).sort()
-  if (names.length === 0) return { samples: [], interval_s: 1 }
   const end = nowSec()
   const count = Math.max(1, Math.min(600, Math.floor(window) || 600))
+  if (!server.running || names.length === 0) {
+    // 后端采样器随 serve 启动：未启动世界时也持续产出 shards=[] 的 0 样本。
+    return {
+      samples: Array.from({ length: count }, (_, index) => ({
+        t: end - (count - 1 - index),
+        cpu_pct: 0,
+        rss_kb: 0,
+        shards: [],
+      })),
+      interval_s: 1,
+    }
+  }
   const samples = []
   for (let i = 0; i < count; i += 1) {
     const phase = i - (count - 1)
@@ -1008,9 +1018,10 @@ const SAVE_MOD_OPTIONS: Record<string, ModOption[]> = {
 }
 
 const SAVE_MOD_VALUES: Record<string, Record<string, JsonValue>> = {}
+const SAVE_MOD_SHARDS = SHARDS.map((shard) => shard.name)
 
-function modValuesKey(cluster: string, shard: string, id: string) {
-  return `${cluster}/${shard}/${id}`
+function modValuesKey(cluster: string, id: string) {
+  return `${cluster}/${id}`
 }
 
 function optionDefault(option: ModOption): JsonValue {
@@ -1021,40 +1032,61 @@ function optionDefault(option: ModOption): JsonValue {
   return ''
 }
 
-export function saveMods(cluster: string, shard: string): SaveModsResponse {
-  if (cluster === 'Cluster_Winter') return { cluster, shard, mods: [] }
+export function saveMods(cluster: string): SaveModsResponse {
+  if (cluster === 'Cluster_Winter') {
+    return {
+      cluster,
+      shards: SAVE_MOD_SHARDS,
+      inconsistent: false,
+      inconsistent_shards: [],
+      mods: [],
+    }
+  }
   const mods: SaveMod[] = server.mods.map((mod) => {
-    const options = SAVE_MOD_OPTIONS[mod.id] ?? []
-    const key = modValuesKey(cluster, shard, mod.id)
+    const installed = Boolean(mod.installed)
+    const options = installed ? (SAVE_MOD_OPTIONS[mod.id] ?? []) : []
+    const key = modValuesKey(cluster, mod.id)
     let values = SAVE_MOD_VALUES[key]
     if (!values) {
-      values = Object.fromEntries(options.map((option) => [String(option.key), optionDefault(option)]))
+      values = installed
+        ? Object.fromEntries(options.map((option) => [String(option.key), optionDefault(option)]))
+        : {}
       SAVE_MOD_VALUES[key] = values
     }
     return {
       id: mod.id,
-      name: mod.name,
-      enabled: Boolean(mod.enabled[shard]),
+      name: installed ? mod.name : undefined,
+      enabled: Boolean(mod.enabled.Master),
+      installed,
       options,
       values,
     }
   })
-  return { cluster, shard, mods }
+  return {
+    cluster,
+    shards: SAVE_MOD_SHARDS,
+    inconsistent: false,
+    inconsistent_shards: [],
+    mods,
+  }
 }
 
 export function putSaveMod(
   cluster: string,
-  shard: string,
   id: string,
-  body: { enabled?: boolean; values?: Record<string, JsonValue> },
+  body: { enabled?: boolean; options?: Record<string, JsonValue> },
 ): WriteResult {
   if (cluster === 'Cluster_Winter') {
     return { error: { status: 404, message: `模组不存在: ${id}` } }
   }
   const mod = server.mods.find((item) => item.id === id)
   if (!mod) return { error: { status: 404, message: `模组不存在: ${id}` } }
-  const options = SAVE_MOD_OPTIONS[id] ?? []
-  const values = body.values ?? {}
+  const installed = Boolean(mod.installed)
+  if (body.options && !installed) {
+    return { error: { status: 400, message: '模组未下载，不能修改 options' } }
+  }
+  const options = installed ? (SAVE_MOD_OPTIONS[id] ?? []) : []
+  const values = body.options ?? {}
   for (const [key, value] of Object.entries(values)) {
     const option = options.find((item) => item.key === key)
     if (!option) return { error: { status: 400, message: `未知设置项: ${key}` } }
@@ -1093,17 +1125,31 @@ export function putSaveMod(
       }
     }
   }
-  SAVE_MOD_VALUES[modValuesKey(cluster, shard, id)] = { ...values }
-  if (typeof body.enabled === 'boolean') mod.enabled[shard] = body.enabled
+  if (body.options) {
+    SAVE_MOD_VALUES[modValuesKey(cluster, id)] = {
+      ...SAVE_MOD_VALUES[modValuesKey(cluster, id)],
+      ...values,
+    }
+  }
+  if (typeof body.enabled === 'boolean') {
+    for (const shard of SAVE_MOD_SHARDS) mod.enabled[shard] = body.enabled
+  }
   const backup = backupPaths(
-    `/home/dst/.klei/DoNotStarveTogether/${cluster}/${shard}/modoverrides.lua`,
+    `/home/dst/.klei/DoNotStarveTogether/${cluster}/modoverrides.lua`,
   ).backup
+  const written = [
+    ...(typeof body.enabled === 'boolean' ? ['enabled'] : []),
+    ...(body.options ? Object.keys(body.options).map((key) => `options.${key}`) : []),
+  ]
   return {
     result: {
-      written: ['enabled', ...Object.keys(values)],
+      ok: true,
+      written,
+      shards: SAVE_MOD_SHARDS,
       restart_required: true,
       backup,
       backups: [backup],
+      errors: [],
     },
   }
 }

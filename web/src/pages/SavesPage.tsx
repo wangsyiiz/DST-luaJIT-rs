@@ -9,7 +9,8 @@ import { Dialog } from '../components/ui/Dialog'
 import { TextInput } from '../components/ui/Field'
 import { PageHeader } from '../components/ui/PageHeader'
 import { SegmentedTabs } from '../components/ui/SegmentedTabs'
-import { EmptyState, ErrorBanner, ErrorState, SkeletonRows } from '../components/ui/State'
+import { EmptyState, ErrorState, SkeletonRows } from '../components/ui/State'
+import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { SaveConfigPanel } from '../features/saves/SaveConfigPanel'
 import { SaveModsPanel } from '../features/saves/SaveModsPanel'
@@ -30,7 +31,6 @@ export function SavesPage() {
   })
   const [search, setSearch] = useState('')
   const listRef = useRef<HTMLDivElement | null>(null)
-  const [notice, setNotice] = useState<{ tone: 'success' | 'warn'; text: string } | null>(null)
   const [uploadOpen, setUploadOpen] = useState(false)
   const [uploadFile, setUploadFile] = useState<File | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -94,19 +94,17 @@ export function SavesPage() {
   const apply = useMutation({
     mutationFn: (cluster: string) => api.applySave(cluster),
     onSuccess: async (result) => {
-      setNotice({
-        tone: result.restart_required ? 'warn' : 'success',
-        text: result.restart_required
-          ? `已应用 ${result.active_cluster}${result.message ? `：${result.message}` : '；先停再启才会生效。'}`
-          : `已应用 ${result.active_cluster}。监控页的启停控制台现在会以它启动。`,
-      })
-      toast.success(`已应用存档 ${result.active_cluster}`)
+      const text = result.restart_required
+        ? `已应用 ${result.active_cluster}${result.message ? `：${result.message}` : '；先停再启才会生效。'}`
+        : `已应用 ${result.active_cluster}。监控页的启停控制台现在会以它启动。`
+      if (result.restart_required) toast.warn(text)
+      else toast.success(text)
       await queryClient.invalidateQueries({ queryKey: ['saves'] })
       await queryClient.invalidateQueries({ queryKey: ['state'] })
       await queryClient.invalidateQueries({ queryKey: ['metrics'] })
     },
     onError: (error) => {
-      setNotice({ tone: 'warn', text: describeError(error) })
+      toast.error(describeError(error))
     },
   })
 
@@ -197,32 +195,10 @@ export function SavesPage() {
 
       <div className="min-h-0 flex-1 p-4">
         <div className="mx-auto flex h-full min-h-0 max-w-[1500px] flex-col gap-3">
-          {notice ? (
-            <div
-              className={cn(
-                'flex shrink-0 items-start gap-2 rounded-lg border px-3.5 py-2.5 text-base text-ink',
-                notice.tone === 'warn'
-                  ? 'border-warn/35 border-l-[3px] bg-transparent'
-                  : 'border-success/35 border-l-[3px] bg-transparent',
-              )}
-            >
-              {notice.text}
-              <button
-                type="button"
-                className="ml-auto shrink-0 text-sm text-faint hover:text-ink"
-                onClick={() => setNotice(null)}
-              >
-                关闭
-              </button>
-            </div>
-          ) : null}
-          {saves.error ? (
-            <ErrorBanner
-              className="shrink-0"
-              message={describeError(saves.error)}
-              onRetry={() => void saves.refetch()}
-            />
-          ) : null}
+          <ToastOnChange
+            message={saves.error ? describeError(saves.error) : null}
+            onceKey="saves"
+          />
           {!active.data && !active.isPending ? (
             <div className="shrink-0 rounded-lg border border-warn/35 border-l-[3px] bg-transparent px-3.5 py-2.5 text-base text-ink">
               当前没有已应用的存档；监控页的启动按钮会保持禁用。在右侧列表点「应用」选择一个 Cluster_*。
@@ -381,7 +357,6 @@ export function SavesPage() {
                         <SaveModsPanel
                           key={`${selectedSave.cluster}:mods`}
                           cluster={selectedSave.cluster}
-                          shards={selectedSave.shards}
                         />
                       ) : (
                         <SaveConfigPanel
@@ -446,7 +421,7 @@ export function SavesPage() {
         }
       >
         <div className="grid gap-3">
-          {uploadError ? <ErrorBanner message={uploadError} /> : null}
+          <ToastOnChange message={uploadError} />
           <input
             ref={uploadInput}
             type="file"

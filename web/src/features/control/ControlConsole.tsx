@@ -15,7 +15,8 @@ import { Card, CardHeader } from '../../components/ui/Card'
 import { Dialog } from '../../components/ui/Dialog'
 import { Checkbox, TextInput } from '../../components/ui/Field'
 import { SegmentedTabs } from '../../components/ui/SegmentedTabs'
-import { EmptyState, ErrorBanner, LoadingBlock, SkeletonRows } from '../../components/ui/State'
+import { EmptyState, LoadingBlock, SkeletonRows } from '../../components/ui/State'
+import { ToastOnChange } from '../../components/ui/ToastOnChange'
 import { toast } from '../../components/ui/toast'
 import { ApiError, describeError } from '../../lib/api/client'
 import { api } from '../../lib/api/endpoints'
@@ -258,7 +259,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
       />
 
       <div className="scroll-slim flex flex-none flex-col gap-2.5 overflow-y-auto px-3 pt-3 pb-0">
-        {actionError ? <ErrorBanner message={actionError} /> : null}
+        <ToastOnChange message={actionError} />
         {applyNotice ? (
           <div
             className={
@@ -407,7 +408,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
         }
       >
         <div className="flex flex-col gap-2">
-          {applyError ? <ErrorBanner message={applyError} /> : null}
+          <ToastOnChange message={applyError} />
           <TextInput
             value={saveSearch}
             placeholder="搜索 cluster…"

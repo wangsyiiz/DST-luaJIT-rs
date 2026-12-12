@@ -10,7 +10,8 @@
 dstjit serve --dir /srv/dst \
   [--bind 127.0.0.1:8087] \
   [--static-dir ./web/dist] \
-  [--history 600]
+  [--history 600] \
+  [--metrics-idle 60]
 ```
 
 | 选项 | 缺省 | 说明 |
@@ -19,6 +20,7 @@ dstjit serve --dir /srv/dst \
 | `--bind` | `127.0.0.1:8087` | `IP:PORT`；只写 IP 时补 `:8087` |
 | `--static-dir` | 无 | 前端 `dist` 目录；`GET /` 返回其中的 `index.html` |
 | `--history` | `600` | 指标环形缓冲点数（每秒一点） |
+| `--metrics-idle` | `60` | 连续多少秒没有 `/api/metrics` 请求后停止采样；`0` = 永不自动停止 |
 | `--advertise-ip` | 自动探测 | `/api/connect` 对外公布的 IP |
 
 **安全提示**：绑定非回环地址（如 `--bind 0.0.0.0:8087`）时，启动日志会打印
@@ -33,7 +35,7 @@ dstjit serve --dir /srv/dst \
 | 方法 | 路径 | 请求 | 响应 |
 | --- | --- | --- | --- |
 | GET | `/api/health` | - | `{ok, version, uptime_s}` |
-| GET | `/api/state` | - | `{running, pids, vm, cluster, dir, uptime_s, last_exit}` |
+| GET | `/api/state` | - | `{running, pids, vm, cluster, dir, uptime_s, last_exit, metrics_active}` |
 | GET | `/api/metrics?window=600` | `window` 秒 | `{samples:[{t,cpu_pct,rss_kb,shards:[{name,cpu_pct,rss_kb,cores:[{core,cpu_pct}]}]}], interval_s:1}` |
 | GET | `/api/system` | - | `{mem_total_kb, cpu_count}`（请求时读 `/proc`） |
 | GET | `/api/connect` | - | `{cluster, world_name, ip, port, command, max_players, shard}` |
@@ -64,6 +66,8 @@ dstjit serve --dir /srv/dst \
   当前实例运行秒数（停止后为 0）。
 - `last_exit`：`{shard, code, signal, at, reason}`。`reason` 为
   `exited`（自行退出）或 `stopped`（由 stop 终止）。从未退出时为 `null`。
+- `metrics_active`：指标采样线程当前是否运行。由 `/api/metrics` 请求按需启动，
+  空闲超过 `--metrics-idle` 秒后自动停止。
 
 ### 日志
 
@@ -72,7 +76,9 @@ dstjit serve --dir /srv/dst \
 
 ## 指标口径
 
-后台线程每 **1s** 采样一次，**逐 shard** 读取当前存活实例的子进程：
+指标采样**按需启停**：serve 启动时不开线程；第一次 `/api/metrics` 请求会
+立刻启动采样线程并返回当前环形缓冲（可能为空）。之后每 **1s** 采样一次，
+**逐 shard** 读取当前存活实例的子进程：
 
 - 每个 shard 的 **CPU%**：读该 pid 的 `/proc/<pid>/stat` 的
   `utime + stime`（clock ticks），对两次采样求差，按
@@ -98,9 +104,10 @@ dstjit serve --dir /srv/dst \
 ```
 
 环形缓冲容量由 `--history` 决定（默认 600 点 ≈ 10 分钟）。`window` 只
-过滤返回的采样点，不改变缓冲容量。第一次 start 之前不产样本；start 过
-之后全停时每秒产一条 `shards=[]`、顶层为 0 的样本。旧采样仍在缓冲中，
-直到被新样本挤出。
+过滤返回的采样点，不改变缓冲容量。采样线程运行时，即使世界未启动也每秒
+产一条 `shards=[]`、顶层为 0 的样本。连续 `--metrics-idle` 秒（默认 60）
+没有 `/api/metrics` 请求后线程停止写样本，但**历史保留不清空**；再次请求
+会从当前时刻续上，时间轴上可能出现空档。`--metrics-idle 0` 表示永不空闲停止。
 
 ## 系统信息
 
