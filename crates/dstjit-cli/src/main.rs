@@ -288,6 +288,9 @@ struct ModAddArgs {
     /// steamcmd 路径
     #[arg(long)]
     steamcmd: Option<PathBuf>,
+    /// 输出单行 JSON（供控制台等程序调用）
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -551,6 +554,7 @@ fn command_aliases(key: &str) -> &'static [(char, &'static str)] {
             ('e', "--enable"),
             ('s', "--shard"),
             ('t', "--steamcmd"),
+            ('j', "--json"),
         ],
         "mod list" => &[('d', "--dir"), ('c', "--cluster"), ('j', "--json")],
         "mod remove" => &[('d', "--dir"), ('p', "--purge-overrides"), ('s', "--shard")],
@@ -569,6 +573,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 enable: args.enable,
                 shard: args.shard,
                 steamcmd: args.steamcmd,
+                json: args.json,
             }),
             ModCmd::List(args) => mod_cmd::run_list(mod_cmd::ListOptions {
                 dir: args.dir,

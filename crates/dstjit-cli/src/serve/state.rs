@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::cluster::Cluster;
+use crate::serve::mods::ModJobs;
 use crate::serve::tick::TickStore;
 
 /// `axum` 状态类型。插件 `register` 收到的 Router 也使用它。
@@ -23,6 +24,8 @@ pub struct ConsoleState {
     pub dir: PathBuf,
     /// 定时任务。
     pub scheduler: Arc<crate::serve::scheduler::Scheduler>,
+    /// 模组下载任务（`dstjit mod add` 子进程）。
+    pub mod_jobs: ModJobs,
     /// 存档根目录（`Cluster_*` 所在目录）。
     pub saves_root: PathBuf,
     /// 对外公布的连接 IP（可空，空则自动探测）。
@@ -196,6 +199,7 @@ impl ConsoleState {
         Self {
             dir,
             scheduler,
+            mod_jobs: ModJobs::new(),
             saves_root,
             static_dir,
             advertise_ip,

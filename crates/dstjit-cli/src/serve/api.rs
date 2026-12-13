@@ -31,6 +31,7 @@ pub fn router() -> StateRouter {
         .route("/api/console/cmd", post(console_cmd))
         .route("/api/mods", get(list_mods))
         .route("/api/mods/add", post(add_mod))
+        .route("/api/mods/jobs/{job}", get(mod_job))
         .route("/api/mods/{id}/icon", get(mod_icon))
         .route("/api/mods/{id}", delete(delete_mod))
         .route("/api/saves", get(list_saves))
@@ -194,8 +195,16 @@ async fn list_mods(State(state): State<AppState>) -> Result<Json<Value>, ApiErro
 async fn add_mod(
     State(state): State<AppState>,
     Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let job = mods::start_add(&state, &body)?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "job": job }))))
+}
+
+async fn mod_job(
+    State(state): State<AppState>,
+    Path(job): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(mods::add(&state, &body)?))
+    Ok(Json(mods::job(&state, &job)?))
 }
 
 async fn delete_mod(

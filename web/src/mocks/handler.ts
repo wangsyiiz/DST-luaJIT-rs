@@ -42,6 +42,9 @@ export type MockResponse = {
 
 const now = () => Math.floor(Date.now() / 1000)
 
+const mockModJobs = new Map<string, { job: string; id: string; started_at: number; ended_at: number }>()
+let mockModJobSeq = 0
+
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -203,6 +206,19 @@ export async function mockRequest(
 
   if (group === 'mods') {
     if (rest.length === 0 && method === 'GET') return ok({ mods: server.mods })
+    if (rest[0] === 'jobs' && rest[1] && method === 'GET') {
+      const job = mockModJobs.get(decodeURIComponent(rest[1]))
+      if (!job) return err(404, `下载任务不存在: ${rest[1]}`)
+      return ok({
+        job: job.job,
+        id: job.id,
+        state: 'succeeded',
+        started_at: job.started_at,
+        ended_at: job.ended_at,
+        output_tail: [],
+        error: null,
+      })
+    }
     if (rest[0] === 'add' && method === 'POST') {
       const record = (body ?? {}) as Record<string, unknown>
       const raw = String(record.id ?? '').trim()
@@ -232,7 +248,11 @@ export async function mockRequest(
         mod.installed = true
       }
       if (enable) for (const target of targets) mod.enabled[target] = true
-      return ok({ ...mod, enabled_now: enable ? targets : [] })
+      mockModJobSeq += 1
+      const job = `job-${mockModJobSeq}`
+      const at = now()
+      mockModJobs.set(job, { job, id: numeric, started_at: at, ended_at: at })
+      return { status: 202, body: { job } }
     }
     if (rest.length === 1 && method === 'DELETE') {
       const id = decodeURIComponent(rest[0])

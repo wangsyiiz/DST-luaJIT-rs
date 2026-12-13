@@ -13,7 +13,8 @@ import type {
   JsonValue,
   LogsResponse,
   MetricsResponse,
-  ModRecord,
+  ModDownloadJob,
+  ModDownloadStart,
   ModsResponse,
   PlayersResponse,
   PluginsResponse,
@@ -98,8 +99,12 @@ export const api = {
     return request<ModsResponse>('GET', '/api/mods', { signal })
   },
 
-  addMod(body: { id: string; enable?: boolean }) {
-    return request<ModRecord>('POST', '/api/mods/add', { body })
+  addMod(body: { id: string; enable?: boolean; shard?: string }) {
+    return request<ModDownloadStart>('POST', '/api/mods/add', { body })
+  },
+
+  modJob(job: string, signal?: AbortSignal) {
+    return request<ModDownloadJob>('GET', `/api/mods/jobs/${encodeURIComponent(job)}`, { signal })
   },
 
   deleteMod(id: string, purgeOverrides: boolean, shard: string) {

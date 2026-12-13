@@ -274,3 +274,32 @@ fn search_without_key_says_local_only() {
         "text={text}"
     );
 }
+
+#[test]
+fn add_json_prints_one_structured_result() {
+    let temp = TempDir::new("addjson");
+    let server = fixture(&temp);
+    cached_content(&server, true);
+    let out = dstjit(&[
+        "mod",
+        "add",
+        MODID,
+        "--dir",
+        server.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let text = stdout(&out);
+    assert_eq!(text.lines().count(), 1, "stdout={text}");
+    let value: serde_json::Value = serde_json::from_str(text.trim()).expect("json result");
+    assert_eq!(value["modid"], MODID);
+    assert_eq!(value["installed"], true);
+    assert_eq!(value["download"], "local-cache");
+    assert_eq!(value["name"], "Test Mod");
+}
