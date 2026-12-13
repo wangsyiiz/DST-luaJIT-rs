@@ -2,9 +2,10 @@
 //!
 //! 只负责启动、写 stdin、收集 stdout/stderr；参数与 JSON 形状由各 API 模块决定。
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -72,6 +73,12 @@ pub(crate) fn run(args: &[String], stdin: Option<&str>) -> Result<CliRun, ApiErr
     run_with_bin(&bin, diag.as_deref(), args, stdin)
 }
 
+/// 与 [`run`] 相同，但超过 `timeout` 会杀掉子进程并返回 504。
+pub(crate) fn run_with_timeout(args: &[String], timeout: Duration) -> Result<CliRun, ApiError> {
+    let (bin, diag) = dstjit_bin_with_diag();
+    run_with_bin_timeout(&bin, diag.as_deref(), args, timeout)
+}
+
 fn run_with_bin(
     bin: &Path,
     diag: Option<&str>,
@@ -119,6 +126,87 @@ fn run_with_bin(
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
+}
+
+fn run_with_bin_timeout(
+    bin: &Path,
+    diag: Option<&str>,
+    args: &[String],
+    timeout: Duration,
+) -> Result<CliRun, ApiError> {
+    let mut command = Command::new(bin);
+    command
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::null());
+    let mut child = command.spawn().map_err(|error| {
+        let hint = diag.map(|note| format!("（{note}）")).unwrap_or_default();
+        ApiError::internal(format!(
+            "无法启动 dstjit（{}）: {error}{hint}",
+            bin.display()
+        ))
+    })?;
+
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ApiError::internal("无法读取 dstjit stdout"))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| ApiError::internal("无法读取 dstjit stderr"))?;
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stdout.read_to_end(&mut buffer);
+        buffer
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stderr.read_to_end(&mut buffer);
+        buffer
+    });
+
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ApiError::internal(format!("等待 dstjit 退出失败: {error}")));
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            timed_out = true;
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    let cli_run = CliRun {
+        success: status.map(|status| status.success()).unwrap_or(false),
+        code: status.and_then(|status| status.code()),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    };
+    if timed_out {
+        return Err(ApiError::new(
+            axum::http::StatusCode::GATEWAY_TIMEOUT,
+            format!(
+                "dstjit 子进程超时（{}ms）；stderr: {}",
+                timeout.as_millis(),
+                cli_run.stderr_tail()
+            ),
+        ));
+    }
+    Ok(cli_run)
 }
 
 fn stderr_tail(text: &str) -> String {

@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useConfigQuery } from '../app/queries'
 import { useTheme } from '../app/theme-context'
@@ -22,12 +22,18 @@ import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { api } from '../lib/api/endpoints'
 import { describeError } from '../lib/api/client'
-import type { DoctorStatus, WriteResponse } from '../lib/api/types'
+import type { DoctorLevel, WriteResponse } from '../lib/api/types'
 
-const DOCTOR_TONE: Record<DoctorStatus, Tone> = {
-  PASS: 'success',
-  WARN: 'warn',
-  FAIL: 'danger',
+const DOCTOR_TONE: Record<DoctorLevel, Tone> = {
+  ok: 'success',
+  warn: 'warn',
+  fail: 'danger',
+}
+
+const DOCTOR_LABEL: Record<DoctorLevel, string> = {
+  ok: 'PASS',
+  warn: 'WARN',
+  fail: 'FAIL',
 }
 
 export function SettingsPage() {
@@ -40,6 +46,20 @@ export function SettingsPage() {
     queryKey: ['config-schema'],
     queryFn: ({ signal }) => api.configSchema(signal),
   })
+  const doctor = useQuery({
+    queryKey: ['doctor'],
+    queryFn: ({ signal }) => api.doctor(false, signal),
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+  const doctorRefresh = useMutation({
+    mutationFn: () => api.doctor(true),
+    onSuccess: (data) => queryClient.setQueryData(['doctor'], data),
+    onError: (error) => toast.error(describeError(error)),
+  })
+  useEffect(() => {
+    if (doctor.error) toast.error(describeError(doctor.error))
+  }, [doctor.error])
 
   const fields = schema.data?.fields ?? []
   const draft = useSchemaDraft(fields, config.data?.values ?? {})
@@ -278,21 +298,49 @@ export function SettingsPage() {
                 </span>
               }
               subtitle="steamcmd / platform / ports / writable / signature / wrapper / disk"
+              aside={
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {doctor.data ? (
+                    <>
+                      <Badge tone="success">PASS {doctor.data.summary.ok}</Badge>
+                      <Badge tone="warn">WARN {doctor.data.summary.warn}</Badge>
+                      <Badge tone="danger">FAIL {doctor.data.summary.fail}</Badge>
+                    </>
+                  ) : null}
+                  <IconButton
+                    label="重新运行 doctor"
+                    onClick={() => doctorRefresh.mutate()}
+                    disabled={doctorRefresh.isPending}
+                  >
+                    <RefreshIcon size={14} />
+                  </IconButton>
+                </div>
+              }
             />
-            {Array.isArray(config.data?.doctor) && config.data.doctor.length > 0 ? (
+            {doctor.isPending ? (
+              <div className="p-3.5">
+                <LoadingBlock label="运行 dstjit doctor…" />
+              </div>
+            ) : doctor.data ? (
               <div className="divide-y divide-line">
-                {config.data.doctor.map((item) => (
+                {doctor.data.checks.map((item) => (
                   <div key={item.name} className="flex items-start gap-3 px-3.5 py-2">
-                    <Badge tone={DOCTOR_TONE[item.status]}>{item.status}</Badge>
+                    <Badge tone={DOCTOR_TONE[item.level]}>{DOCTOR_LABEL[item.level]}</Badge>
                     <code className="w-24 shrink-0 text-sm text-ink">{item.name}</code>
-                    <span className="min-w-0 flex-1 text-sm break-words text-muted">{item.detail}</span>
+                    <span className="min-w-0 flex-1 text-sm break-words text-muted">{item.evidence}</span>
                   </div>
                 ))}
               </div>
+            ) : doctor.error ? (
+              <div className="p-3.5">
+                <ErrorState
+                  message={describeError(doctor.error)}
+                  onRetry={() => doctorRefresh.mutate()}
+                />
+              </div>
             ) : (
-              <div className="p-3.5 text-sm text-faint">
-                当前后端响应里没有 doctor 结果。17c 的 HTTP API 未定义 doctor 端点；
-                若部署版本没有附带，这里会保持为不可用状态。
+              <div className="p-3.5">
+                <LoadingBlock label="运行 dstjit doctor…" />
               </div>
             )}
           </Card>

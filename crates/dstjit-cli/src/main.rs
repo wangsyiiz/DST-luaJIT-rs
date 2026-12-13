@@ -140,6 +140,9 @@ enum Cmd {
         /// tick 窗口环形缓冲点数（缺省 600）
         #[arg(long, default_value_t = 600)]
         tick_history: usize,
+        /// /api/doctor 缓存秒数（缺省读 dstjit.json 的 doctor_cache_s，0 = 不缓存）
+        #[arg(long = "doctor-cache")]
+        doctor_cache_s: Option<u64>,
     },
     /// 用 steamcmd 安装或更新 DST 专服
     Steam {
@@ -184,6 +187,9 @@ enum Cmd {
         /// steamcmd 路径
         #[arg(long)]
         steamcmd: Option<PathBuf>,
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
     },
     /// 扫描目标二进制，产出签名库 JSON
     Sign {
@@ -572,7 +578,7 @@ fn command_aliases(key: &str) -> &'static [(char, &'static str)] {
         ],
         "uninstall" => &[('d', "--dir")],
         "status" => &[('d', "--dir"), ('j', "--json")],
-        "doctor" => &[('d', "--dir"), ('s', "--steamcmd")],
+        "doctor" => &[('d', "--dir"), ('s', "--steamcmd"), ('j', "--json")],
         "sign" => &[
             ('b', "--bin"),
             ('o', "--out"),
@@ -720,6 +726,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             history,
             tick_probe,
             tick_history,
+            doctor_cache_s,
         } => serve::run(serve::ServeOptions {
             dir,
             bind,
@@ -729,6 +736,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             history,
             tick_probe,
             tick_history,
+            doctor_cache_s,
         }),
         Cmd::Steam { cmd } => {
             let (action, args) = match cmd {
@@ -751,7 +759,15 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         }
         Cmd::Uninstall { dir } => install::run_uninstall(&dir),
         Cmd::Status { dir, json } => status::run(status::StatusOptions { dir, json }),
-        Cmd::Doctor { dir, steamcmd } => doctor::run(doctor::DoctorOptions { dir, steamcmd }),
+        Cmd::Doctor {
+            dir,
+            steamcmd,
+            json,
+        } => doctor::run(doctor::DoctorOptions {
+            dir,
+            steamcmd,
+            json,
+        }),
         Cmd::Sign {
             bin,
             output,

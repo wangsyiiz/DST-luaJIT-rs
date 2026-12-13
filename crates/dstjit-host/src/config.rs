@@ -18,6 +18,8 @@ pub struct Config {
     pub disable_game_scripts_zip: bool,
     /// 开启 host 侧每 tick 耗时探针（`DSTJIT_TICK_PROBE=1`）。
     pub tick_probe: bool,
+    /// `serve` 的 `/api/doctor` 结果缓存秒数（0 = 不缓存）。
+    pub doctor_cache_s: u64,
     /// `require`/`kleiloadlua` 一层文件名重定向（默认空；S3）。
     pub relocations: BTreeMap<String, String>,
     pub fail_safe: FailSafePolicy,
@@ -70,6 +72,7 @@ impl Default for Config {
             disable_jit_when_server: true,
             disable_game_scripts_zip: false,
             tick_probe: true,
+            doctor_cache_s: 10,
             relocations: BTreeMap::new(),
             fail_safe: FailSafePolicy::RunGameAndLogError,
             log_level: "info".into(),
@@ -248,6 +251,20 @@ fn parse_text(text: &str, path: &Path) -> Loaded {
         None => {}
         Some(Value::Bool(value)) => config.tick_probe = *value,
         Some(other) => errors.push(format!("invalid tick_probe={other} (expected bool)")),
+    }
+
+    // 可选键：缺省 10 秒，兼容旧配置。
+    match object.get("doctor_cache_s") {
+        None => {}
+        Some(Value::Number(value)) => match value.as_u64() {
+            Some(seconds) => config.doctor_cache_s = seconds,
+            None => errors.push(format!(
+                "invalid doctor_cache_s={value} (expected non-negative integer)"
+            )),
+        },
+        Some(other) => errors.push(format!(
+            "invalid doctor_cache_s={other} (expected non-negative integer)"
+        )),
     }
 
     // 可选键：缺省为空；只接受 string→string 的一层映射。

@@ -24,6 +24,7 @@ pub fn router() -> StateRouter {
         .route("/api/state", get(state))
         .route("/api/tick", get(tick))
         .route("/api/metrics", get(metrics))
+        .route("/api/doctor", get(doctor))
         .route("/api/server/start", post(start))
         .route("/api/server/stop", post(stop))
         .route("/api/logs", get(logs))
@@ -115,6 +116,21 @@ async fn metrics(
         .map(Sample::to_json)
         .collect();
     Json(json!({ "samples": samples, "interval_s": 1 }))
+}
+
+async fn doctor(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let refresh = query
+        .get("refresh")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let state = state.clone();
+    let result = tokio::task::spawn_blocking(move || crate::serve::doctor::value(&state, refresh))
+        .await
+        .map_err(|e| ApiError::internal(format!("doctor 任务失败: {e}")))??;
+    Ok(Json(result))
 }
 
 async fn start(

@@ -460,6 +460,109 @@ fn doctor_signature_mismatch_fails_with_detail() {
 }
 
 #[test]
+fn doctor_json_ok_is_parseable_and_complete() {
+    let temp = TempDir::new("doctor-json-ok");
+    let server = temp.path.join("server");
+    fs::create_dir_all(&server).unwrap();
+    let stub = temp.path.join("steamcmd");
+    write_exec(&stub, "exit 0");
+
+    let out = dstjit(&[
+        "doctor",
+        "--dir",
+        server.to_str().unwrap(),
+        "--steamcmd",
+        stub.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let text = stdout(&out);
+    assert!(!text.contains("PASS"), "json output has human text: {text}");
+    let value: serde_json::Value = serde_json::from_str(text.trim()).expect("doctor --json");
+    assert_eq!(
+        value.get("ok").and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    let checks = value
+        .get("checks")
+        .and_then(serde_json::Value::as_array)
+        .expect("checks array");
+    assert!(!checks.is_empty());
+    for check in checks {
+        for field in ["name", "level", "evidence"] {
+            assert!(check.get(field).is_some(), "check missing {field}: {check}");
+        }
+        let level = check
+            .get("level")
+            .and_then(serde_json::Value::as_str)
+            .unwrap();
+        assert!(
+            matches!(level, "ok" | "warn" | "fail"),
+            "unexpected level {level}"
+        );
+    }
+    let summary = value.get("summary").expect("summary");
+    let ok = summary
+        .get("ok")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap();
+    let warn = summary
+        .get("warn")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap();
+    let fail = summary
+        .get("fail")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap();
+    assert_eq!(ok + warn + fail, checks.len() as u64);
+    assert_eq!(fail, 0);
+}
+
+#[test]
+fn doctor_json_fail_exits_nonzero_without_human_text() {
+    let temp = TempDir::new("doctor-json-fail");
+    let server = temp.path.join("server");
+    fs::create_dir_all(&server).unwrap();
+
+    let out = dstjit(&[
+        "doctor",
+        "--dir",
+        server.to_str().unwrap(),
+        "--steamcmd",
+        temp.path.join("missing").to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(
+        code(&out),
+        5,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let text = stdout(&out);
+    assert!(!text.contains("PASS"), "json output has human text: {text}");
+    assert!(!text.contains("FAIL"), "json output has human text: {text}");
+    assert_eq!(stderr(&out).trim(), "");
+    let value: serde_json::Value = serde_json::from_str(text.trim()).expect("doctor --json");
+    assert_eq!(
+        value.get("ok").and_then(serde_json::Value::as_bool),
+        Some(false)
+    );
+    let fail = value
+        .get("summary")
+        .and_then(|summary| summary.get("fail"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap();
+    assert!(fail >= 1, "summary={}", value.get("summary").unwrap());
+}
+
+#[test]
 fn help_uses_linux_wording() {
     for args in [
         vec!["sign", "--help"],

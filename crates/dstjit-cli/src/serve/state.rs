@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::cluster::Cluster;
+use crate::serve::doctor::DoctorCache;
 use crate::serve::modqueue::ModQueue;
 use crate::serve::mods::ModJobs;
 use crate::serve::tick::TickStore;
@@ -39,6 +40,8 @@ pub struct ConsoleState {
     pub history: usize,
     /// `DSTJIT_TICK` 探针数据（每 shard 窗口环形缓冲）。
     pub tick: TickStore,
+    /// `/api/doctor` 结果短 TTL 缓存。
+    pub doctor_cache: DoctorCache,
     /// serve 进程启动时刻。
     pub started: Instant,
     /// start/stop 串行化：同一时刻只允许一个受控实例。
@@ -251,6 +254,7 @@ impl ConsoleState {
         history: usize,
         tick_probe: bool,
         tick_history: usize,
+        doctor_cache_s: u64,
     ) -> Self {
         Self {
             queue: Arc::new(ModQueue::new(&dir)),
@@ -262,6 +266,7 @@ impl ConsoleState {
             advertise_ip,
             history: history.max(1),
             tick: TickStore::new(tick_probe, tick_history),
+            doctor_cache: DoctorCache::new(Duration::from_secs(doctor_cache_s)),
             started: Instant::now(),
             lifecycle: Mutex::new(()),
             instance: Mutex::new(None),
