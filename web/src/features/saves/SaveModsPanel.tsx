@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../lib/api/endpoints'
 import { describeError } from '../../lib/api/client'
 import { downloadMod } from '../../lib/modDownloads'
+import { optionLabelText } from '../../lib/schema'
 import type {
   JsonValue,
   ModOption,
@@ -41,9 +42,12 @@ function normalizeType(option: ModOption): NormalizedOption['kind'] {
 function normalizeChoices(choices: ModOptionChoice[] | undefined) {
   return (choices ?? []).map((choice) => {
     if (choice !== null && typeof choice === 'object') {
-      return { value: String(choice.value), label: choice.label ?? String(choice.value) }
+      return {
+        value: String(choice.value ?? choice.data ?? ''),
+        label: optionLabelText(choice),
+      }
     }
-    return { value: String(choice), label: String(choice) }
+    return { value: String(choice), label: optionLabelText(choice) }
   })
 }
 
@@ -218,7 +222,7 @@ function ModRow({
   return (
     <div className="py-2.5">
       <div className="flex flex-wrap items-center gap-2">
-        <ModIcon url={installed ? mod.icon_url : null} fallback={name} />
+        <ModIcon url={installed ? `/api/mods/${mod.id}/icon` : null} fallback={name} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span className="truncate text-sm font-semibold text-ink" title={name}>
@@ -349,7 +353,7 @@ function OptionField({
   disabled: boolean
   onChange: (next: JsonValue) => void
 }) {
-  const label = option.label || option.name || option.key
+  const label = [option.label, option.name, option.key].find((text) => text?.trim()) ?? option.key
   const id = `mod-option-${prefix}-${option.key.replace(/[^a-zA-Z0-9_-]/g, '-')}`
   const range = option.range ?? {
     min: option.min ?? undefined,

@@ -10,7 +10,6 @@ use crate::lua_value::{self, LuaKey, LuaTable, LuaValue, Scan};
 use crate::mod_cmd;
 use crate::serve::error::ApiError;
 use crate::serve::files;
-use crate::serve::mod_icons;
 use crate::serve::mod_meta;
 use crate::serve::saves;
 use crate::serve::state::AppState;
@@ -250,13 +249,11 @@ pub fn list(state: &AppState, cluster: &str) -> Result<Value, ApiError> {
                 inconsistent_shards.insert(shard_name.clone());
             }
         }
-        let icon_url = mod_icons::icon_url(&mods_dir, &id);
         let mut entry = json!({
             "id": id,
             "name": name,
             "enabled": state.enabled,
             "installed": installed,
-            "icon_url": icon_url,
             "options": options,
             "values": values,
         });

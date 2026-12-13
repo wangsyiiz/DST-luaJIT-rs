@@ -2252,10 +2252,12 @@ fn mod_icons_convert_ktex_cache_and_report_urls() {
     assert_eq!(status, 200, "{body}");
     let listing = json_body(&body);
     let mods = listing["mods"].as_array().unwrap();
-    let with_icon = mods.iter().find(|item| item["id"] == "5001").unwrap();
-    assert_eq!(with_icon["icon_url"], "/api/mods/5001/icon", "{with_icon}");
-    let without_icon = mods.iter().find(|item| item["id"] == "5002").unwrap();
-    assert!(without_icon["icon_url"].is_null(), "{without_icon}");
+    for record in mods {
+        assert!(
+            record.get("icon_url").is_none(),
+            "mod records must not embed icon_url: {record}"
+        );
+    }
 
     let (status, headers, png) = serve.bytes("/api/mods/5001/icon");
     assert_eq!(status, 200);
@@ -3054,7 +3056,10 @@ fn serve_calls_dstjit_cli_via_path_when_proc_exe_is_deleted() {
     assert_eq!(record["size_kb"], 3);
     assert_eq!(record["enabled"]["Master"], true);
     assert_eq!(record["installed"], true);
-    assert_eq!(record["icon_url"], Value::Null);
+    assert!(
+        record.get("icon_url").is_none(),
+        "mod record must not embed icon_url: {record}"
+    );
 
     let (status, body) = serve.http(
         "DELETE",
