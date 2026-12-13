@@ -59,7 +59,7 @@ enum Cmd {
         /// cluster 名（缺省取唯一的 cluster）
         #[arg(long)]
         cluster: Option<String>,
-        /// shard 名 / master / all（缺省 all）
+        /// shard 名 / master / all / 逗号列表（缺省 all）
         #[arg(long)]
         shard: Option<String>,
         /// VM 选择，覆盖 dstjit.json
@@ -71,6 +71,9 @@ enum Cmd {
         /// 不建控制台通道
         #[arg(long)]
         no_console: bool,
+        /// 机器可读事件：stdout 每行一个 JSON（serve 用）
+        #[arg(long)]
+        json_events: bool,
         /// 透传给服务端的参数（放在 -- 之后）
         #[arg(last = true, num_args = 0..)]
         extra: Vec<String>,
@@ -601,6 +604,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             vm,
             skip_sign,
             no_console,
+            json_events,
             extra,
         } => run::run(run::RunOptions {
             dir,
@@ -609,6 +613,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             vm,
             skip_sign,
             no_console,
+            json_events,
             extra,
         }),
         Cmd::Console {

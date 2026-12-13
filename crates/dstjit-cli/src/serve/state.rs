@@ -56,46 +56,101 @@ pub struct Instance {
     pub vm: String,
     pub cluster_name: String,
     pub started_unix: u64,
-    pub children: Vec<ShardChild>,
+    /// 每个 shard 一个 `dstjit run` 子进程。
+    pub runs: Vec<RunChild>,
 }
 
-pub struct ShardChild {
+pub struct RunChild {
     pub shard: String,
-    pub pid: u32,
     pub child: Child,
-    pub console_stop: Option<Arc<AtomicBool>>,
-    pub console_thread: Option<JoinHandle<()>>,
-    pub console_channel: Option<PathBuf>,
-    pub console_owned: bool,
-    pub console_inode: Option<u64>,
-    pub console_owner: Option<PathBuf>,
-    pub tick_stop: Option<Arc<AtomicBool>>,
-    pub tick_thread: Option<JoinHandle<()>>,
+    /// `dstjit run --json-events` 解析出的事件状态。
+    pub events: Arc<Mutex<RunEvents>>,
+    pub stdout_thread: Option<JoinHandle<()>>,
+    pub stderr_thread: Option<JoinHandle<()>>,
+    pub tick: Option<crate::serve::tick::TailHandle>,
 }
 
-impl ShardChild {
-    /// 停止控制台转发线程并删除 FIFO（stop / 自然退出 / 启动失败共用）。
-    pub fn cleanup_console(&mut self) {
-        if let Some(stop) = self.console_stop.take() {
-            stop.store(true, Ordering::Relaxed);
+#[derive(Default)]
+pub struct RunEvents {
+    /// 专服进程 pid（来自 `shard_started`）。
+    pub server_pid: Option<u32>,
+    /// `run` 实际采用的 VM（签名失败时可能降级为 puc）。
+    pub vm: Option<String>,
+    /// 该 shard 的 `shard_exited`。
+    pub shard_exit: Option<ShardExit>,
+    /// `run_exit` 的退出码。
+    pub run_exit: Option<i32>,
+    /// 最近的 stderr 尾部（启动失败时回传给 API 调用方）。
+    pub stderr_tail: VecDeque<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ShardExit {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+impl RunChild {
+    /// run 进程已退出后收尾：停 tick tail、等事件/stderr 读线程结束。
+    pub fn finish(&mut self) {
+        if let Some(handle) = self.tick.take() {
+            handle.stop.store(true, Ordering::Relaxed);
+            let _ = handle.thread.join();
         }
-        if let Some(handle) = self.console_thread.take() {
+        if let Some(handle) = self.stdout_thread.take() {
             let _ = handle.join();
         }
-        if self.console_owned
-            && let (Some(channel), Some(owner)) =
-                (self.console_channel.take(), self.console_owner.take())
-        {
-            crate::run::remove_owned_channel(&channel, self.console_inode, &owner);
-        } else {
-            self.console_channel = None;
-            self.console_owner = None;
-        }
-        if let Some(stop) = self.tick_stop.take() {
-            stop.store(true, Ordering::Relaxed);
-        }
-        if let Some(handle) = self.tick_thread.take() {
+        if let Some(handle) = self.stderr_thread.take() {
             let _ = handle.join();
+        }
+    }
+
+    pub fn server_pid(&self) -> Option<u32> {
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .server_pid
+    }
+
+    pub fn vm(&self) -> Option<String> {
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .vm
+            .clone()
+    }
+
+    pub fn stderr_tail(&self) -> String {
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stderr_tail
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn shard_exit(&self) -> Option<ShardExit> {
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shard_exit
+            .clone()
+    }
+
+    pub fn run_exit(&self) -> Option<i32> {
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .run_exit
+    }
+}
+
+impl Drop for RunChild {
+    fn drop(&mut self) {
+        if let Some(handle) = self.tick.as_ref() {
+            handle.stop.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -326,7 +381,7 @@ impl ConsoleState {
         Ok(())
     }
 
-    /// 回收已退出的子进程，只剩空实例时清空。
+    /// 回收已退出的 run 子进程；全部退出后清空实例并写 `last_exit`。
     pub fn refresh(&self) {
         let mut guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
         let Some(instance) = guard.as_mut() else {
@@ -334,31 +389,35 @@ impl ConsoleState {
         };
         let mut exited = Vec::new();
         let mut index = 0;
-        while index < instance.children.len() {
-            match instance.children[index].child.try_wait() {
+        while index < instance.runs.len() {
+            match instance.runs[index].child.try_wait() {
                 Ok(Some(status)) => {
-                    let mut child = instance.children.remove(index);
-                    child.cleanup_console();
-                    exited.push((child.shard, Some(status)));
+                    let mut run = instance.runs.remove(index);
+                    run.finish();
+                    exited.push((run, Some(status)));
                 }
                 Ok(None) => index += 1,
                 Err(_) => {
-                    let mut child = instance.children.remove(index);
-                    child.cleanup_console();
-                    exited.push((child.shard, None));
+                    let mut run = instance.runs.remove(index);
+                    run.finish();
+                    exited.push((run, None));
                 }
             }
         }
-        if instance.children.is_empty() {
+        let drained = instance.runs.is_empty();
+        if drained {
             *guard = None;
         }
         drop(guard);
-        for (shard, status) in exited {
-            self.record_exit(&shard, status, "exited");
+        if !drained {
+            return;
+        }
+        if let Some((run, status)) = exited.pop() {
+            self.record_run_exit(&run, status, "exited");
         }
     }
 
-    /// 当前存活 shard → pid。会先回收已退出进程。
+    /// 当前存活 shard → 专服 pid。会先回收已退出进程。
     pub fn live_pids(&self) -> Vec<(String, u32)> {
         self.refresh();
         let guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
@@ -366,9 +425,9 @@ impl ConsoleState {
             .as_ref()
             .map(|instance| {
                 instance
-                    .children
+                    .runs
                     .iter()
-                    .map(|child| (child.shard.clone(), child.pid))
+                    .filter_map(|run| run.server_pid().map(|pid| (run.shard.clone(), pid)))
                     .collect()
             })
             .unwrap_or_default()
@@ -380,7 +439,7 @@ impl ConsoleState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .is_some_and(|instance| !instance.children.is_empty())
+            .is_some_and(|instance| !instance.runs.is_empty())
     }
 
     /// `GET /api/state` 的 JSON。
@@ -397,11 +456,13 @@ impl ConsoleState {
         match guard.as_ref() {
             Some(instance) => {
                 let mut pids = serde_json::Map::new();
-                for child in &instance.children {
-                    pids.insert(child.shard.clone(), json!(child.pid));
+                for run in &instance.runs {
+                    if let Some(pid) = run.server_pid() {
+                        pids.insert(run.shard.clone(), json!(pid));
+                    }
                 }
                 json!({
-                    "running": !instance.children.is_empty(),
+                    "running": true,
                     "pids": pids,
                     "vm": instance.vm,
                     "cluster": instance.cluster_name,
@@ -436,7 +497,7 @@ impl ConsoleState {
     pub fn stop_selected(
         &self,
         selected: Option<&[String]>,
-        graceful: bool,
+        _graceful: bool,
         timeout: Duration,
     ) -> Option<StopOutcome> {
         let mut guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
@@ -444,20 +505,20 @@ impl ConsoleState {
         let mut stopping = Vec::new();
         let mut keep = Vec::new();
         match selected {
-            None => stopping = instance.children,
+            None => stopping = instance.runs,
             Some(names) => {
-                for child in instance.children.drain(..) {
-                    if names.iter().any(|name| name == &child.shard) {
-                        stopping.push(child);
+                for run in instance.runs.drain(..) {
+                    if names.iter().any(|name| name == &run.shard) {
+                        stopping.push(run);
                     } else {
-                        keep.push(child);
+                        keep.push(run);
                     }
                 }
             }
         }
         let all_stopped = keep.is_empty();
         if !all_stopped {
-            instance.children = keep;
+            instance.runs = keep;
             *guard = Some(instance);
         }
         drop(guard);
@@ -469,24 +530,23 @@ impl ConsoleState {
         }
 
         let mut remaining = stopping;
-        let mut results: Vec<(String, ExitStatus)> = Vec::new();
         let mut processes: Vec<&mut Child> =
-            remaining.iter_mut().map(|child| &mut child.child).collect();
-        let statuses = crate::run::stop_children(&mut processes, graceful, timeout);
+            remaining.iter_mut().map(|run| &mut run.child).collect();
+        // 无论 graceful 与否都先 SIGTERM run：run 会转发 SIGTERM 并清理 FIFO；
+        // 直接 SIGKILL run 会留下专服孤儿。超时后 stop_children 再 SIGKILL。
+        let statuses = crate::run::stop_children(&mut processes, true, timeout);
         drop(processes);
-        for (child, status) in remaining.iter_mut().zip(statuses) {
-            child.cleanup_console();
-            if let Some(status) = status {
-                results.push((child.shard.clone(), status));
-            }
+        let mut stopped = Vec::new();
+        let mut last: Option<(RunChild, Option<ExitStatus>)> = None;
+        for (mut run, status) in remaining.drain(..).zip(statuses) {
+            run.finish();
+            stopped.push(run.shard.clone());
+            last = Some((run, status));
         }
 
-        let stopped: Vec<String> = results.iter().map(|(shard, _)| shard.clone()).collect();
         let mut last_exit = None;
-        if all_stopped {
-            for (shard, status) in results {
-                self.record_exit(&shard, Some(status), "stopped");
-            }
+        if all_stopped && let Some((run, status)) = last {
+            self.record_run_exit(&run, status, "stopped");
             last_exit = self
                 .last_exit
                 .lock()
@@ -496,11 +556,34 @@ impl ConsoleState {
         Some(StopOutcome { stopped, last_exit })
     }
 
-    fn record_exit(&self, shard: &str, status: Option<ExitStatus>, reason: &str) {
-        let (code, signal) = match status {
-            Some(status) => (status.code(), status.signal()),
-            None => (None, None),
+    fn record_run_exit(&self, run: &RunChild, status: Option<ExitStatus>, reason: &str) {
+        let (code, signal) = match run.run_exit() {
+            Some(code) => (Some(code), None),
+            None => match run.shard_exit() {
+                Some(exit) => (exit.code, exit.signal),
+                None => match status {
+                    Some(status) => (status.code(), status.signal()),
+                    None => (None, None),
+                },
+            },
         };
+        *self.last_exit.lock().unwrap_or_else(|e| e.into_inner()) = Some(LastExit {
+            shard: run.shard.clone(),
+            code,
+            signal,
+            at: unix_now_secs(),
+            reason: reason.to_string(),
+        });
+    }
+
+    /// 启动阶段 run 提前退出：只记录 `last_exit`，实例不安装。
+    pub fn record_start_failure(
+        &self,
+        shard: &str,
+        code: Option<i32>,
+        signal: Option<i32>,
+        reason: &str,
+    ) {
         *self.last_exit.lock().unwrap_or_else(|e| e.into_inner()) = Some(LastExit {
             shard: shard.to_string(),
             code,

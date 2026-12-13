@@ -221,6 +221,34 @@ pub fn select_shards<'a>(
                 ))),
             }
         }
+        selector if selector.contains(',') => {
+            let mut selected = Vec::new();
+            for name in selector
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
+                let Some(shard) = cluster.shards.iter().find(|shard| shard.name == name) else {
+                    return Err(CliError::usage(format!(
+                        "找不到 shard `{name}`；候选: {}",
+                        cluster.candidates()
+                    )));
+                };
+                if !selected
+                    .iter()
+                    .any(|existing: &&Shard| existing.name == name)
+                {
+                    selected.push(shard);
+                }
+            }
+            if selected.is_empty() {
+                return Err(CliError::usage(format!(
+                    "shard 列表为空；候选: {}",
+                    cluster.candidates()
+                )));
+            }
+            Ok(selected)
+        }
         name => match cluster.shards.iter().find(|shard| shard.name == name) {
             Some(shard) => Ok(vec![shard]),
             None => Err(CliError::usage(format!(
@@ -320,6 +348,17 @@ mod tests {
         let custom = select_shards(&cluster, Some("CustomWorld")).unwrap();
         assert_eq!(custom.len(), 1);
         assert_eq!(custom[0].name, "CustomWorld");
+
+        let listed = select_shards(&cluster, Some("Master, Caves")).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|shard| shard.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Master", "Caves"]
+        );
+        let err = select_shards(&cluster, Some("Master,Nope")).unwrap_err();
+        assert!(err.message.contains("Nope"), "{}", err.message);
     }
 
     #[test]

@@ -23,6 +23,7 @@ const DEFAULT_REF_SO: &str =
 const MAX_CHILDREN: usize = 64;
 
 static CHILD_PIDS: [AtomicI32; MAX_CHILDREN] = [const { AtomicI32::new(0) }; MAX_CHILDREN];
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 pub struct RunOptions {
     pub dir: PathBuf,
@@ -31,6 +32,8 @@ pub struct RunOptions {
     pub vm: Option<String>,
     pub skip_sign: bool,
     pub no_console: bool,
+    /// 机器可读事件：stdout 每行一个 JSON（供 `serve` 解析）。
+    pub json_events: bool,
     pub extra: Vec<String>,
 }
 
@@ -52,6 +55,8 @@ pub struct SpawnShardOptions<'a> {
     pub tick_probe: Option<bool>,
     /// 日志第一行（由调用方决定是否带 source=serve）。
     pub log_header: &'a str,
+    /// 是否把子进程输出镜像到当前 stdout（`--json-events` 时必须关闭）。
+    pub mirror_stdout: bool,
 }
 
 pub struct SpawnedShard {
@@ -89,6 +94,15 @@ impl Drop for ChannelGuard {
 }
 
 pub fn run(opts: RunOptions) -> Result<(), CliError> {
+    let json_events = opts.json_events;
+    STOP_REQUESTED.store(false, Ordering::SeqCst);
+    let info = |text: String| {
+        if json_events {
+            eprintln!("{text}");
+        } else {
+            println!("{text}");
+        }
+    };
     let paths = ServerPaths::new(&opts.dir);
     if !paths.root.is_dir() {
         return Err(CliError::install(format!(
@@ -135,15 +149,15 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
 
     if !opts.skip_sign {
         match sign_and_check(&real, &paths.lib, &log) {
-            Ok(()) => println!("step=sign ok"),
+            Ok(()) => info("step=sign ok".into()),
             Err(e) => {
-                println!("WARN step=sign failed: {e}; 降级 puc");
+                info(format!("WARN step=sign failed: {e}; 降级 puc"));
                 log.line("WARN", "sign", "RUN_SIGN_DEGRADE", &e);
                 vm = "puc".into();
             }
         }
     } else {
-        println!("step=sign skipped");
+        info("step=sign skipped".into());
         log.line("INFO", "sign", "RUN_SIGN_SKIP", "skip-sign");
     }
 
@@ -169,6 +183,7 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
             console: !opts.no_console,
             tick_probe: None,
             log_header: &header,
+            mirror_stdout: !json_events,
         })
         .map_err(|e| {
             for item in &mut running {
@@ -189,7 +204,16 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
                 .channels
                 .push((channel.clone(), spawned.channel_inode, owner.clone()));
         }
-        println!(
+        emit_event(
+            json_events,
+            serde_json::json!({
+                "event": "shard_started",
+                "shard": shard.name,
+                "pid": spawned.pid,
+                "vm": vm,
+            }),
+        );
+        info(format!(
             "shard={} vm={} log={} channel={}",
             shard.name,
             vm,
@@ -199,7 +223,7 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "none".into())
-        );
+        ));
         let pid = spawned.pid as i32;
         if pid_slot < MAX_CHILDREN {
             CHILD_PIDS[pid_slot].store(pid, Ordering::SeqCst);
@@ -235,7 +259,18 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
                         CHILD_PIDS[item.pid_slot].store(0, Ordering::SeqCst);
                     }
                     let code = status_code(status);
-                    if code != 0 {
+                    emit_event(
+                        json_events,
+                        serde_json::json!({
+                            "event": "shard_exited",
+                            "shard": item.name,
+                            "code": status.code(),
+                            "signal": status.signal(),
+                        }),
+                    );
+                    let clean_stop = STOP_REQUESTED.load(Ordering::SeqCst)
+                        && matches!(status.signal(), Some(libc::SIGTERM) | Some(libc::SIGINT));
+                    if code != 0 && !clean_stop {
                         if first_bad.is_none() {
                             first_bad = Some(code);
                         }
@@ -244,7 +279,7 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
                 }
                 Ok(None) => all_done = false,
                 Err(e) => {
-                    println!("ERROR shard={} wait failed: {e}", item.name);
+                    info(format!("ERROR shard={} wait failed: {e}", item.name));
                     log.line(
                         "ERROR",
                         "run",
@@ -280,10 +315,28 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
         let _ = reader.join();
     }
     stop_consoles(&mut running);
-    match first_bad {
-        Some(code) if code != 0 => Err(CliError::new(code.clamp(1, 255) as u8, "")),
-        _ => Ok(()),
+    let exit_code = match first_bad {
+        Some(code) if code != 0 => code.clamp(1, 255),
+        _ => 0,
+    };
+    emit_event(
+        json_events,
+        serde_json::json!({ "event": "run_exit", "code": exit_code }),
+    );
+    if exit_code != 0 {
+        Err(CliError::new(exit_code as u8, ""))
+    } else {
+        Ok(())
     }
+}
+
+/// `--json-events` 模式下每行一个 JSON；普通模式下不输出。
+fn emit_event(enabled: bool, value: serde_json::Value) {
+    if !enabled {
+        return;
+    }
+    println!("{value}");
+    let _ = std::io::stdout().flush();
 }
 
 fn stop_consoles(running: &mut [Running]) {
@@ -461,10 +514,20 @@ pub fn spawn_shard(opts: SpawnShardOptions<'_>) -> std::io::Result<SpawnedShard>
     let label = format!("{}/{}", opts.cluster_name, opts.shard);
     let mut readers = Vec::new();
     if let Some(stdout) = child.stdout.take() {
-        readers.push(spawn_reader(stdout, log_path.clone(), label.clone()));
+        readers.push(spawn_reader(
+            stdout,
+            log_path.clone(),
+            label.clone(),
+            opts.mirror_stdout,
+        ));
     }
     if let Some(stderr) = child.stderr.take() {
-        readers.push(spawn_reader(stderr, log_path.clone(), label));
+        readers.push(spawn_reader(
+            stderr,
+            log_path.clone(),
+            label,
+            opts.mirror_stdout,
+        ));
     }
     let (console_stop, console_thread) =
         if let (Some(channel), Some(stdin)) = (channel.clone(), child.stdin.take()) {
@@ -606,6 +669,7 @@ pub(crate) fn spawn_reader<R: std::io::Read + Send + 'static>(
     reader: R,
     log_path: PathBuf,
     label: String,
+    mirror: bool,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut file = OpenOptions::new().append(true).open(&log_path).ok();
@@ -621,7 +685,9 @@ pub(crate) fn spawn_reader<R: std::io::Read + Send + 'static>(
                         let _ = writeln!(file, "{text}");
                         let _ = file.flush();
                     }
-                    println!("[{label}] {text}");
+                    if mirror {
+                        println!("[{label}] {text}");
+                    }
                 }
                 Err(_) => break,
             }
@@ -744,6 +810,7 @@ fn install_signal_handlers() {
 }
 
 extern "C" fn forward_signal(signal: libc::c_int) {
+    STOP_REQUESTED.store(true, Ordering::SeqCst);
     for slot in &CHILD_PIDS {
         let pid = slot.load(Ordering::SeqCst);
         if pid > 0 {

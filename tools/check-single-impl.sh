@@ -10,9 +10,19 @@ if [ ! -d "$SRC" ]; then
   exit 1
 fi
 
-# serve/process.rs 不允许再直接拼专服 Command。
-if grep -n 'Command::new' "$SRC/serve/process.rs" >/dev/null 2>&1; then
-  echo "check-single-impl: serve/process.rs must use run::spawn_shard, not Command::new" >&2
+# serve 不允许再直接 spawn 专服：启停必须起 `dstjit run` 子进程。
+if grep -RIn --include='*.rs' -E 'run::spawn_shard|SpawnShardOptions' "$SRC/serve" >/dev/null 2>&1; then
+  echo "check-single-impl: serve must invoke the dstjit run subprocess, not run::spawn_shard" >&2
+  grep -RIn --include='*.rs' -E 'run::spawn_shard|SpawnShardOptions' "$SRC/serve" >&2
+  exit 1
+fi
+
+# serve 里的 Command::new 只能指向 dstjit 自身（如 serve/process.rs 的 `dstjit run`），
+# 不得指向服务器入口。
+bad_entry_cmd="$(grep -RIn --include='*.rs' 'Command::new' "$SRC/serve" | grep -i 'entry' || true)"
+if [ -n "$bad_entry_cmd" ]; then
+  echo "check-single-impl: serve must not spawn the server entry directly" >&2
+  printf '%s\n' "$bad_entry_cmd" >&2
   exit 1
 fi
 
