@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::mod_cmd;
 use crate::serve::error::ApiError;
 use crate::serve::files;
 use crate::serve::ini::{CLUSTER_FIELDS, Edit, Field, IniDoc, SHARD_FIELDS, unique_fields};
+use crate::serve::mod_meta;
 use crate::serve::saves;
 use crate::serve::state::AppState;
 
@@ -267,11 +267,15 @@ fn mod_key(key: &str) -> Option<String> {
 }
 
 fn mod_schema(state: &AppState, shard_dir: &Path) -> Vec<Value> {
+    let locale = mod_meta::locale_from_cluster_dir(shard_dir.parent());
     mod_values(shard_dir)
         .into_iter()
         .map(|(id, _)| {
-            let name =
-                mod_cmd::mod_name(&state.dir.join("mods").join(&id)).unwrap_or_else(|| id.clone());
+            let name = mod_meta::query(&state.dir, &id, &locale)
+                .ok()
+                .filter(|metadata| metadata.ok && !metadata.name.is_empty())
+                .map(|metadata| metadata.name)
+                .unwrap_or_else(|| id.clone());
             json!({
                 "key": format!("{MOD_PREFIX}{id}{MOD_SUFFIX}"),
                 "section": "MODS",

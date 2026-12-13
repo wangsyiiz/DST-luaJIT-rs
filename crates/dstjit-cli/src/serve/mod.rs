@@ -14,6 +14,7 @@ mod items;
 mod lua_value;
 mod metrics;
 mod mod_icons;
+mod mod_meta;
 mod mod_options;
 mod mods;
 mod players;

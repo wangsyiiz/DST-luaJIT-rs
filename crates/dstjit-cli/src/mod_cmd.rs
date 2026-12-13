@@ -1,4 +1,4 @@
-//! `dstjit mod`：add / list / remove / search。
+//! `dstjit mod`：add / list / info / remove / search。
 //!
 //! 文件统一放在 `<install>/mods/<modid>/`，并在
 //! `<install>/mods/dedicated_server_mods_setup.lua` 登记；只有 `--enable` 才写
@@ -9,10 +9,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use serde_json::{Map, Value, json};
+use serde_json::json;
 
-use crate::cluster::{self, Cluster};
+use crate::cluster;
 use crate::log::CliLog;
+use crate::mod_info::PucLua;
 use crate::steam;
 use crate::util::{CliError, ServerPaths, default_dir};
 
@@ -136,7 +137,7 @@ pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
     }
 
     let installed_dir = mods.join(&modid);
-    let name = mod_name(&installed_dir).unwrap_or_default();
+    let name = load_name(&installed_dir, &modid);
     let size = dir_size(&installed_dir);
     if opts.json {
         println!(
@@ -189,10 +190,15 @@ pub fn run_list(opts: ListOptions) -> Result<(), CliError> {
         Err(e) => return Err(e),
     };
     let modids = list_modids(&mods)?;
+    let puc = PucLua::load(None).ok();
     let mut records = Vec::new();
     for modid in &modids {
         let mod_dir = mods.join(modid);
-        let name = mod_name(&mod_dir).unwrap_or_default();
+        let name = puc
+            .as_ref()
+            .map(|puc| puc.read(&mod_dir, modid, "en"))
+            .and_then(|info| info.ok.then_some(info.name.unwrap_or_default()))
+            .unwrap_or_default();
         let size = dir_size(&mod_dir);
         let mut states = serde_json::Map::new();
         let mut text_states = Vec::new();
@@ -275,10 +281,15 @@ pub fn run_search(opts: SearchOptions) -> Result<(), CliError> {
     let dir = default_dir(opts.dir);
     let mods = dir.join("mods");
     let keyword = opts.keyword.trim().to_ascii_lowercase();
+    let puc = PucLua::load(None).ok();
     let mut local = Vec::new();
     for modid in list_modids(&mods)? {
         let mod_dir = mods.join(&modid);
-        let name = mod_name(&mod_dir).unwrap_or_default();
+        let name = puc
+            .as_ref()
+            .map(|puc| puc.read(&mod_dir, &modid, "en"))
+            .and_then(|info| info.ok.then_some(info.name.unwrap_or_default()))
+            .unwrap_or_default();
         if modid.to_ascii_lowercase().starts_with(&keyword)
             || name.to_ascii_lowercase().contains(&keyword)
         {
@@ -648,29 +659,12 @@ pub(crate) fn list_modids(mods: &Path) -> Result<Vec<String>, CliError> {
     Ok(ids)
 }
 
-pub(crate) fn mod_name(mod_dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(mod_dir.join("modinfo.lua")).ok()?;
-    for line in text.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix("name") else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(rest) = rest.strip_prefix('=') else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let quote = rest.chars().next()?;
-        if quote != '"' && quote != '\'' {
-            continue;
-        }
-        let body = &rest[1..];
-        let value: String = body.chars().take_while(|c| *c != quote).collect();
-        if !value.is_empty() {
-            return Some(value);
-        }
-    }
-    None
+fn load_name(mod_dir: &Path, id: &str) -> String {
+    PucLua::load(None)
+        .ok()
+        .map(|puc| puc.read(mod_dir, id, "en"))
+        .and_then(|info| info.ok.then_some(info.name.unwrap_or_default()))
+        .unwrap_or_default()
 }
 
 pub(crate) fn dir_size(dir: &Path) -> u64 {
@@ -689,26 +683,6 @@ pub(crate) fn dir_size(dir: &Path) -> u64 {
         }
     }
     total
-}
-
-/// 单个 mod 的 Web 记录（serve 只做 JSON 包装）。
-pub(crate) fn mod_record(mods_dir: &Path, id: &str, cluster: Option<&Cluster>) -> Value {
-    let mod_dir = mods_dir.join(id);
-    let name = mod_name(&mod_dir).unwrap_or_default();
-    let size_kb = dir_size(&mod_dir).div_ceil(1024);
-    let mut enabled = Map::new();
-    if let Some(cluster) = cluster {
-        for shard in &cluster.shards {
-            enabled.insert(shard.name.clone(), json!(override_enabled(&shard.dir, id)));
-        }
-    }
-    json!({
-        "id": id,
-        "name": name,
-        "size_kb": size_kb,
-        "enabled": enabled,
-        "installed": mod_dir.is_dir(),
-    })
 }
 
 /// `dedicated_server_mods_setup.lua` 里登记的 modid（尚未下载的也会列出）。
