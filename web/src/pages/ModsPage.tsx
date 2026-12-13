@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTheme } from '../app/theme-context'
 import { useMediaQuery } from '../lib/useMediaQuery'
 import {
-  ChevronDownIcon,
   DownloadIcon,
   PuzzleIcon,
   RefreshIcon,
@@ -44,7 +43,6 @@ export function ModsPage() {
   const [deleting, setDeleting] = useState<ModRecord | null>(null)
   const [purge, setPurge] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
-  const [queueOpen, setQueueOpen] = useState(false)
   const queue = useModQueue()
 
   const accent = theme.mode === 'dark' ? '#dedede' : '#171717'
@@ -88,7 +86,7 @@ export function ModsPage() {
 
   const enqueue = useMutation({
     mutationFn: (body: Parameters<typeof api.enqueueMods>[0]) => api.enqueueMods(body),
-    onError: (error) => toast.error(`入队失败：${describeError(error)}`),
+    onError: (error) => toast.error(`操作失败：${describeError(error)}`),
   })
 
   function submitAdd() {
@@ -107,44 +105,9 @@ export function ModsPage() {
         title="模组"
         description="mods/ 目录、dedicated_server_mods_setup.lua 与各 shard 的 modoverrides.lua。"
         actions={
-          <>
-            <div className="relative">
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<DownloadIcon size={13} />}
-                onClick={() => setQueueOpen((open) => !open)}
-              >
-                队列
-                <ChevronDownIcon size={12} />
-              </Button>
-              {queueOpen ? (
-                <div className="absolute top-full right-0 z-20 mt-1 w-36 overflow-hidden rounded-lg border border-line bg-surface py-1 shadow-xl">
-                  {(
-                    [
-                      ['update', '更新所有模组'],
-                      ['download', '下载所有模组'],
-                    ] as const
-                  ).map(([action, label]) => (
-                    <button
-                      key={action}
-                      type="button"
-                      className="block w-full px-3 py-1.5 text-left text-sm text-ink hover:bg-hover/35"
-                      onClick={() => {
-                        setQueueOpen(false)
-                        enqueue.mutate({ action, all: true })
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-            <IconButton label="刷新模组列表" onClick={() => void mods.refetch()}>
-              <RefreshIcon size={14} />
-            </IconButton>
-          </>
+          <IconButton label="刷新模组列表" onClick={() => void mods.refetch()}>
+            <RefreshIcon size={14} />
+          </IconButton>
         }
       />
 
@@ -305,7 +268,7 @@ export function ModsPage() {
                                     ? '下载…'
                                     : `下载 ${Math.round(percent)}%`
                                   : entry?.state === 'pending'
-                                    ? '排队中'
+                                    ? '等待中'
                                     : '下载'}
                             </Button>
                             <Button
@@ -349,7 +312,7 @@ export function ModsPage() {
                                     ? '下载…'
                                     : `下载 ${Math.round(percent ?? 0)}%`
                                   : entry?.state === 'pending'
-                                    ? '排队中'
+                                    ? '等待中'
                                     : '下载',
                               icon: <DownloadIcon size={16} />,
                               color: accent,
