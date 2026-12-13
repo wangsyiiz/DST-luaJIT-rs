@@ -82,9 +82,9 @@ function SchemaField({
   const options = fieldOptions(field)
   const label = [field.label, field.name, field.key].find((text) => text?.trim()) ?? field.key
   const labelNode = (
-    <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+    <span className="inline-flex flex-wrap items-baseline gap-x-1.5 break-words">
       <span>{label}</span>
-      <code className="font-mono text-xs font-normal text-faint">{field.key}</code>
+      <code className="font-mono text-xs font-normal break-all text-faint">{field.key}</code>
     </span>
   )
 

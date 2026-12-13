@@ -142,11 +142,11 @@ function OptionField({
   return (
     <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-4">
       <div className="min-w-0 sm:w-[38%] sm:shrink-0">
-        <label htmlFor={id} className="text-sm font-medium text-ink">
+        <label htmlFor={id} className="text-sm font-medium break-words text-ink">
           {label}
         </label>
         {option.key !== label ? (
-          <code className="ml-1.5 font-mono text-xs text-faint">{option.key}</code>
+          <code className="ml-1.5 font-mono text-xs break-all text-faint">{option.key}</code>
         ) : null}
       </div>
       <div className="flex min-w-0 flex-1 items-center justify-end">{control}</div>

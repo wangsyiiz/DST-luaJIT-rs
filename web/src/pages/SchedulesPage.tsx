@@ -441,7 +441,6 @@ function ScheduleDialog({
       onClose={onClose}
       title={mode === 'edit' ? '编辑定时任务' : '新建定时任务'}
       description="cron 使用服务器本地时区；ok 仅表示已写入控制台 FIFO。"
-      width="lg"
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={save.isPending}>
