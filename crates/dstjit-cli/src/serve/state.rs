@@ -45,11 +45,10 @@ pub struct ConsoleState {
     last_vm: Mutex<Option<String>>,
     last_cluster: Mutex<Option<String>>,
     metrics: Mutex<MetricsRing>,
-    /// 连续无 `/api/metrics` 请求多久后停止采样；0 表示不自动停止。
-    metrics_idle: Duration,
     metrics_active: AtomicBool,
     metrics_generation: AtomicU64,
-    metrics_last_request: Mutex<Instant>,
+    /// 每次成功安装受控实例递增，作为一次运行的稳定标识。
+    run_seq: AtomicU64,
 }
 
 pub struct Instance {
@@ -249,7 +248,6 @@ impl ConsoleState {
         history: usize,
         tick_probe: bool,
         tick_history: usize,
-        metrics_idle_s: u64,
     ) -> Self {
         Self {
             dir,
@@ -269,10 +267,9 @@ impl ConsoleState {
             metrics: Mutex::new(MetricsRing {
                 samples: VecDeque::with_capacity(history.max(1)),
             }),
-            metrics_idle: Duration::from_secs(metrics_idle_s),
             metrics_active: AtomicBool::new(false),
             metrics_generation: AtomicU64::new(0),
-            metrics_last_request: Mutex::new(Instant::now()),
+            run_seq: AtomicU64::new(0),
         }
     }
 
@@ -284,41 +281,31 @@ impl ConsoleState {
         self.started.elapsed().as_secs()
     }
 
-    /// 记录一次 `/api/metrics` 请求；若采样线程未运行，返回本次会话代号并启动。
-    pub fn touch_metrics_request(&self) -> Option<u64> {
-        *self
-            .metrics_last_request
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Instant::now();
-        if self.metrics_active.swap(true, Ordering::SeqCst) {
-            return None;
-        }
-        Some(self.metrics_generation.fetch_add(1, Ordering::SeqCst) + 1)
-    }
-
     pub fn metrics_active(&self) -> bool {
         self.metrics_active.load(Ordering::SeqCst)
     }
 
-    pub fn metrics_generation(&self) -> u64 {
-        self.metrics_generation.load(Ordering::SeqCst)
+    /// 受控实例启动时调用：开新采样代号并清空上一轮缓冲。
+    pub fn start_metrics(&self) -> u64 {
+        self.metrics_active.store(true, Ordering::SeqCst);
+        let generation = self.metrics_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .samples
+            .clear();
+        generation
     }
 
-    pub fn metrics_idle_expired(&self) -> bool {
-        !self.metrics_idle.is_zero()
-            && self
-                .metrics_last_request
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .elapsed()
-                >= self.metrics_idle
+    /// 采样线程是否仍属于当前运行轮次。
+    pub fn metrics_generation_matches(&self, generation: u64) -> bool {
+        self.metrics_active() && self.metrics_generation.load(Ordering::SeqCst) == generation
     }
 
-    /// 只允许当前会话把自己标记为空闲；新请求已经开启新会话时不动。
-    pub fn stop_metrics_generation(&self, generation: u64) {
-        if self.metrics_generation() == generation {
-            self.metrics_active.store(false, Ordering::SeqCst);
-        }
+    /// 受控实例停止（stop 或自行退出）时调用：只停采样，保留本轮缓冲供图表冻结显示。
+    pub fn stop_metrics(&self) {
+        self.metrics_active.store(false, Ordering::SeqCst);
+        self.metrics_generation.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn set_last_meta(&self, vm: &str, cluster: &str) {
@@ -376,9 +363,15 @@ impl ConsoleState {
         if guard.is_some() {
             return Err(Box::new(instance));
         }
+        self.run_seq.fetch_add(1, Ordering::SeqCst);
         self.set_last_meta(&instance.vm, &instance.cluster_name);
         *guard = Some(instance);
         Ok(())
+    }
+
+    /// 当前或最近一次运行的标识；从未启动为 0。前端用它区分两轮运行。
+    pub fn run_id(&self) -> u64 {
+        self.run_seq.load(Ordering::SeqCst)
     }
 
     /// 回收已退出的 run 子进程；全部退出后清空实例并写 `last_exit`。
@@ -412,6 +405,7 @@ impl ConsoleState {
         if !drained {
             return;
         }
+        self.stop_metrics();
         if let Some((run, status)) = exited.pop() {
             self.record_run_exit(&run, status, "exited");
         }
@@ -445,6 +439,7 @@ impl ConsoleState {
     /// `GET /api/state` 的 JSON。
     pub fn state_json(&self) -> Value {
         self.refresh();
+        let run_id = self.run_id();
         let guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
         let last_exit = self
             .last_exit
@@ -471,6 +466,7 @@ impl ConsoleState {
                     "last_exit": last_exit,
                     "tick_probe": self.tick.enabled(),
                     "metrics_active": self.metrics_active(),
+                    "run_id": run_id,
                 })
             }
             None => json!({
@@ -483,6 +479,7 @@ impl ConsoleState {
                 "last_exit": last_exit,
                 "tick_probe": self.tick.enabled(),
                 "metrics_active": self.metrics_active(),
+                "run_id": run_id,
             }),
         }
     }
@@ -527,6 +524,9 @@ impl ConsoleState {
                 stopped: Vec::new(),
                 last_exit: None,
             });
+        }
+        if all_stopped {
+            self.stop_metrics();
         }
 
         let mut remaining = stopping;
@@ -593,8 +593,11 @@ impl ConsoleState {
         });
     }
 
-    pub fn push_sample(&self, sample: Sample) {
+    pub fn push_sample(&self, generation: u64, sample: Sample) {
         let mut ring = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.metrics_generation_matches(generation) {
+            return;
+        }
         ring.samples.push_back(sample);
         while ring.samples.len() > self.history {
             ring.samples.pop_front();

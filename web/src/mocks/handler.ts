@@ -73,6 +73,8 @@ function stateJson() {
     uptime_s: server.running ? Math.max(0, now() - server.uptimeStart) : 0,
     last_exit: server.lastExit,
     tick_probe: mockTick.enabled,
+    metrics_active: server.running,
+    run_id: server.runId,
   }
 }
 
@@ -170,6 +172,8 @@ export async function mockRequest(
     server.pids = Object.fromEntries(names.map((name, index) => [name, 51001 + index]))
     server.uptimeStart = now()
     server.metricsEnd = now()
+    server.runId += 1
+    server.metricsFrozen = null
     return ok({
       ok: true,
       running: true,
@@ -181,6 +185,7 @@ export async function mockRequest(
 
   if (group === 'server' && rest[0] === 'stop' && method === 'POST') {
     if (!server.running) return err(409, 'server is not running')
+    const beforeStop = metrics(600)
     const record = (body ?? {}) as Record<string, unknown>
     const requested = Array.isArray(record.shards)
       ? record.shards.filter((item): item is string => typeof item === 'string')
@@ -193,6 +198,7 @@ export async function mockRequest(
     server.running = Object.keys(remaining).length > 0
     server.metricsEnd = now()
     if (!server.running) {
+      server.metricsFrozen = beforeStop
       server.lastExit = {
         shard: stopNames[0] ?? 'Master',
         code: null,

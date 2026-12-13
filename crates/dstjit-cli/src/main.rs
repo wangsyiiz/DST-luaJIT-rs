@@ -129,9 +129,6 @@ enum Cmd {
         /// tick 窗口环形缓冲点数（缺省 600）
         #[arg(long, default_value_t = 600)]
         tick_history: usize,
-        /// 连续无 /api/metrics 请求多久后停止采样（秒；缺省 60，0 = 永不自动停止）
-        #[arg(long = "metrics-idle", default_value_t = 60)]
-        metrics_idle: u64,
     },
     /// 用 steamcmd 安装或更新 DST 专服
     Steam {
@@ -642,7 +639,6 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             history,
             tick_probe,
             tick_history,
-            metrics_idle,
         } => serve::run(serve::ServeOptions {
             dir,
             bind,
@@ -652,7 +648,6 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             history,
             tick_probe,
             tick_history,
-            metrics_idle,
         }),
         Cmd::Steam { cmd } => {
             let (action, args) = match cmd {

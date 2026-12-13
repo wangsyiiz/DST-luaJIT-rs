@@ -1,6 +1,8 @@
 //! 1s 一次的后台采样：逐 shard、逐线程读 /proc，得到每核 CPU% 与总 RSS。
 //!
 //! CPU% 相对**单核**：`Δticks / HZ / Δt * 100`；shard/顶层为各核显示值之和。
+//! 采样器生命周期完全跟随受控实例：start 成功即启动并清空上一轮，stop/自行
+//! 退出即停止（保留本轮缓冲供图表冻结），与是否有浏览器请求无关。
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -12,8 +14,8 @@ use crate::serve::state::{AppState, CoreSample, Sample, ShardSample, unix_now_se
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
-/// 由第一次 `/api/metrics` 请求触发；`generation` 用于避免空闲退出与
-/// 紧接着的新请求之间出现两个采样线程同时写样本。
+/// 由受控实例启动触发；`generation` 用于让旧线程在 stop/重启后立刻退出，
+/// 避免两轮运行同时写样本。
 pub fn spawn_sampler(state: AppState, generation: u64) {
     thread::spawn(move || sampler_loop(&state, generation));
 }
@@ -24,24 +26,18 @@ fn sampler_loop(state: &AppState, generation: u64) {
     let mut last = Instant::now();
     loop {
         thread::sleep(SAMPLE_INTERVAL);
-        if state.metrics_generation() != generation {
-            break;
-        }
-        if state.metrics_idle_expired() {
-            state.stop_metrics_generation(generation);
+        if !state.metrics_generation_matches(generation) {
             break;
         }
         let mut pids = state.live_pids();
+        // `live_pids` 会回收已退出的 run；实例若刚停，本轮不能补写样本。
+        if !state.metrics_generation_matches(generation) {
+            break;
+        }
         pids.sort_by(|left, right| left.0.cmp(&right.0));
         if pids.is_empty() {
             previous.clear();
             last = Instant::now();
-            state.push_sample(Sample {
-                t: unix_now_secs(),
-                cpu_pct: 0.0,
-                rss_kb: 0,
-                shards: Vec::new(),
-            });
             continue;
         }
 
@@ -74,12 +70,15 @@ fn sampler_loop(state: &AppState, generation: u64) {
 
         let cpu_pct = round2(shards.iter().map(|shard| shard.cpu_pct).sum());
         let rss_kb = shards.iter().map(|shard| shard.rss_kb).sum();
-        state.push_sample(Sample {
-            t: unix_now_secs(),
-            cpu_pct,
-            rss_kb,
-            shards,
-        });
+        state.push_sample(
+            generation,
+            Sample {
+                t: unix_now_secs(),
+                cpu_pct,
+                rss_kb,
+                shards,
+            },
+        );
     }
 }
 

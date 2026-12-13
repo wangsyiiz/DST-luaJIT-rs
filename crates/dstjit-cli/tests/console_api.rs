@@ -610,69 +610,114 @@ fn tick_probe_config_enables_state() {
 }
 
 #[test]
-fn metrics_sampler_is_on_demand_and_idles() {
-    let fixture = Fixture::new_bare("metrics-idle");
-    let serve = Serve::spawn(
-        &fixture.server(),
-        &fixture.saves_root(),
-        &["--metrics-idle", "1"],
-    );
+fn metrics_follow_instance_lifecycle() {
+    let fixture = Fixture::new("metrics-follow");
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
 
-    // 没有 /api/metrics 请求时保持不采样。
-    thread::sleep(Duration::from_millis(1500));
+    // 没有实例：不采样，缓冲为空。
     let (status, body) = serve.http("GET", "/api/state", None);
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["metrics_active"], false);
-
-    // 第一次请求立刻触发采样，并返回当前（空）环形缓冲。
     let (status, body) = serve.http("GET", "/api/metrics?window=600", None);
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["samples"], json!([]));
+
+    // start 后即使没有任何 /api/metrics 请求也持续采样。
+    start_master(&serve);
     let (status, body) = serve.http("GET", "/api/state", None);
     assert_eq!(status, 200, "{body}");
-    assert_eq!(json_body(&body)["metrics_active"], true);
-
-    let grown = wait_for_json(
+    let started_state = json_body(&body);
+    assert_eq!(started_state["metrics_active"], true);
+    let first_run_id = started_state["run_id"].as_u64().unwrap();
+    assert!(first_run_id >= 1, "{started_state}");
+    assert_eq!(
+        json_body(&serve.http("GET", "/api/metrics?window=600", None).1)["samples"],
+        json!([])
+    );
+    wait_for_json(
         &serve,
         "/api/metrics?window=600",
-        Duration::from_secs(5),
+        Duration::from_secs(8),
         |value| {
             value["samples"]
                 .as_array()
                 .is_some_and(|samples| samples.len() >= 2)
         },
     );
-    let count_before_idle = grown["samples"].as_array().unwrap().len();
-
-    // 超过 idle 阈值不请求：采样停止，历史保留。
-    thread::sleep(Duration::from_millis(2200));
-    let (status, body) = serve.http("GET", "/api/state", None);
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json_body(&body)["metrics_active"], false);
-
-    let (status, body) = serve.http("GET", "/api/metrics?window=600", None);
-    assert_eq!(status, 200, "{body}");
-    let restarted = json_body(&body);
-    let count_after_idle = restarted["samples"].as_array().unwrap().len();
-    assert!(
-        count_after_idle <= count_before_idle + 1,
-        "idle 期间不应继续增长：before={count_before_idle} after={count_after_idle}"
-    );
-    let (status, body) = serve.http("GET", "/api/state", None);
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json_body(&body)["metrics_active"], true);
-
-    // 再次请求后续上：样本继续增长。
-    wait_for_json(
+    let before_stop = wait_for_json(
         &serve,
         "/api/metrics?window=600",
-        Duration::from_secs(5),
+        Duration::from_secs(8),
         |value| {
             value["samples"]
                 .as_array()
-                .is_some_and(|samples| samples.len() > count_after_idle)
+                .and_then(|samples| samples.last())
+                .is_some_and(|sample| {
+                    sample["shards"]
+                        .as_array()
+                        .is_some_and(|shards| !shards.is_empty())
+                })
         },
     );
+    let count_before_stop = before_stop["samples"].as_array().unwrap().len();
+    assert!(count_before_stop >= 2, "{before_stop}");
+
+    // stop：只停采样，样本保留（图表冻结）。
+    stop_master(&serve);
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["running"], false);
+    assert_eq!(json_body(&body)["metrics_active"], false);
+    assert_eq!(json_body(&body)["run_id"].as_u64(), Some(first_run_id));
+    let (status, body) = serve.http("GET", "/api/metrics?window=600", None);
+    assert_eq!(status, 200, "{body}");
+    let frozen = json_body(&body);
+    let frozen_count = frozen["samples"].as_array().unwrap().len();
+    assert!(
+        frozen_count >= count_before_stop,
+        "stop 不应清空：before={count_before_stop} after={frozen_count}"
+    );
+    thread::sleep(Duration::from_millis(1500));
+    let (status, body) = serve.http("GET", "/api/metrics?window=600", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        json_body(&body)["samples"].as_array().unwrap().len(),
+        frozen_count,
+        "stop 后不应继续采样"
+    );
+
+    // 再次 start：启动时清空上一轮，第一条样本之前为空，然后从 0 重新累积。
+    start_master(&serve);
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_ne!(
+        json_body(&body)["run_id"].as_u64(),
+        Some(first_run_id),
+        "新一轮运行应有新的 run_id"
+    );
+    let (status, body) = serve.http("GET", "/api/metrics?window=600", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        json_body(&body)["samples"],
+        json!([]),
+        "再次 start 应先清空上一轮"
+    );
+    wait_for_json(
+        &serve,
+        "/api/metrics?window=600",
+        Duration::from_secs(8),
+        |value| {
+            value["samples"]
+                .as_array()
+                .and_then(|samples| samples.last())
+                .is_some_and(|sample| {
+                    sample["shards"]
+                        .as_array()
+                        .is_some_and(|shards| !shards.is_empty())
+                })
+        },
+    );
+    stop_master(&serve);
 }
 
 #[test]
@@ -722,26 +767,12 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
             .is_some_and(|dir| dir.ends_with("server"))
     );
 
-    // 采样器随 serve 启动：还没 start 时也应持续产出 shards=[] 的 0 样本。
-    let idle_metrics = wait_for_json(
-        &serve,
-        "/api/metrics?window=600",
-        Duration::from_secs(5),
-        |value| {
-            value["samples"]
-                .as_array()
-                .and_then(|samples| samples.last())
-                .is_some_and(|sample| {
-                    sample["shards"] == json!([])
-                        && sample["cpu_pct"].as_f64() == Some(0.0)
-                        && sample["rss_kb"].as_u64() == Some(0)
-                })
-        },
-    );
-    assert_eq!(idle_metrics["interval_s"], 1);
-    let (status, body) = serve.http("GET", "/api/state", None);
+    // 采样器跟随实例：还没 start 时不采样、缓冲为空。
+    let (status, body) = serve.http("GET", "/api/metrics?window=600", None);
     assert_eq!(status, 200, "{body}");
-    assert_eq!(json_body(&body)["metrics_active"], true);
+    let idle_metrics = json_body(&body);
+    assert_eq!(idle_metrics["samples"], json!([]));
+    assert_eq!(idle_metrics["interval_s"], 1);
 
     let (status, body) = serve.http(
         "POST",
@@ -866,29 +897,24 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["ok"], true);
 
-    let after_stop = wait_for_json(
-        &serve,
-        "/api/metrics?window=600",
-        Duration::from_secs(5),
-        |value| {
-            value["samples"]
-                .as_array()
-                .and_then(|samples| samples.last())
-                .is_some_and(|sample| {
-                    sample["shards"] == json!([])
-                        && sample["cpu_pct"].as_f64() == Some(0.0)
-                        && sample["rss_kb"].as_u64() == Some(0)
-                })
-        },
-    );
+    // stop 只冻结采样，停机前的曲线仍可读。
+    let (status, body) = serve.http("GET", "/api/metrics?window=600", None);
+    assert_eq!(status, 200, "{body}");
+    let after_stop = json_body(&body);
     let last = after_stop["samples"].as_array().unwrap().last().unwrap();
-    assert_eq!(last["shards"], json!([]));
+    assert!(
+        last["shards"]
+            .as_array()
+            .is_some_and(|shards| !shards.is_empty()),
+        "stop 后应保留停机前样本: {last}"
+    );
 
     let (status, body) = serve.http("GET", "/api/state", None);
     assert_eq!(status, 200, "{body}");
     let state = json_body(&body);
     assert_eq!(state["running"], false);
     assert_eq!(state["pids"], json!({}));
+    assert_eq!(state["metrics_active"], false);
     assert!(state["last_exit"].is_object(), "last_exit: {state}");
     assert!(state["last_exit"]["code"].is_i64() || state["last_exit"]["signal"].is_i64());
 

@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use crate::cluster;
 use crate::log::CliLog;
 use crate::serve::error::ApiError;
+use crate::serve::metrics;
 use crate::serve::mods::dstjit_bin;
 use crate::serve::state::{AppState, Instance, RunChild, RunEvents, ShardExit, unix_now_secs};
 use crate::serve::tick;
@@ -125,6 +126,7 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
             Ok(run) => run,
             Err(err) => {
                 stop_runs(&mut runs, Duration::from_secs(3));
+                state.tick.clear();
                 return Err(err);
             }
         };
@@ -155,8 +157,12 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
     };
     if let Err(mut rejected) = state.install_instance(instance) {
         stop_runs(&mut rejected.runs, Duration::from_secs(3));
+        state.tick.clear();
         return Err(ApiError::conflict("已有受控实例在运行"));
     }
+    // 清空上一轮缓冲并立即开采样；之后即使无人请求 /api/metrics 也持续 1s 采样。
+    let generation = state.start_metrics();
+    metrics::spawn_sampler(state.clone(), generation);
     log.line(
         "INFO",
         "serve",

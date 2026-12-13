@@ -54,8 +54,6 @@ pub struct ServeOptions {
     /// `None` = 读取 `dstjit.json` 的 `tick_probe`；`Some` = CLI 覆盖。
     pub tick_probe: Option<bool>,
     pub tick_history: usize,
-    /// 连续无 `/api/metrics` 请求多久后停止采样；0 = 永不自动停止。
-    pub metrics_idle: u64,
 }
 
 pub fn run(opts: ServeOptions) -> Result<(), CliError> {
@@ -93,7 +91,6 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
     } else {
         opts.tick_history
     };
-    let metrics_idle = opts.metrics_idle;
     let scheduler = scheduler::Scheduler::load(
         crate::util::ServerPaths::new(&dir)
             .lib
@@ -108,7 +105,6 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
         history,
         tick_probe,
         tick_history,
-        metrics_idle,
     ));
     scheduler.spawn_loop(state.clone());
 
@@ -120,7 +116,7 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
         .await
         .map_err(|e| CliError::install(format!("无法监听 {addr}: {e}")))?;
     println!(
-        "serve: listening on http://{addr} (dir={}, history={history}, metrics_idle={metrics_idle}s)",
+        "serve: listening on http://{addr} (dir={}, history={history})",
         state.dir.display(),
     );
 

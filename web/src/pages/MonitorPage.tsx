@@ -154,7 +154,8 @@ function ChartTooltip({
 
 export function MonitorPage() {
   const state = useStateQuery()
-  const metrics = useMetricsQuery(WINDOW_SECONDS)
+  const runId = state.data?.run_id ?? 0
+  const metrics = useMetricsQuery(WINDOW_SECONDS, runId)
   const system = useQuery({
     queryKey: ['system'],
     queryFn: ({ signal }) => api.system(signal),
@@ -453,9 +454,10 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
   const pointerRef = useRef<ChartPointer | null>(null)
   const running = state.data?.running ?? false
   const probeOn = state.data?.tick_probe !== false
-  const tick = useTickQuery(activeShard, running, probeOn)
+  const tick = useTickQuery(activeShard, running, probeOn, state.data?.run_id ?? 0)
   const enabled = tick.data?.enabled === true
-  const live = running && probeOn && enabled
+  // stop 后查询停轮询但保留缓存，曲线冻结在停机前；新 run_id 的 key 没有旧缓存。
+  const live = probeOn && enabled
   const shardData = live
     ? (tick.data?.shards.find((item) => item.shard === activeShard) ?? tick.data?.shards[0] ?? null)
     : null
@@ -792,8 +794,20 @@ function ChartCard({
                 pointerRef.current = null
               }}
             >
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={points} margin={{ top: 4, right: 12, bottom: 0, left: -8 }}>
+              {series.length === 0 ? (
+                <div className="pointer-events-none absolute inset-0 grid place-items-center">
+                  <span
+                    className={cn(
+                      'rounded-md border border-line bg-canvas/80 px-2.5 py-1 text-sm text-faint',
+                      pending && 'animate-pulse-soft',
+                    )}
+                  >
+                    {pending ? '读取采样中…' : '暂无 shard 采样；启动实例后按 shard 显示折线'}
+                  </span>
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={points} margin={{ top: 4, right: 12, bottom: 0, left: -8 }}>
                 <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" vertical={false} />
                 <XAxis
                   dataKey="t"
@@ -851,20 +865,9 @@ function ChartCard({
                     activeDot={{ r: 3, stroke: 'var(--surface)', strokeWidth: 2 }}
                   />
                 ))}
-                </LineChart>
-              </ResponsiveContainer>
-              {series.length === 0 ? (
-                <div className="pointer-events-none absolute inset-0 grid place-items-center">
-                  <span
-                    className={cn(
-                      'rounded-md border border-line bg-canvas/80 px-2.5 py-1 text-sm text-faint',
-                      pending && 'animate-pulse-soft',
-                    )}
-                  >
-                    {pending ? '读取采样中…' : '暂无 shard 采样；启动实例后按 shard 显示折线'}
-                  </span>
-                </div>
-              ) : null}
+                  </LineChart>
+                </ResponsiveContainer>
+              )}
             </div>
         </div>
       </div>
