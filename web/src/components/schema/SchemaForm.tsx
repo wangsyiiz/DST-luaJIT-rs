@@ -80,7 +80,7 @@ function SchemaField({
 }) {
   const readonly = isReadonly(field)
   const options = fieldOptions(field)
-  const label = field.label || field.key
+  const label = [field.label, field.name, field.key].find((text) => text?.trim()) ?? field.key
   const labelNode = (
     <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
       <span>{label}</span>

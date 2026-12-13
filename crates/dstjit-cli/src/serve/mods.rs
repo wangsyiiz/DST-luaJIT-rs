@@ -4,7 +4,6 @@
 //! 异步 job 封装，不直接调用 crate 内的下载实现。
 
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -15,7 +14,6 @@ use crate::cluster;
 use crate::mod_cmd;
 use crate::serve::cli;
 use crate::serve::error::ApiError;
-use crate::serve::mod_icons;
 use crate::serve::state::{AppState, unix_now_secs};
 
 const OUTPUT_TAIL: usize = 50;
@@ -25,7 +23,6 @@ const SUCCEEDED: &str = "succeeded";
 const FAILED: &str = "failed";
 
 pub fn list(state: &AppState) -> Result<Value, ApiError> {
-    let mods_dir = state.dir.join("mods");
     let cluster = state.resolve_cluster(None).ok();
     let mut args = vec![
         "mod".to_string(),
@@ -53,17 +50,13 @@ pub fn list(state: &AppState) -> Result<Value, ApiError> {
         .iter()
         .map(|record| {
             let id = record.get("id").and_then(Value::as_str).unwrap_or_default();
-            with_icon(
-                json!({
-                    "id": id,
-                    "name": record.get("name").cloned().unwrap_or_else(|| json!("")),
-                    "size_kb": record.get("size_kb").cloned().unwrap_or_else(|| json!(0)),
-                    "enabled": record.get("enabled").cloned().unwrap_or_else(|| json!({})),
-                    "installed": record.get("installed").cloned().unwrap_or_else(|| json!(false)),
-                }),
-                &mods_dir,
-                id,
-            )
+            json!({
+                "id": id,
+                "name": record.get("name").cloned().unwrap_or_else(|| json!("")),
+                "size_kb": record.get("size_kb").cloned().unwrap_or_else(|| json!(0)),
+                "enabled": record.get("enabled").cloned().unwrap_or_else(|| json!({})),
+                "installed": record.get("installed").cloned().unwrap_or_else(|| json!(false)),
+            })
         })
         .collect();
     Ok(json!({ "mods": mods }))
@@ -333,13 +326,6 @@ impl ModJobs {
             inner.active.remove(&id);
         }
     }
-}
-
-fn with_icon(mut record: Value, mods_dir: &Path, id: &str) -> Value {
-    if let Some(object) = record.as_object_mut() {
-        object.insert("icon_url".into(), json!(mod_icons::icon_url(mods_dir, id)));
-    }
-    record
 }
 
 pub fn delete(

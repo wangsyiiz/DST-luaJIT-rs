@@ -19,15 +19,6 @@ const KTEX_MAGIC: &[u8; 4] = b"KTEX";
 const KTEX_HEADER: usize = 128;
 const MAX_ICON_DIM: u32 = 8192;
 
-/// 图标 URL；有现成 PNG 或 `modicon.tex` 时返回。
-pub fn icon_url(mods_dir: &Path, id: &str) -> Option<String> {
-    has_icon(&mods_dir.join(id)).then(|| format!("/api/mods/{id}/icon"))
-}
-
-fn has_icon(mod_dir: &Path) -> bool {
-    PNG_NAMES.iter().any(|name| mod_dir.join(name).is_file()) || mod_dir.join(TEX_NAME).is_file()
-}
-
 /// `GET /api/mods/{id}/icon` 的响应体。
 pub fn icon_bytes(state: &AppState, raw_id: &str) -> Result<Vec<u8>, ApiError> {
     let id = mod_cmd::parse_modid(raw_id).map_err(|_| ApiError::bad_request("非法 mod id"))?;

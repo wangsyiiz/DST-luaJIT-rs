@@ -3,13 +3,35 @@ import type { FieldSchema, JsonValue } from './api/types'
 export type Option = { value: string; label: string }
 export type FieldGroup = { section: string; fields: FieldSchema[] }
 
+/** 选项没有任何可用文案时的占位符（功能必需，避免出现无字可点的空白行）。 */
+export const EMPTY_OPTION_LABEL = '(空)'
+
+function nonEmptyText(value: unknown): string | null {
+  if (value === null || value === undefined) return null
+  const text = String(value)
+  return text.trim() === '' ? null : text
+}
+
+/** 选项文案回退链：description → data → String(value) → `(空)`。 */
+export function optionLabelText(choice: unknown): string {
+  if (choice !== null && typeof choice === 'object') {
+    const record = choice as Record<string, unknown>
+    const described = nonEmptyText(record.description) ?? nonEmptyText(record.label)
+    if (described) return described
+    // 有 data 时以 data 原值为准；data 为空说明这个选项本身没有文案。
+    if ('data' in record) return nonEmptyText(record.data) ?? EMPTY_OPTION_LABEL
+    return nonEmptyText(record.value) ?? EMPTY_OPTION_LABEL
+  }
+  return nonEmptyText(choice) ?? EMPTY_OPTION_LABEL
+}
+
 /** enum 的 options 兼容字符串数组与 {value,label} 对象数组。 */
 export function fieldOptions(field: FieldSchema): Option[] {
   return (field.options ?? []).map((option) => {
     if (typeof option === 'object' && option !== null) {
-      return { value: String(option.value), label: option.label }
+      return { value: String(option.value), label: optionLabelText(option) }
     }
-    return { value: String(option), label: String(option) }
+    return { value: String(option), label: optionLabelText(option) }
   })
 }
 
