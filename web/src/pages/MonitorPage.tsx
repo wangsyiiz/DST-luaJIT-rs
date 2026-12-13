@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -50,27 +51,102 @@ const CHART_COLORS = [
 ]
 
 /**
- * 折线数据更新补间：200ms ease-out。Recharts 的 Line 补间只插值折线顶点
+ * 折线数据更新补间：150ms ease-out。Recharts 的 Line 补间只插值折线顶点
  * （x/y）与入场长度，X 轴刻度、图例 DOM 与 tooltip 都不参与补间。
- * 点数或顶点数超过阈值时降级为瞬时更新，避免每秒刷新掉帧。
+ * 不按点数降级：600 点窗口同样保留增长/位移过渡。
  */
-const LINE_ANIMATION_MS = 200
+const LINE_ANIMATION_MS = 150
 const LINE_ANIMATION_EASING = 'ease-out'
-const LINE_ANIMATION_MAX_POINTS = 400
-const LINE_ANIMATION_MAX_VERTICES = 2400
 
-function useLineAnimation(pointCount: number, lineCount: number) {
+function useLineAnimation(pointCount: number) {
   const { motionEnabled } = useEffects()
-  const active =
-    motionEnabled &&
-    pointCount > 1 &&
-    pointCount <= LINE_ANIMATION_MAX_POINTS &&
-    pointCount * Math.max(1, lineCount) <= LINE_ANIMATION_MAX_VERTICES
   return {
-    isAnimationActive: active,
+    isAnimationActive: motionEnabled && pointCount > 1,
     animationDuration: LINE_ANIMATION_MS,
     animationEasing: LINE_ANIMATION_EASING,
   } as const
+}
+
+/**
+ * Y 轴 domain 补间：目标 domain 变化时用 rAF 在 220ms 内从当前渲染值
+ * 过渡到目标，刻度值按同样的 domain 均匀重算，所以标签跟着渐变。
+ */
+const AXIS_TWEEN_MS = 220
+/** 图表重算成本随点数上升，domain 补间按 30fps 提交，肉眼仍是连续渐变。 */
+const AXIS_TWEEN_FRAME_MS = 30
+
+type AxisRange = [number, number]
+
+function easeOutCubic(progress: number) {
+  return 1 - (1 - progress) ** 3
+}
+
+function axisTicks(domain: AxisRange, count: number) {
+  if (count <= 1) return [domain[0]]
+  return Array.from(
+    { length: count },
+    (_, index) => domain[0] + ((domain[1] - domain[0]) * index) / (count - 1),
+  )
+}
+
+function useTweenedAxis(
+  targetDomain: AxisRange,
+  targetTicks: number[],
+) {
+  const { motionEnabled } = useEffects()
+  const targetLo = targetDomain[0]
+  const targetHi = targetDomain[1]
+  const tickCount = targetTicks.length
+  const [domain, setDomain] = useState<AxisRange>(() => [targetLo, targetHi])
+  const domainRef = useRef<AxisRange>(domain)
+  const frameRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    const from = domainRef.current
+    if (!motionEnabled || (from[0] === targetLo && from[1] === targetHi)) {
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current)
+        frameRef.current = null
+      }
+      if (from[0] !== targetLo || from[1] !== targetHi) {
+        const next: AxisRange = [targetLo, targetHi]
+        domainRef.current = next
+        setDomain(next)
+      }
+      return
+    }
+
+    const start = performance.now()
+    let lastCommit = 0
+    const step = (now: number) => {
+      const progress = Math.min(1, (now - start) / AXIS_TWEEN_MS)
+      const eased = easeOutCubic(progress)
+      const next: AxisRange = [
+        from[0] + (targetLo - from[0]) * eased,
+        from[1] + (targetHi - from[1]) * eased,
+      ]
+      domainRef.current = next
+      if (progress >= 1 || now - lastCommit >= AXIS_TWEEN_FRAME_MS) {
+        lastCommit = now
+        setDomain(next)
+      }
+      if (progress < 1) {
+        frameRef.current = requestAnimationFrame(step)
+      } else {
+        frameRef.current = null
+      }
+    }
+    frameRef.current = requestAnimationFrame(step)
+    return () => {
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current)
+        frameRef.current = null
+      }
+    }
+  }, [motionEnabled, targetLo, targetHi])
+
+  const ticks = useMemo(() => axisTicks(domain, tickCount), [domain, tickCount])
+  return { domain, ticks }
 }
 
 /**
@@ -480,10 +556,11 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
     () => tickYAxis(points.reduce((max, point) => Math.max(max, point.p99), 0)),
     [points],
   )
+  const tweenedAxis = useTweenedAxis(yAxis.domain, yAxis.ticks)
   const { domain, ticks } = useMemo(() => timeTicks(points), [points])
   const [hidden, setHidden] = useState<Set<string>>(() => new Set())
   const visibleSeries = TICK_SERIES.filter((item) => !hidden.has(item.key))
-  const lineAnimation = useLineAnimation(points.length, visibleSeries.length)
+  const lineAnimation = useLineAnimation(points.length)
   const toggleSeries = (key: string) =>
     setHidden((current) => {
       const next = new Set(current)
@@ -502,7 +579,7 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
         ? '重启后开始采集'
         : activeShard === null
           ? 'shard: —'
-          : 'series: []'
+          : '暂无数据'
 
   return (
     <Card glow={false} enterIndex={enterIndex} className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -594,8 +671,8 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
                       axisLine={{ stroke: 'var(--border)' }}
                     />
                     <YAxis
-                      domain={yAxis.domain}
-                      ticks={yAxis.ticks}
+                      domain={tweenedAxis.domain}
+                      ticks={tweenedAxis.ticks}
                       interval={0}
                       tickFormatter={(value: number) => formatTickMs(value)}
                       stroke="var(--text-faint)"
@@ -705,9 +782,10 @@ function ChartCard({
     for (let value = 0; value <= upper; value += 512) rssTicks.push(value)
     return { domain: [0, upper] as [number, number], ticks: rssTicks }
   }, [points, series, dataKey, memTotalKb])
+  const tweenedAxis = useTweenedAxis(yAxis.domain, yAxis.ticks)
   const [hidden, setHidden] = useState<Set<string>>(() => new Set())
   const visibleSeries = series.filter((item) => !hidden.has(item.key))
-  const lineAnimation = useLineAnimation(points.length, visibleSeries.length)
+  const lineAnimation = useLineAnimation(points.length)
   const toggleSeries = (key: string) =>
     setHidden((current) => {
       const next = new Set(current)
@@ -825,8 +903,8 @@ function ChartCard({
                   axisLine={{ stroke: 'var(--border)' }}
                 />
                 <YAxis
-                  domain={yAxis.domain}
-                  ticks={yAxis.ticks}
+                  domain={tweenedAxis.domain}
+                  ticks={tweenedAxis.ticks}
                   interval={0}
                   tickFormatter={(value: number) => `${Math.round(value)}`}
                   stroke="var(--text-faint)"
