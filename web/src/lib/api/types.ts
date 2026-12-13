@@ -32,6 +32,8 @@ export type ServerState = {
   last_exit: LastExit | null
   /** serve 启动时是否开启 tick 耗时探针。 */
   tick_probe: boolean
+  /** 当前/最近一次受控运行的标识；从未启动为 0。 */
+  run_id: number
 }
 
 export type MetricSample = {

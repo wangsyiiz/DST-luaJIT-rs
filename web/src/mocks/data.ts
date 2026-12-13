@@ -63,6 +63,10 @@ export type MockServer = {
   cluster: string | null
   uptimeStart: number
   metricsEnd: number
+  /** 当前/最近一次运行标识；每次 start 递增。 */
+  runId: number
+  /** 停机时冻结的曲线；下次 start 时清空。 */
+  metricsFrozen: MetricsResponse | null
   lastExit: {
     shard: string
     code: number | null
@@ -81,6 +85,8 @@ export const server: MockServer = {
   cluster: 'Cluster_Alpha',
   uptimeStart: nowSec() - 3 * 3600 - 42 * 60,
   metricsEnd: nowSec(),
+  runId: 1,
+  metricsFrozen: null,
   lastExit: {
     shard: 'Caves',
     code: 1,
@@ -186,16 +192,8 @@ export function metrics(window: number): MetricsResponse {
   const end = nowSec()
   const count = Math.max(1, Math.min(600, Math.floor(window) || 600))
   if (!server.running || names.length === 0) {
-    // 后端采样器随 serve 启动：未启动世界时也持续产出 shards=[] 的 0 样本。
-    return {
-      samples: Array.from({ length: count }, (_, index) => ({
-        t: end - (count - 1 - index),
-        cpu_pct: 0,
-        rss_kb: 0,
-        shards: [],
-      })),
-      interval_s: 1,
-    }
+    // 后端 stop 只冻结采样：保留停机前曲线；从未启动时为空。
+    return server.metricsFrozen ?? { samples: [], interval_s: 1 }
   }
   const samples = []
   for (let i = 0; i < count; i += 1) {

@@ -13,7 +13,7 @@ use crate::serve::error::ApiError;
 use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
 use crate::serve::{
-    config_api, connect, console, items, metrics, mod_icons, mod_options, mods, players, plugins,
+    config_api, connect, console, items, mod_icons, mod_options, mods, players, plugins,
     save_config, saves, scheduler, static_files, system, upload,
 };
 
@@ -100,9 +100,6 @@ async fn metrics(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
-    if let Some(generation) = state.touch_metrics_request() {
-        metrics::spawn_sampler(state.clone(), generation);
-    }
     let window = query
         .get("window")
         .and_then(|value| value.parse::<u64>().ok())

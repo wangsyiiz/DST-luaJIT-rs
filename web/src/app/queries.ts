@@ -11,9 +11,10 @@ export function useStateQuery() {
   })
 }
 
-export function useMetricsQuery(window = 600) {
+/** `runId` 进入 key：新一轮运行没有旧缓存，重启后先空态再画新曲线。 */
+export function useMetricsQuery(window = 600, runId = 0) {
   return useQuery({
-    queryKey: ['metrics', window],
+    queryKey: ['metrics', window, runId],
     queryFn: ({ signal }) => api.metrics(window, signal),
     refetchInterval: 1000,
   })
@@ -23,13 +24,21 @@ export function useMetricsQuery(window = 600) {
  * `/api/tick`：与 logs / console-shards 同频 2s。
  * 探针关闭（state 或响应 `enabled:false`）时降级为 30s 重试，不新增更高频请求。
  */
-export function useTickQuery(shard: string | null, running: boolean, probeOn: boolean) {
+export function useTickQuery(
+  shard: string | null,
+  running: boolean,
+  probeOn: boolean,
+  runId = 0,
+) {
   return useQuery({
-    queryKey: ['tick', shard],
+    queryKey: ['tick', shard, runId],
     queryFn: ({ signal }) => api.tick(shard, signal),
-    enabled: shard !== null && running,
-    refetchInterval: (query) =>
-      !probeOn || query.state.data?.enabled === false ? 30000 : 2000,
+    // 停止后不再轮询，但保留（或加载一次）最后一轮的 tick 曲线。
+    enabled: shard !== null && (running || runId > 0),
+    refetchInterval: (query) => {
+      if (!running) return false
+      return !probeOn || query.state.data?.enabled === false ? 30000 : 2000
+    },
   })
 }
 
