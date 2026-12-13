@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde_json::{Value, json};
@@ -11,8 +13,8 @@ use crate::serve::error::ApiError;
 use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
 use crate::serve::{
-    config_api, connect, console, items, metrics, mod_options, mods, players, plugins, save_config,
-    saves, scheduler, static_files, system, upload,
+    config_api, connect, console, items, metrics, mod_icons, mod_options, mods, players, plugins,
+    save_config, saves, scheduler, static_files, system, upload,
 };
 
 pub fn router() -> StateRouter {
@@ -29,6 +31,7 @@ pub fn router() -> StateRouter {
         .route("/api/console/cmd", post(console_cmd))
         .route("/api/mods", get(list_mods))
         .route("/api/mods/add", post(add_mod))
+        .route("/api/mods/{id}/icon", get(mod_icon))
         .route("/api/mods/{id}", delete(delete_mod))
         .route("/api/saves", get(list_saves))
         .route(
@@ -201,6 +204,14 @@ async fn delete_mod(
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(mods::delete(&state, &id, &query)?))
+}
+
+async fn mod_icon(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let bytes = mod_icons::icon_bytes(&state, &id)?;
+    Ok((StatusCode::OK, [(header::CONTENT_TYPE, "image/png")], bytes).into_response())
 }
 
 async fn list_plugins() -> Json<Value> {
