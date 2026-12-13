@@ -258,6 +258,68 @@ fn run_unknown_shard_is_2_and_lists_candidates() {
 }
 
 #[test]
+fn run_comma_selector_starts_exact_shards() {
+    let temp = TempDir::new("run-comma");
+    let server = temp.server();
+    cluster_fixture(&server);
+    fake_entry(&server, PRINT_AND_EXIT);
+
+    let out = dstjit(&[
+        "run",
+        "--dir",
+        server.to_str().unwrap(),
+        "--skip-sign",
+        "--shard",
+        "Master,Caves",
+        "--no-console",
+    ]);
+    assert_eq!(code(&out), 0, "stderr={}", stderr(&out));
+    assert!(read(&shard_log(&server, "Master")).contains("-shard Master"));
+    assert!(read(&shard_log(&server, "Caves")).contains("-shard Caves"));
+    assert!(!shard_log(&server, "CustomWorld").exists());
+}
+
+#[test]
+fn run_json_events_reports_started_exited_and_exit() {
+    let temp = TempDir::new("run-json");
+    let server = temp.server();
+    cluster_fixture(&server);
+    fake_entry(
+        &server,
+        "#!/bin/sh\necho READY\nwhile :; do sleep 0.05; done\n",
+    );
+    let events = temp.path.join("events.jsonl");
+    let file = fs::File::create(&events).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        .arg("run")
+        .arg("--dir")
+        .arg(&server)
+        .arg("--skip-sign")
+        .arg("--shard")
+        .arg("master")
+        .arg("--no-console")
+        .arg("--json-events")
+        .stdout(Stdio::from(file))
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn dstjit run");
+
+    assert!(
+        wait_until(Duration::from_secs(5), || read(&events)
+            .contains("\"event\":\"shard_started\"")),
+        "no shard_started: {}",
+        read(&events)
+    );
+    let status = stop_run(child);
+    assert!(status.success(), "{status:?}");
+    let text = read(&events);
+    assert!(text.contains("\"event\":\"shard_started\""), "{text}");
+    assert!(text.contains("\"event\":\"shard_exited\""), "{text}");
+    assert!(text.contains("\"code\":0"), "{text}");
+    assert!(text.contains("\"event\":\"run_exit\""), "{text}");
+}
+
+#[test]
 fn run_forwards_sigterm_to_every_shard() {
     let temp = TempDir::new("run-term");
     let server = temp.server();

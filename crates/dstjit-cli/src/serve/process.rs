@@ -1,19 +1,32 @@
-//! 受控实例的启停：复用 `cluster` 发现与 `run` 的 wrapper/环境变量语义。
+//! 受控实例的启停：**每个 shard 起一个 `dstjit run` 子进程**。
+//!
+//! serve 不直接 spawn 专服，也不重复实现 cwd / `-conf_dir` / FIFO / 日志；
+//! 这些都在 `dstjit run` 里。serve 只解析 `run --json-events` 的 stdout：
+//! `shard_started` 提供真实专服 pid，`shard_exited` / `run_exit` 提供退出码。
 
 use std::collections::HashSet;
 use std::fs;
-use std::process::Child;
-use std::time::Duration;
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::cluster;
 use crate::log::CliLog;
-use crate::run;
 use crate::serve::error::ApiError;
-use crate::serve::state::{AppState, Instance, ShardChild};
+use crate::serve::mods::dstjit_bin;
+use crate::serve::state::{AppState, Instance, RunChild, RunEvents, ShardExit, unix_now_secs};
 use crate::serve::tick;
-use crate::util::{ServerPaths, is_wrapper};
+use crate::util::ServerPaths;
+
+// debug 构建下 sign 可能耗时 1 分钟以上，给足启动时间。
+const START_TIMEOUT: Duration = Duration::from_secs(120);
+const STDERR_TAIL: usize = 50;
 
 #[derive(Debug, Default)]
 pub struct StartRequest {
@@ -25,7 +38,7 @@ pub struct StartRequest {
     pub skip_sign: bool,
 }
 
-/// 启动一个受控实例。已在运行时返回 409。
+/// 启动受控实例：每个选中 shard 一个 `dstjit run`。已在运行时返回 409。
 pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError> {
     let _lifecycle = state.lifecycle();
     state.refresh();
@@ -81,24 +94,10 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
         }
     };
 
-    let real = if is_wrapper(&paths.entry) {
-        let backup = paths.backup();
-        if !backup.is_file() {
-            return Err(ApiError::internal(format!(
-                "入口是 wrapper 但真身缺失: {}",
-                backup.display()
-            )));
-        }
-        backup
-    } else {
-        paths.entry.clone()
-    };
-
-    let mut vm = request
-        .vm
-        .or_else(|| run::configured_vm(&paths.lib))
-        .unwrap_or_else(|| "jit".into());
-    if vm != "jit" && vm != "puc" {
+    if let Some(vm) = &request.vm
+        && vm != "jit"
+        && vm != "puc"
+    {
         return Err(ApiError::bad_request(format!(
             "vm 只接受 jit|puc（实际 {vm}）"
         )));
@@ -110,85 +109,52 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
     let log = CliLog::open(&paths.lib)
         .map_err(|e| ApiError::internal(format!("无法创建日志目录: {e}")))?;
 
-    if !request.skip_sign {
-        match run::sign_and_check(&real, &paths.lib, &log) {
-            Ok(()) => log.line("INFO", "serve", "SERVE_SIGN", "ok"),
-            Err(e) => {
-                warn_line(&format!("serve: sign failed ({e}); 降级 puc"));
-                log.line("WARN", "serve", "SERVE_SIGN_DEGRADE", &e);
-                vm = "puc".into();
-            }
-        }
-    } else {
-        log.line("INFO", "serve", "SERVE_SIGN_SKIP", "skip-sign");
-    }
-
-    let mut children: Vec<ShardChild> = Vec::new();
     state.tick.clear();
+    let bin = dstjit_bin();
+    let mut runs: Vec<RunChild> = Vec::new();
+    let mut vm = request.vm.clone();
     for shard in &selected {
-        let header = format!(
-            "shard={} vm={} cluster={} source=serve",
-            shard.name, vm, cluster.name
-        );
-        let spawned = run::spawn_shard(run::SpawnShardOptions {
-            entry: &paths.entry,
-            bin64: &paths.bin64,
-            lib_dir: &paths.lib,
-            cluster_name: &cluster.name,
-            cluster_root: &cluster.root,
-            shard: &shard.name,
-            extra_args: &[],
-            vm: &vm,
-            config_path: &paths.lib.join("dstjit.json"),
-            console: true,
-            tick_probe: Some(state.tick.enabled()),
-            log_header: &header,
-        })
-        .map_err(|e| {
-            kill_all(&mut children);
-            let message = format!(
-                "启动 shard {} 失败（{}）: {e}",
-                shard.name,
-                paths.entry.display()
-            );
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                ApiError::conflict(message)
-            } else {
-                ApiError::internal(message)
+        let mut run = match spawn_run(
+            state,
+            &bin,
+            &cluster,
+            &shard.name,
+            request.vm.as_deref(),
+            request.skip_sign,
+        ) {
+            Ok(run) => run,
+            Err(err) => {
+                stop_runs(&mut runs, Duration::from_secs(3));
+                return Err(err);
             }
-        })?;
-        let (tick_stop, tick_thread) =
-            match tick::spawn_tailer(state.clone(), shard.name.clone(), spawned.log_path.clone()) {
-                Some(handle) => (Some(handle.stop), Some(handle.thread)),
-                None => (None, None),
-            };
-        children.push(ShardChild {
-            shard: shard.name.clone(),
-            pid: spawned.pid,
-            child: spawned.child,
-            console_stop: spawned.console_stop,
-            console_thread: spawned.console_thread,
-            console_channel: spawned.channel,
-            console_owned: spawned.channel_owned,
-            console_inode: spawned.channel_inode,
-            console_owner: spawned.channel_owner,
-            tick_stop,
-            tick_thread,
-        });
+        };
+        if vm.is_none() {
+            vm = run.vm();
+        }
+        let handle = tick::spawn_tailer(
+            state.clone(),
+            shard.name.clone(),
+            state.log_path(&cluster.name, &shard.name),
+        );
+        run.tick = handle;
+        runs.push(run);
     }
 
+    let vm = vm.unwrap_or_else(|| "jit".into());
     let mut pids = serde_json::Map::new();
-    for child in &children {
-        pids.insert(child.shard.clone(), json!(child.pid));
+    for run in &runs {
+        if let Some(pid) = run.server_pid() {
+            pids.insert(run.shard.clone(), json!(pid));
+        }
     }
     let instance = Instance {
         vm: vm.clone(),
         cluster_name: cluster.name.clone(),
-        started_unix: crate::serve::state::unix_now_secs(),
-        children,
+        started_unix: unix_now_secs(),
+        runs,
     };
     if let Err(mut rejected) = state.install_instance(instance) {
-        kill_all(&mut rejected.children);
+        stop_runs(&mut rejected.runs, Duration::from_secs(3));
         return Err(ApiError::conflict("已有受控实例在运行"));
     }
     log.line(
@@ -211,7 +177,8 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
     }))
 }
 
-/// 停止受控实例：graceful=true 走 SIGTERM → 超时 SIGKILL；false 直接 SIGKILL。
+/// 停止受控实例：向选中的 `dstjit run` 子进程发 SIGTERM，等其退出。
+/// 空 `shards` = 全部；子集只停对应 run，其余继续运行。
 pub fn stop(
     state: &AppState,
     graceful: bool,
@@ -291,15 +258,200 @@ fn select_named_shards(
     Ok(selected)
 }
 
-fn kill_all(children: &mut Vec<ShardChild>) {
-    let mut processes: Vec<&mut Child> =
-        children.iter_mut().map(|child| &mut child.child).collect();
-    let _ = run::stop_children(&mut processes, false, Duration::ZERO);
-    drop(processes);
-    for child in children.iter_mut() {
-        child.cleanup_console();
+/// 起一个 `dstjit run --shard <name> --json-events`，等它报告真实专服 pid。
+fn spawn_run(
+    state: &AppState,
+    bin: &PathBuf,
+    cluster: &cluster::Cluster,
+    shard: &str,
+    vm: Option<&str>,
+    skip_sign: bool,
+) -> Result<RunChild, ApiError> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("run")
+        .arg("--dir")
+        .arg(&state.dir)
+        .arg("--cluster")
+        .arg(&cluster.root)
+        .arg("--shard")
+        .arg(shard)
+        .arg("--json-events")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(vm) = vm {
+        cmd.arg("--vm").arg(vm);
     }
-    children.clear();
+    if skip_sign {
+        cmd.arg("--skip-sign");
+    }
+    if state.tick.enabled() {
+        cmd.env("DSTJIT_TICK_PROBE", "1");
+    } else {
+        cmd.env_remove("DSTJIT_TICK_PROBE");
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ApiError::internal(format!("无法启动 dstjit run: {e}")))?;
+    let events = Arc::new(Mutex::new(RunEvents::default()));
+    let stdout_thread = child
+        .stdout
+        .take()
+        .map(|stdout| spawn_event_reader(stdout, events.clone()));
+    let stderr_thread = child
+        .stderr
+        .take()
+        .map(|stderr| spawn_stderr_reader(stderr, events.clone()));
+
+    let mut run = RunChild {
+        shard: shard.to_string(),
+        child,
+        events,
+        stdout_thread,
+        stderr_thread,
+        tick: None,
+    };
+    let deadline = Instant::now() + START_TIMEOUT;
+    let mut early: Option<ExitStatus> = None;
+    loop {
+        if run.server_pid().is_some() {
+            return Ok(run);
+        }
+        match run.child.try_wait() {
+            Ok(Some(status)) => {
+                early = Some(status);
+                break;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                stop_runs(std::slice::from_mut(&mut run), Duration::from_secs(3));
+                return Err(ApiError::internal(format!(
+                    "等待 dstjit run（{shard}）失败: {e}"
+                )));
+            }
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    if let Some(status) = early {
+        run.finish();
+        let tail = run.stderr_tail();
+        let suffix = if tail.is_empty() {
+            String::new()
+        } else {
+            format!("；stderr: {tail}")
+        };
+        let code = run.run_exit().or(status.code());
+        state.record_start_failure(shard, code, status.signal(), "start_failed");
+        if tail.contains("console channel") {
+            return Err(ApiError::conflict(tail));
+        }
+        return Err(ApiError::internal(format!(
+            "dstjit run（{shard}）在专服启动前退出（code={:?}, signal={:?}）{suffix}",
+            status.code(),
+            status.signal()
+        )));
+    }
+
+    // 超时：先停 run（它会清理 FIFO/子进程），再 join 读线程。
+    stop_runs(std::slice::from_mut(&mut run), Duration::from_secs(3));
+    let tail = run.stderr_tail();
+    let suffix = if tail.is_empty() {
+        String::new()
+    } else {
+        format!("；stderr: {tail}")
+    };
+    let code = run.run_exit();
+    let signal = if code.is_some() {
+        None
+    } else {
+        run.shard_exit().and_then(|exit| exit.signal)
+    };
+    state.record_start_failure(shard, code, signal, "start_timeout");
+    Err(ApiError::internal(format!(
+        "dstjit run（{shard}）{}s 内未报告 shard_started{suffix}",
+        START_TIMEOUT.as_secs()
+    )))
+}
+
+fn spawn_event_reader<R: Read + Send + 'static>(
+    reader: R,
+    events: Arc<Mutex<RunEvents>>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let reader = BufReader::new(reader);
+        for line in reader.lines().map_while(Result::ok) {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('{') {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let mut events = events.lock().unwrap_or_else(|e| e.into_inner());
+            match value.get("event").and_then(Value::as_str) {
+                Some("shard_started") => {
+                    events.server_pid = value
+                        .get("pid")
+                        .and_then(Value::as_u64)
+                        .map(|pid| pid as u32);
+                    events.vm = value
+                        .get("vm")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string);
+                }
+                Some("shard_exited") => {
+                    events.server_pid = None;
+                    events.shard_exit = Some(ShardExit {
+                        code: value
+                            .get("code")
+                            .and_then(Value::as_i64)
+                            .map(|code| code as i32),
+                        signal: value
+                            .get("signal")
+                            .and_then(Value::as_i64)
+                            .map(|signal| signal as i32),
+                    });
+                }
+                Some("run_exit") => {
+                    events.run_exit = value
+                        .get("code")
+                        .and_then(Value::as_i64)
+                        .map(|code| code as i32);
+                }
+                _ => {}
+            }
+        }
+    })
+}
+
+fn spawn_stderr_reader<R: Read + Send + 'static>(
+    reader: R,
+    events: Arc<Mutex<RunEvents>>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let reader = BufReader::new(reader);
+        for line in reader.lines().map_while(Result::ok) {
+            let mut events = events.lock().unwrap_or_else(|e| e.into_inner());
+            events.stderr_tail.push_back(line);
+            while events.stderr_tail.len() > STDERR_TAIL {
+                events.stderr_tail.pop_front();
+            }
+        }
+    })
+}
+
+fn stop_runs(runs: &mut [RunChild], timeout: Duration) {
+    let mut processes: Vec<&mut Child> = runs.iter_mut().map(|run| &mut run.child).collect();
+    let _ = crate::run::stop_children(&mut processes, true, timeout);
+    drop(processes);
+    for run in runs.iter_mut() {
+        run.finish();
+    }
 }
 
 fn pids_value(pids: &serde_json::Map<String, Value>) -> String {
