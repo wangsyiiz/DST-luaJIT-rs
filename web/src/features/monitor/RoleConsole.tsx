@@ -301,7 +301,7 @@ export function RoleConsole({
               description="换个中文名、英文名或 prefab 试试。"
             />
           ) : (
-            <div className="grid max-h-[52vh] grid-cols-[repeat(auto-fill,minmax(64px,1fr))] gap-1.5 overflow-y-auto p-0.5">
+            <div className="scroll-slim grid max-h-[52vh] grid-cols-[repeat(auto-fill,minmax(64px,1fr))] gap-1.5 overflow-y-auto p-0.5">
               {filteredItems.map((item) => (
                 <ItemTile
                   key={item.prefab}

@@ -212,7 +212,7 @@ export function MonitorPage() {
         }
       />
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4">
         <div className="monitor-grid scroll-slim grid h-full min-h-0 grid-cols-1 grid-rows-[minmax(240px,0.3797fr)_minmax(180px,0.2335fr)_172px_260px_minmax(240px,1fr)_minmax(200px,0.8fr)] gap-3 overflow-y-auto min-[1200px]:grid-cols-[minmax(120px,0.39fr)_minmax(0,0.91fr)_minmax(430px,0.75fr)] min-[1200px]:grid-rows-[minmax(240px,0.3797fr)_minmax(180px,0.2335fr)_minmax(248px,0.3868fr)] min-[1200px]:overflow-visible min-[1400px]:grid-cols-[minmax(120px,0.39fr)_minmax(0,0.91fr)_minmax(320px,0.7fr)_minmax(430px,0.45fr)]">
           <ToastOnChange
             message={state.error ? describeError(state.error) : null}
