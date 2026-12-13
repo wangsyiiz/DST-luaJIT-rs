@@ -2479,6 +2479,12 @@ fn dstjit_json_config_api_validates_paths_and_preserves_unknown_keys() {
     .unwrap();
     let (status, body) = serve.http("PUT", "/api/config", Some(&body));
     assert_eq!(status, 200, "{body}");
+    let write: Value = serde_json::from_str(&body).unwrap();
+    assert!(write["written"].is_array(), "{body}");
+    assert!(
+        write["backups"].is_array(),
+        "PUT /api/config 响应缺少 backups: {body}"
+    );
 
     let (status, body) = serve.http(
         "PUT",

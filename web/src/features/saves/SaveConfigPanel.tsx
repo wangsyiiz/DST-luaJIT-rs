@@ -53,7 +53,9 @@ export function SaveConfigPanel({
       setResult(response)
       setConfirmOpen(false)
       draft.reset()
-      toast.success(`已写入 ${response.written.length} 项${response.restart_required ? '，需要重启' : ''}`)
+      toast.success(
+        `已写入 ${(response.written ?? []).length} 项${response.restart_required ? '，需要重启' : ''}`,
+      )
       await queryClient.invalidateQueries({ queryKey: ['save-values', cluster, shard] })
     } catch (error) {
       setSaveError(describeError(error))

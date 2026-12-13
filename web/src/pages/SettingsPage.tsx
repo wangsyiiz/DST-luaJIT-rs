@@ -66,7 +66,7 @@ export function SettingsPage() {
       setResult(response)
       setConfirmOpen(false)
       draft.reset()
-      toast.success(`dstjit.json 已写入 ${response.written.length} 项`)
+      toast.success(`dstjit.json 已写入 ${(response.written ?? []).length} 项`)
       await queryClient.invalidateQueries({ queryKey: ['config'] })
     } catch (error) {
       setSaveError(describeError(error))
@@ -279,7 +279,7 @@ export function SettingsPage() {
               }
               subtitle="steamcmd / platform / ports / writable / signature / wrapper / disk"
             />
-            {config.data?.doctor && config.data.doctor.length > 0 ? (
+            {Array.isArray(config.data?.doctor) && config.data.doctor.length > 0 ? (
               <div className="divide-y divide-line">
                 {config.data.doctor.map((item) => (
                   <div key={item.name} className="flex items-start gap-3 px-3.5 py-2">

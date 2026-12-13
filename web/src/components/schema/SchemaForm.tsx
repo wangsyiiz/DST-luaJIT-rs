@@ -293,6 +293,8 @@ export function KeyValueEditor({
 }
 
 export function WriteResultPanel({ result }: { result: WriteResponse }) {
+  const written = result.written ?? []
+  const backups = result.backups ?? []
   return (
     <Card padded radius={8} className="!rounded-lg !px-3 !py-2.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -301,8 +303,8 @@ export function WriteResultPanel({ result }: { result: WriteResponse }) {
           <Badge tone="warn">重启后生效</Badge>
         ) : null}
         <span className="text-sm text-faint">
-          写入 {result.written.length} 项
-          {result.written.length > 0 ? `：${result.written.join(', ')}` : ''}
+          写入 {written.length} 项
+          {written.length > 0 ? `：${written.join(', ')}` : ''}
         </span>
       </div>
       {result.restart_required ? (
@@ -311,11 +313,11 @@ export function WriteResultPanel({ result }: { result: WriteResponse }) {
       <p className="mt-1 text-xs break-all text-faint">
         备份：<code className="font-mono">{result.backup ?? '（文件此前不存在，无备份）'}</code>
       </p>
-      {result.backups.length > 1 ? (
+      {backups.length > 1 ? (
         <details className="mt-1 text-xs text-faint">
-          <summary className="cursor-pointer">全部备份（{result.backups.length}）</summary>
+          <summary className="cursor-pointer">全部备份（{backups.length}）</summary>
           <ul className="mt-1 grid gap-0.5 font-mono">
-            {result.backups.map((path) => (
+            {backups.map((path) => (
               <li key={path} className="break-all">
                 {path}
               </li>
