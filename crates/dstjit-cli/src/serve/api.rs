@@ -13,7 +13,7 @@ use crate::serve::error::ApiError;
 use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
 use crate::serve::{
-    config_api, connect, console, items, mod_icons, mod_options, mods, players, plugins,
+    config_api, connect, console, items, mod_icons, mod_options, modqueue, mods, players, plugins,
     save_config, saves, scheduler, static_files, system, upload,
 };
 
@@ -32,6 +32,11 @@ pub fn router() -> StateRouter {
         .route("/api/mods", get(list_mods))
         .route("/api/mods/add", post(add_mod))
         .route("/api/mods/jobs/{job}", get(mod_job))
+        .route(
+            "/api/mods/queue",
+            get(mod_queue).post(enqueue_mods).delete(clear_mod_queue),
+        )
+        .route("/api/mods/queue/{id}", delete(cancel_mod_queue))
         .route("/api/mods/{id}/icon", get(mod_icon))
         .route("/api/mods/{id}", delete(delete_mod))
         .route("/api/saves", get(list_saves))
@@ -202,6 +207,29 @@ async fn mod_job(
     Path(job): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(mods::job(&state, &job)?))
+}
+
+async fn mod_queue(State(state): State<AppState>) -> Json<Value> {
+    Json(state.queue.snapshot())
+}
+
+async fn enqueue_mods(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let result = modqueue::enqueue_request(&state, &body)?;
+    Ok((StatusCode::ACCEPTED, Json(result)))
+}
+
+async fn cancel_mod_queue(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(modqueue::cancel_request(&state, &id)?))
+}
+
+async fn clear_mod_queue(State(state): State<AppState>) -> Json<Value> {
+    Json(modqueue::clear_request(&state))
 }
 
 async fn delete_mod(

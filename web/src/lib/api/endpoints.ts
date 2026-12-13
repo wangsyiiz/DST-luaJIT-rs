@@ -15,6 +15,9 @@ import type {
   MetricsResponse,
   ModDownloadJob,
   ModDownloadStart,
+  ModQueueEnqueueResponse,
+  ModQueueRequest,
+  ModQueueResponse,
   ModsResponse,
   PlayersResponse,
   PluginsResponse,
@@ -105,6 +108,25 @@ export const api = {
 
   modJob(job: string, signal?: AbortSignal) {
     return request<ModDownloadJob>('GET', `/api/mods/jobs/${encodeURIComponent(job)}`, { signal })
+  },
+
+  modQueue(signal?: AbortSignal) {
+    return request<ModQueueResponse>('GET', '/api/mods/queue', { signal })
+  },
+
+  enqueueMods(body: ModQueueRequest) {
+    return request<ModQueueEnqueueResponse>('POST', '/api/mods/queue', { body })
+  },
+
+  cancelModQueue(id: string) {
+    return request<{ ok: boolean; id: string; cancelled: boolean }>(
+      'DELETE',
+      `/api/mods/queue/${encodeURIComponent(id)}`,
+    )
+  },
+
+  clearModQueue() {
+    return request<{ ok: boolean; cleared: number }>('DELETE', '/api/mods/queue')
   },
 
   deleteMod(id: string, purgeOverrides: boolean, shard: string) {

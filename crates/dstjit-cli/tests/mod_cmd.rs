@@ -123,6 +123,29 @@ esac
     path
 }
 
+fn progress_steamcmd(root: &Path) -> PathBuf {
+    let path = root.join("progress-steamcmd");
+    let body = r#"dir=""
+id=""
+printf '%s\n' "$@" > "$ARGS_LOG"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    +force_install_dir) dir="$2"; shift 2 ;;
+    +workshop_download_item) id="$3"; shift 3 ;;
+    *) shift ;;
+  esac
+done
+printf 'Update state (0x61) downloading, progress: 12.3 (1234567 / 9876543)\n'
+printf 'Update state (0x61) downloading, progress: 100.0 (9876543 / 9876543)\r'
+mkdir -p "$dir/steamapps/workshop/content/322330/$id"
+printf 'name = "Progress Mod"\n' > "$dir/steamapps/workshop/content/322330/$id/modinfo.lua"
+printf 'data\n' > "$dir/steamapps/workshop/content/322330/$id/data.txt"
+"#;
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
 fn hidden_entries(dir: &Path, prefix: &str) -> Vec<String> {
     fs::read_dir(dir)
         .unwrap()
@@ -669,4 +692,146 @@ fn search_json_reports_local_and_missing_key_reason() {
     assert_eq!(local[0]["name"], "Test Mod");
     assert_eq!(value["workshop"], serde_json::Value::Null);
     assert_eq!(value["reason"], "no api key");
+}
+
+#[test]
+fn add_json_events_reports_progress_and_done() {
+    let temp = TempDir::new("events");
+    let server = fixture(&temp);
+    let fake = progress_steamcmd(&temp.0);
+    let args_log = temp.0.join("steamcmd-args.log");
+    let out = dstjit_env(
+        &[
+            "mod",
+            "add",
+            MODID,
+            "--dir",
+            server.to_str().unwrap(),
+            "--steamcmd",
+            fake.to_str().unwrap(),
+            "--json-events",
+        ],
+        &[("ARGS_LOG", args_log.to_str().unwrap())],
+    );
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+
+    let events: Vec<serde_json::Value> = stdout(&out)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("event json"))
+        .collect();
+    assert_eq!(events[0]["event"], "start");
+    assert_eq!(events[0]["id"], MODID);
+    let progress: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|event| event["event"] == "progress")
+        .collect();
+    assert_eq!(progress.len(), 2, "events={events:?}");
+    assert_eq!(progress[0]["percent"], 12.3);
+    assert_eq!(progress[0]["bytes"], 1234567);
+    assert_eq!(progress[0]["total"], 9876543);
+    assert!(events.iter().any(|event| event["event"] == "staged"));
+    let done = events
+        .iter()
+        .find(|event| event["event"] == "done")
+        .expect("done event");
+    assert_eq!(done["id"], MODID);
+    assert_eq!(done["files"], 2);
+    assert!(done["size_kb"].as_u64().is_some());
+    assert!(
+        server
+            .join("mods")
+            .join(MODID)
+            .join("modinfo.lua")
+            .is_file()
+    );
+    let args = fs::read_to_string(&args_log).unwrap();
+    assert!(!args.lines().any(|line| line == "validate"), "{args}");
+}
+
+#[test]
+fn update_json_events_passes_validate_and_is_rerunnable() {
+    let temp = TempDir::new("update");
+    let server = fixture(&temp);
+    let fake = progress_steamcmd(&temp.0);
+    let args_log = temp.0.join("steamcmd-args.log");
+    for run in 0..2 {
+        let out = dstjit_env(
+            &[
+                "mod",
+                "update",
+                MODID,
+                "--dir",
+                server.to_str().unwrap(),
+                "--steamcmd",
+                fake.to_str().unwrap(),
+                "--json-events",
+            ],
+            &[("ARGS_LOG", args_log.to_str().unwrap())],
+        );
+        assert_eq!(
+            code(&out),
+            0,
+            "run={run} stdout={}\nstderr={}",
+            stdout(&out),
+            stderr(&out)
+        );
+        assert!(
+            stdout(&out)
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .any(|event| event["event"] == "done"),
+            "stdout={}",
+            stdout(&out)
+        );
+    }
+    let args = fs::read_to_string(&args_log).unwrap();
+    assert!(args.lines().any(|line| line == "validate"), "{args}");
+}
+
+#[test]
+fn progress_without_total_has_null_percent() {
+    let temp = TempDir::new("nototal");
+    let server = fixture(&temp);
+    let fake = temp.0.join("no-total-steamcmd");
+    let body = r#"dir=""
+id=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    +force_install_dir) dir="$2"; shift 2 ;;
+    +workshop_download_item) id="$3"; shift 3 ;;
+    *) shift ;;
+  esac
+done
+printf 'Update state downloading, progress: 42.0 (1234 / unknown)\n'
+mkdir -p "$dir/steamapps/workshop/content/322330/$id"
+printf 'name = "No Total"\n' > "$dir/steamapps/workshop/content/322330/$id/modinfo.lua"
+"#;
+    fs::write(&fake, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = dstjit(&[
+        "mod",
+        "add",
+        MODID,
+        "--dir",
+        server.to_str().unwrap(),
+        "--steamcmd",
+        fake.to_str().unwrap(),
+        "--json-events",
+    ]);
+    assert_eq!(code(&out), 0, "stderr={}", stderr(&out));
+    let progress = stdout(&out)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|event| event["event"] == "progress")
+        .expect("progress event");
+    assert_eq!(progress["percent"], serde_json::Value::Null);
+    assert_eq!(progress["bytes"], 1234);
+    assert_eq!(progress["total"], serde_json::Value::Null);
 }

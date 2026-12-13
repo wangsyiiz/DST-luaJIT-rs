@@ -656,6 +656,7 @@ mod tests {
             log_level: "info".into(),
             signatures: None,
             sentinel_dir: PathBuf::from("/tmp/dstjit-test"),
+            mods_queue: Default::default(),
         }
     }
 

@@ -15,7 +15,7 @@ log = "0.4.35"
 png = "0.17"
 serde_json = "1.0.157"
 sha2 = "0.10.9"
-tokio = { version = "1.54", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1.54", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 dstjit-common = { workspace = true }

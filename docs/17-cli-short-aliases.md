@@ -28,7 +28,8 @@ engine:      -b=--bin -j=--ref-json -s=--ref-so -c=--clues -o=--out
 exports:     -b=--bin
 reset-sentinel: -d=--dir -c=--config
 plan:        -d=--db -b=--base
-mod add:     -d=--dir -c=--cluster -e=--enable -s=--shard -t=--steamcmd -j=--json
+mod add:     -d=--dir -c=--cluster -e=--enable -s=--shard -t=--steamcmd -j=--json -J=--json-events
+mod update:  -d=--dir -c=--cluster -e=--enable -s=--shard -t=--steamcmd -j=--json -J=--json-events
 mod list:    -d=--dir -c=--cluster -j=--json
 mod remove:  -d=--dir -p=--purge-overrides -s=--shard -j=--json
 mod search:  -l=--local-only -a=--api-key -j=--json

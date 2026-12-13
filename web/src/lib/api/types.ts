@@ -177,6 +177,46 @@ export type ModDownloadJob = {
   error: string | null
 }
 
+export type ModQueueAction = 'download' | 'update'
+
+export type ModQueueRunning = {
+  id: string
+  action: ModQueueAction
+  percent: number | null
+  started_at: number
+  last_progress_at: number
+  deadline: number | null
+}
+
+export type ModQueuePending = {
+  id: string
+  action: ModQueueAction
+}
+
+export type ModQueueRecent = {
+  id: string
+  action: ModQueueAction
+  state: 'succeeded' | 'failed'
+  error: string | null
+  ended_at: number
+}
+
+export type ModQueueResponse = {
+  running: ModQueueRunning | null
+  pending: ModQueuePending[]
+  recent: ModQueueRecent[]
+  stats: { done: number; failed: number }
+}
+
+export type ModQueueEnqueueResponse = {
+  queued: number
+  pending: number
+}
+
+export type ModQueueRequest =
+  | { action: ModQueueAction; ids: string[] }
+  | { action: ModQueueAction; all: true }
+
 export type SaveShard = {
   name: string
   is_master: boolean

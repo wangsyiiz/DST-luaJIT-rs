@@ -24,6 +24,43 @@ pub struct Config {
     pub log_level: String,
     pub signatures: Option<PathBuf>,
     pub sentinel_dir: PathBuf,
+    /// 模组下载/更新队列参数（`dstjit.json` 的 `mods_queue` 段）。
+    pub mods_queue: ModsQueueConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModsQueueConfig {
+    /// 同时进行的下载/更新任务数（1..=4）。
+    pub max_parallel: u32,
+    /// 失败/超时后的额外重试次数（0..=3）。
+    pub retry: u32,
+    /// 两次进度事件之间允许的最长静默秒数。
+    pub idle_timeout_s: u64,
+    /// 单任务总时长上限（0 = 不限）。
+    pub max_duration_s: u64,
+    /// 取任务顺序：fifo | lifo。
+    pub order: String,
+    /// update 是否交给 `dstjit mod update`（带 validate）。
+    pub validate_on_update: bool,
+    /// 待办队列是否落盘。
+    pub persist: bool,
+    /// 失败后是否保留 staging 现场。
+    pub keep_failed_staging: bool,
+}
+
+impl Default for ModsQueueConfig {
+    fn default() -> Self {
+        Self {
+            max_parallel: 1,
+            retry: 1,
+            idle_timeout_s: 300,
+            max_duration_s: 3600,
+            order: "fifo".into(),
+            validate_on_update: true,
+            persist: true,
+            keep_failed_staging: true,
+        }
+    }
 }
 
 impl Default for Config {
@@ -38,6 +75,7 @@ impl Default for Config {
             log_level: "info".into(),
             signatures: None,
             sentinel_dir: PathBuf::from("./unsafedata"),
+            mods_queue: ModsQueueConfig::default(),
         }
     }
 }
@@ -51,7 +89,7 @@ impl Config {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "-".into());
         format!(
-            "config: lua_vm_type={} disable_jit_when_server={} disable_game_scripts_zip={} tick_probe={} relocations={} fail_safe={} sentinel_dir={} log_level={} signatures={signatures}",
+            "config: lua_vm_type={} disable_jit_when_server={} disable_game_scripts_zip={} tick_probe={} relocations={} fail_safe={} sentinel_dir={} log_level={} signatures={signatures} mods_queue={}/{}",
             self.lua_vm_type.as_str(),
             self.disable_jit_when_server,
             self.disable_game_scripts_zip,
@@ -60,6 +98,8 @@ impl Config {
             fail_safe_str(self.fail_safe),
             self.sentinel_dir.display(),
             self.log_level,
+            self.mods_queue.max_parallel,
+            self.mods_queue.retry,
         )
     }
 
@@ -265,8 +305,87 @@ fn parse_text(text: &str, path: &Path) -> Loaded {
         )),
     }
 
+    // 可选段：缺省用内置默认值，兼容旧配置。
+    match object.get("mods_queue") {
+        None => {}
+        Some(Value::Object(map)) => parse_mods_queue(map, &mut config.mods_queue, &mut errors),
+        Some(other) => errors.push(format!("invalid mods_queue={other} (expected object)")),
+    }
+
     resolve(&mut config);
     Loaded { config, errors }
+}
+
+fn parse_mods_queue(
+    map: &serde_json::Map<String, Value>,
+    queue: &mut ModsQueueConfig,
+    errors: &mut Vec<String>,
+) {
+    if let Some(value) = map.get("max_parallel") {
+        match value.as_u64() {
+            Some(raw) if (1..=4).contains(&raw) => queue.max_parallel = raw as u32,
+            _ => errors.push(format!(
+                "invalid mods_queue.max_parallel={value} (expected integer 1..=4)"
+            )),
+        }
+    }
+    if let Some(value) = map.get("retry") {
+        match value.as_u64() {
+            Some(raw) if raw <= 3 => queue.retry = raw as u32,
+            _ => errors.push(format!(
+                "invalid mods_queue.retry={value} (expected integer 0..=3)"
+            )),
+        }
+    }
+    if let Some(value) = map.get("idle_timeout_s") {
+        match value.as_u64() {
+            Some(raw) if raw >= 1 => queue.idle_timeout_s = raw,
+            _ => errors.push(format!(
+                "invalid mods_queue.idle_timeout_s={value} (expected integer >= 1)"
+            )),
+        }
+    }
+    if let Some(value) = map.get("max_duration_s") {
+        match value.as_u64() {
+            Some(raw) => queue.max_duration_s = raw,
+            None => errors.push(format!(
+                "invalid mods_queue.max_duration_s={value} (expected integer >= 0)"
+            )),
+        }
+    }
+    if let Some(value) = map.get("order") {
+        match value.as_str() {
+            Some("fifo") => queue.order = "fifo".into(),
+            Some("lifo") => queue.order = "lifo".into(),
+            _ => errors.push(format!(
+                "invalid mods_queue.order={value} (expected fifo|lifo)"
+            )),
+        }
+    }
+    if let Some(value) = map.get("validate_on_update") {
+        match value.as_bool() {
+            Some(raw) => queue.validate_on_update = raw,
+            None => errors.push(format!(
+                "invalid mods_queue.validate_on_update={value} (expected bool)"
+            )),
+        }
+    }
+    if let Some(value) = map.get("persist") {
+        match value.as_bool() {
+            Some(raw) => queue.persist = raw,
+            None => errors.push(format!(
+                "invalid mods_queue.persist={value} (expected bool)"
+            )),
+        }
+    }
+    if let Some(value) = map.get("keep_failed_staging") {
+        match value.as_bool() {
+            Some(raw) => queue.keep_failed_staging = raw,
+            None => errors.push(format!(
+                "invalid mods_queue.keep_failed_staging={value} (expected bool)"
+            )),
+        }
+    }
 }
 
 fn resolve(config: &mut Config) {
@@ -291,6 +410,7 @@ fn absolutize(path: PathBuf) -> PathBuf {
 pub enum UiKind {
     Bool,
     Str,
+    Int,
     Enum,
     Map,
 }
@@ -300,6 +420,7 @@ impl UiKind {
         match self {
             Self::Bool => "bool",
             Self::Str => "string",
+            Self::Int => "int",
             Self::Enum => "enum",
             Self::Map => "map",
         }
@@ -426,6 +547,78 @@ pub const UI_FIELDS: &[UiField] = &[
         help: "文件名 → 文件名 的 Lua 文件替换表",
         path: false,
     },
+    UiField {
+        key: "mods_queue.max_parallel",
+        kind: UiKind::Int,
+        default: "1",
+        options: &[],
+        label: "模组并发数",
+        help: "同时进行的模组下载/更新任务数（1–4）",
+        path: false,
+    },
+    UiField {
+        key: "mods_queue.retry",
+        kind: UiKind::Int,
+        default: "1",
+        options: &[],
+        label: "模组重试次数",
+        help: "失败或超时后的额外重试次数（0–3，默认 1 即最多跑两遍）",
+        path: false,
+    },
+    UiField {
+        key: "mods_queue.idle_timeout_s",
+        kind: UiKind::Int,
+        default: "300",
+        options: &[],
+        label: "模组静默超时",
+        help: "两次进度事件之间允许的最长静默秒数，超时算一次失败",
+        path: false,
+    },
+    UiField {
+        key: "mods_queue.max_duration_s",
+        kind: UiKind::Int,
+        default: "3600",
+        options: &[],
+        label: "模组总时长上限",
+        help: "单任务总时长兜底上限（秒，0 = 不限）",
+        path: false,
+    },
+    UiField {
+        key: "mods_queue.order",
+        kind: UiKind::Enum,
+        default: "fifo",
+        options: &["fifo", "lifo"],
+        label: "模组队列顺序",
+        help: "fifo（先入先出）或 lifo（后入先出）",
+        path: false,
+    },
+    UiField {
+        key: "mods_queue.validate_on_update",
+        kind: UiKind::Bool,
+        default: "true",
+        options: &[],
+        label: "更新时校验文件",
+        help: "模组更新调用 `dstjit mod update`（steamcmd 加 validate）",
+        path: false,
+    },
+    UiField {
+        key: "mods_queue.persist",
+        kind: UiKind::Bool,
+        default: "true",
+        options: &[],
+        label: "持久化模组队列",
+        help: "待办队列写入 modqueue.json，serve 重启后保留",
+        path: false,
+    },
+    UiField {
+        key: "mods_queue.keep_failed_staging",
+        kind: UiKind::Bool,
+        default: "true",
+        options: &[],
+        label: "保留失败现场",
+        help: "失败后保留 staging 目录，便于排查",
+        path: false,
+    },
 ];
 
 pub fn ui_default(field: &UiField, server_dir: &Path, saves_root: &Path, lib_dir: &Path) -> Value {
@@ -436,9 +629,21 @@ pub fn ui_default(field: &UiField, server_dir: &Path, saves_root: &Path, lib_dir
         "sentinel_dir" => json!(lib_dir.to_string_lossy()),
         _ => match field.kind {
             UiKind::Bool => json!(field.default.eq_ignore_ascii_case("true")),
+            UiKind::Int => json!(field.default.parse::<i64>().unwrap_or(0)),
             UiKind::Map => json!({}),
             _ => json!(field.default),
         },
+    }
+}
+
+/// 整数型 UI 字段的取值范围（schema / 后端校验共用）。
+pub fn ui_int_range(key: &str) -> Option<(i64, i64)> {
+    match key {
+        "mods_queue.max_parallel" => Some((1, 4)),
+        "mods_queue.retry" => Some((0, 3)),
+        "mods_queue.idle_timeout_s" => Some((1, 86_400)),
+        "mods_queue.max_duration_s" => Some((0, 604_800)),
+        _ => None,
     }
 }
 
@@ -605,6 +810,114 @@ mod tests {
                 .iter()
                 .any(|error| error.contains("invalid tick_probe"))
         );
+    }
+
+    #[test]
+    fn mods_queue_defaults_and_overrides() {
+        let loaded = parse_text(
+            r#"{"lua_vm_type":"jit","disable_jit_when_server":false,"fail_safe":"run_game_and_log_error","log_level":"info","signatures":"sig.json","sentinel_dir":"/tmp/x"}"#,
+            Path::new("test.json"),
+        );
+        assert_eq!(loaded.config.mods_queue, ModsQueueConfig::default());
+
+        let loaded = parse_text(
+            r#"{
+                "lua_vm_type": "jit",
+                "disable_jit_when_server": false,
+                "fail_safe": "run_game_and_log_error",
+                "log_level": "info",
+                "signatures": "sig.json",
+                "sentinel_dir": "/tmp/x",
+                "mods_queue": {
+                    "max_parallel": 2,
+                    "retry": 0,
+                    "idle_timeout_s": 1,
+                    "max_duration_s": 5,
+                    "order": "lifo",
+                    "validate_on_update": false,
+                    "persist": false,
+                    "keep_failed_staging": false
+                }
+            }"#,
+            Path::new("test.json"),
+        );
+        assert_eq!(
+            loaded.config.mods_queue,
+            ModsQueueConfig {
+                max_parallel: 2,
+                retry: 0,
+                idle_timeout_s: 1,
+                max_duration_s: 5,
+                order: "lifo".into(),
+                validate_on_update: false,
+                persist: false,
+                keep_failed_staging: false,
+            }
+        );
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+
+    #[test]
+    fn mods_queue_invalid_values_fall_back() {
+        let loaded = parse_text(
+            r#"{
+                "lua_vm_type": "jit",
+                "disable_jit_when_server": false,
+                "fail_safe": "run_game_and_log_error",
+                "log_level": "info",
+                "signatures": "sig.json",
+                "sentinel_dir": "/tmp/x",
+                "mods_queue": { "max_parallel": 9, "retry": 4, "order": "random" }
+            }"#,
+            Path::new("test.json"),
+        );
+        assert_eq!(loaded.config.mods_queue, ModsQueueConfig::default());
+        let reasons = loaded.errors.join("; ");
+        assert!(
+            reasons.contains("invalid mods_queue.max_parallel"),
+            "{reasons}"
+        );
+        assert!(reasons.contains("invalid mods_queue.retry"), "{reasons}");
+        assert!(reasons.contains("invalid mods_queue.order"), "{reasons}");
+    }
+
+    #[test]
+    fn queue_ui_fields_have_defaults_and_ranges() {
+        let keys = [
+            "mods_queue.max_parallel",
+            "mods_queue.retry",
+            "mods_queue.idle_timeout_s",
+            "mods_queue.max_duration_s",
+            "mods_queue.order",
+            "mods_queue.validate_on_update",
+            "mods_queue.persist",
+            "mods_queue.keep_failed_staging",
+        ];
+        for key in keys {
+            let field = UI_FIELDS
+                .iter()
+                .find(|field| field.key == key)
+                .unwrap_or_else(|| panic!("missing {key}"));
+            let value = ui_default(
+                field,
+                Path::new("/srv"),
+                Path::new("/saves"),
+                Path::new("/lib"),
+            );
+            assert!(!value.is_null(), "{key}");
+        }
+        assert_eq!(ui_int_range("mods_queue.max_parallel"), Some((1, 4)));
+        assert_eq!(ui_int_range("mods_queue.retry"), Some((0, 3)));
+        let idle = UI_FIELDS
+            .iter()
+            .find(|field| field.key == "mods_queue.idle_timeout_s")
+            .unwrap();
+        assert_eq!(idle.default, "300");
+        let max = UI_FIELDS
+            .iter()
+            .find(|field| field.key == "mods_queue.max_duration_s")
+            .unwrap();
+        assert_eq!(max.default, "3600");
     }
 
     #[test]

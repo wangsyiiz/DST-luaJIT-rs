@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::cluster::Cluster;
+use crate::serve::modqueue::ModQueue;
 use crate::serve::mods::ModJobs;
 use crate::serve::tick::TickStore;
 
@@ -26,6 +27,8 @@ pub struct ConsoleState {
     pub scheduler: Arc<crate::serve::scheduler::Scheduler>,
     /// 模组下载任务（`dstjit mod add` 子进程）。
     pub mod_jobs: ModJobs,
+    /// 模组下载/更新队列。
+    pub queue: Arc<ModQueue>,
     /// 存档根目录（`Cluster_*` 所在目录）。
     pub saves_root: PathBuf,
     /// 对外公布的连接 IP（可空，空则自动探测）。
@@ -250,6 +253,7 @@ impl ConsoleState {
         tick_history: usize,
     ) -> Self {
         Self {
+            queue: Arc::new(ModQueue::new(&dir)),
             dir,
             scheduler,
             mod_jobs: ModJobs::new(),

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTheme } from '../app/theme-context'
 import { useMediaQuery } from '../lib/useMediaQuery'
 import {
+  ChevronDownIcon,
   DownloadIcon,
   PuzzleIcon,
   RefreshIcon,
@@ -23,6 +24,7 @@ import { api } from '../lib/api/endpoints'
 import { describeError } from '../lib/api/client'
 import type { ModRecord } from '../lib/api/types'
 import { downloadMod } from '../lib/modDownloads'
+import { queueEntryFor, useModQueue } from '../lib/useModQueue'
 import { useDebouncedValue } from '../lib/useDebouncedValue'
 import { formatKB } from '../lib/format'
 import SwipeRow from '../components/rb/SwipeRow/SwipeRow'
@@ -42,7 +44,8 @@ export function ModsPage() {
   const [deleting, setDeleting] = useState<ModRecord | null>(null)
   const [purge, setPurge] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
-  const [downloadingId, setDownloadingId] = useState<string | null>(null)
+  const [queueOpen, setQueueOpen] = useState(false)
+  const queue = useModQueue()
 
   const accent = theme.mode === 'dark' ? '#dedede' : '#171717'
   const debouncedSearch = useDebouncedValue(search, 250).trim().toLowerCase()
@@ -83,15 +86,9 @@ export function ModsPage() {
     onError: (error) => setDeleteError(describeError(error)),
   })
 
-  const download = useMutation({
-    mutationFn: (mod: ModRecord) => downloadMod(mod.id),
-    onMutate: (mod) => setDownloadingId(mod.id),
-    onSuccess: async (_job, mod) => {
-      toast.success(`已下载 ${mod.name || mod.id}`)
-      await queryClient.invalidateQueries({ queryKey: ['mods'] })
-    },
-    onError: (error) => toast.error(`下载失败：${describeError(error)}`),
-    onSettled: () => setDownloadingId(null),
+  const enqueue = useMutation({
+    mutationFn: (body: Parameters<typeof api.enqueueMods>[0]) => api.enqueueMods(body),
+    onError: (error) => toast.error(`入队失败：${describeError(error)}`),
   })
 
   function submitAdd() {
@@ -110,9 +107,44 @@ export function ModsPage() {
         title="模组"
         description="mods/ 目录、dedicated_server_mods_setup.lua 与各 shard 的 modoverrides.lua。"
         actions={
-          <IconButton label="刷新模组列表" onClick={() => void mods.refetch()}>
-            <RefreshIcon size={14} />
-          </IconButton>
+          <>
+            <div className="relative">
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<DownloadIcon size={13} />}
+                onClick={() => setQueueOpen((open) => !open)}
+              >
+                队列
+                <ChevronDownIcon size={12} />
+              </Button>
+              {queueOpen ? (
+                <div className="absolute top-full right-0 z-20 mt-1 w-36 overflow-hidden rounded-lg border border-line bg-surface py-1 shadow-xl">
+                  {(
+                    [
+                      ['update', '更新所有模组'],
+                      ['download', '下载所有模组'],
+                    ] as const
+                  ).map(([action, label]) => (
+                    <button
+                      key={action}
+                      type="button"
+                      className="block w-full px-3 py-1.5 text-left text-sm text-ink hover:bg-hover/35"
+                      onClick={() => {
+                        setQueueOpen(false)
+                        enqueue.mutate({ action, all: true })
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <IconButton label="刷新模组列表" onClick={() => void mods.refetch()}>
+              <RefreshIcon size={14} />
+            </IconButton>
+          </>
         }
       />
 
@@ -224,8 +256,22 @@ export function ModsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
-                    {list.map((mod) => (
-                      <tr key={mod.id} className="hover:bg-hover/25">
+                    {list.map((mod) => {
+                      const entry = queueEntryFor(queue.data, mod.id)
+                      const percent = entry?.state === 'running' ? entry.percent : null
+                      const running = entry?.state === 'running'
+                      return (
+                      <tr
+                        key={mod.id}
+                        className="hover:bg-hover/25"
+                        style={
+                          percent !== null && percent !== undefined
+                            ? {
+                                background: `linear-gradient(to right, color-mix(in srgb, var(--accent) 12%, transparent) ${percent}%, transparent ${percent}%)`,
+                              }
+                            : undefined
+                        }
+                      >
                         <td className="px-3 py-2 font-mono text-xs text-muted">{mod.id}</td>
                         <td className="max-w-[220px] truncate px-3 py-2 text-ink" title={mod.name}>
                           {mod.name || <span className="text-faint">（modinfo 未给名字）</span>}
@@ -242,11 +288,25 @@ export function ModsPage() {
                               size="sm"
                               variant="secondary"
                               icon={<DownloadIcon size={13} />}
-                              loading={downloadingId === mod.id}
-                              disabled={mod.installed || downloadingId !== null}
-                              onClick={() => download.mutate(mod)}
+                              loading={running && entry?.action === 'download' && percent === null}
+                              disabled={
+                                mod.installed ||
+                                (entry !== null && entry.state === 'pending') ||
+                                (running && entry?.action === 'download')
+                              }
+                              onClick={() =>
+                                enqueue.mutate({ action: 'download', ids: [mod.id] })
+                              }
                             >
-                              {mod.installed ? '已下载' : '下载'}
+                              {mod.installed
+                                ? '已下载'
+                                : running && entry?.action === 'download'
+                                  ? percent === null
+                                    ? '下载…'
+                                    : `下载 ${Math.round(percent)}%`
+                                  : entry?.state === 'pending'
+                                    ? '排队中'
+                                    : '下载'}
                             </Button>
                             <Button
                               size="sm"
@@ -263,13 +323,17 @@ export function ModsPage() {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
             ) : (
               <div className="divide-y divide-line">
-                {list.map((mod) => (
+                {list.map((mod) => {
+                  const entry = queueEntryFor(queue.data, mod.id)
+                  const percent = entry?.state === 'running' ? entry.percent : null
+                  return (
                   <SwipeRow
                     key={mod.id}
                     className="rb-swipe-row"
@@ -279,7 +343,14 @@ export function ModsPage() {
                         : [
                             {
                               id: 'download',
-                              label: '下载',
+                              label:
+                                entry?.state === 'running'
+                                  ? percent === null
+                                    ? '下载…'
+                                    : `下载 ${Math.round(percent ?? 0)}%`
+                                  : entry?.state === 'pending'
+                                    ? '排队中'
+                                    : '下载',
                               icon: <DownloadIcon size={16} />,
                               color: accent,
                             },
@@ -299,7 +370,8 @@ export function ModsPage() {
                     radius={10}
                     fullSwipe={false}
                     onAction={(action) => {
-                      if (action.id === 'download') download.mutate(mod)
+                      if (action.id === 'download')
+                        enqueue.mutate({ action: 'download', ids: [mod.id] })
                       else {
                         setDeleting(mod)
                         setPurge(false)
@@ -307,7 +379,16 @@ export function ModsPage() {
                       }
                     }}
                   >
-                    <div className="min-w-0 flex-1 py-1">
+                    <div
+                      className="relative min-w-0 flex-1 py-1"
+                      style={
+                        percent !== null && percent !== undefined
+                          ? {
+                              background: `linear-gradient(to right, color-mix(in srgb, var(--accent) 12%, transparent) ${percent}%, transparent ${percent}%)`,
+                            }
+                          : undefined
+                      }
+                    >
                       <div className="flex items-center gap-2">
                         <span className="truncate text-sm font-semibold text-ink">
                           {mod.name || '（无名字）'}
@@ -321,7 +402,8 @@ export function ModsPage() {
                       </p>
                     </div>
                   </SwipeRow>
-                ))}
+                  )
+                })}
               </div>
             )}
           </Card>
