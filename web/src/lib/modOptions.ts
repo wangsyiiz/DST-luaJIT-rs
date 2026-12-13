@@ -60,12 +60,12 @@ export function normalizeModOptions(mod: SaveMod): NormalizedOption[] {
     const label = typeof option.label === 'string' ? option.label : ''
     const title = label.trim()
     // 判定顺序：name=="Title" → 单条空选项占位 → 其它空条目 → 普通字段。
-    // Title 条目无论 label 是否为空都是分隔线（空 label 渲染无文字分隔线）；
-    // 通用占位项有 label 才当标题，无 label 直接跳过。
+    // Title 与通用占位项都只在 label 非空时作为带标题分隔线，空 label 直接跳过。
     const isTitle = name.trim() === 'Title'
-    const divider = isTitle || isEmptyPlaceholder(option)
-    if (!divider && label.trim() === '' && name.trim() === '') return []
-    if (divider && !isTitle && title === '') return []
+    const placeholder = isTitle || isEmptyPlaceholder(option)
+    if (!placeholder && title === '' && name.trim() === '') return []
+    if (placeholder && title === '') return []
+    const divider = placeholder
     return [
       {
         ...option,
