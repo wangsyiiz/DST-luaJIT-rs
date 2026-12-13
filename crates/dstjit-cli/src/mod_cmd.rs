@@ -8,7 +8,6 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
@@ -78,20 +77,23 @@ pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
 
     let source = find_local_content(&dir, &modid);
     let mut download = "none";
+    let mut download_staging: Option<PathBuf> = None;
     let installed = if let Some(source) = source {
         download = "local-cache";
         if !opts.json {
             println!("download=local-cache source={}", source.display());
         }
-        install_content(&source, &mods.join(&modid))?;
+        install_content(&source, &mods.join(&modid), &modid)?;
         true
     } else if let Some(steamcmd) = steam::resolve_steamcmd(opts.steamcmd.as_deref()) {
         download = "steamcmd";
         if !opts.json {
             println!("download=steamcmd path={}", steamcmd.display());
         }
-        let source = download_with_steamcmd(&dir, &modid, &steamcmd, &log)?;
-        install_content(&source, &mods.join(&modid))?;
+        let staging = mods.join(format!(".download-{modid}-{}", std::process::id()));
+        let source = download_with_steamcmd(&dir, &modid, &steamcmd, &staging, &log)?;
+        install_content(&source, &mods.join(&modid), &modid)?;
+        download_staging = Some(staging);
         true
     } else {
         if opts.steamcmd.is_some() {
@@ -122,6 +124,9 @@ pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
     }
 
     update_setup(&mods, &modid, true)?;
+    if let Some(staging) = download_staging {
+        let _ = fs::remove_dir_all(&staging);
+    }
     let mut enabled = Vec::new();
     if let Some(targets) = enable_targets {
         for shard in targets {
@@ -404,6 +409,12 @@ pub(crate) fn update_setup(mods: &Path, modid: &str, add: bool) -> Result<(), Cl
 }
 
 fn find_local_content(dir: &Path, modid: &str) -> Option<PathBuf> {
+    local_content_candidates(dir, modid)
+        .into_iter()
+        .find(|path| path.is_dir())
+}
+
+fn local_content_candidates(dir: &Path, modid: &str) -> Vec<PathBuf> {
     let mut candidates = vec![dir.join("steamapps/workshop/content/322330").join(modid)];
     if let Some(home) = std::env::var_os("HOME") {
         let home = PathBuf::from(home);
@@ -412,23 +423,23 @@ fn find_local_content(dir: &Path, modid: &str) -> Option<PathBuf> {
         )));
         candidates.push(home.join(format!("Steam/steamapps/workshop/content/322330/{modid}")));
     }
-    candidates.into_iter().find(|path| path.is_dir())
+    candidates
 }
 
 fn download_with_steamcmd(
     dir: &Path,
     modid: &str,
     steamcmd: &Path,
+    staging: &Path,
     log: &CliLog,
 ) -> Result<PathBuf, CliError> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let _ = stamp;
+    let _ = fs::remove_dir_all(staging);
+    fs::create_dir_all(staging).map_err(|e| {
+        CliError::install(format!("无法创建下载暂存目录 {}: {e}", staging.display()))
+    })?;
     let output = Command::new(steamcmd)
         .arg("+force_install_dir")
-        .arg(dir)
+        .arg(staging)
         .arg("+login")
         .arg("anonymous")
         .arg("+workshop_download_item")
@@ -447,15 +458,25 @@ fn download_with_steamcmd(
             output.status.code()
         )));
     }
-    if let Some(found) = find_local_content(dir, modid) {
+    // steamcmd 实际布局：正常落在 <force_install_dir>/steamapps/workshop/content/322330/<id>；
+    // 部分版本/参数下会直接落在 <force_install_dir>/<id>。最后再兼容已有本地缓存。
+    let mut candidates = vec![
+        staging
+            .join("steamapps/workshop/content/322330")
+            .join(modid),
+        staging.join(modid),
+    ];
+    candidates.extend(local_content_candidates(dir, modid));
+    if let Some(found) = candidates.into_iter().find(|path| path.is_dir()) {
         return Ok(found);
     }
     Err(CliError::install(format!(
-        "steamcmd 报告成功但找不到 322330/{modid} 的下载内容"
+        "steamcmd 报告成功但找不到 322330/{modid} 的下载内容，staging={}",
+        staging.display()
     )))
 }
 
-fn install_content(source: &Path, dest: &Path) -> Result<(), CliError> {
+fn install_content(source: &Path, dest: &Path, modid: &str) -> Result<(), CliError> {
     if source == dest {
         return Ok(());
     }
@@ -477,6 +498,12 @@ fn install_content(source: &Path, dest: &Path) -> Result<(), CliError> {
         ))
     })?;
     if !staging.join("modinfo.lua").is_file() {
+        if has_legacy_bin(&staging) {
+            return Err(CliError::install(format!(
+                "该工坊条目是 legacy 单文件包，当前不支持自动安装（需解包/手动处理）: id={modid} staging={}",
+                staging.display()
+            )));
+        }
         return Err(CliError::install(format!(
             "下载内容缺 modinfo.lua，保留现场: {}",
             staging.display()
@@ -499,6 +526,15 @@ fn install_content(source: &Path, dest: &Path) -> Result<(), CliError> {
         fs::rename(&staging, dest)?;
     }
     Ok(())
+}
+
+fn has_legacy_bin(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|entry| entry.file_name().to_string_lossy().ends_with("_legacy.bin"))
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
