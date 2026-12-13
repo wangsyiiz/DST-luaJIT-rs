@@ -90,6 +90,7 @@ dstjit mod remove 123456 --dir /srv/dst --purge-overrides --shard all
 dstjit mod search test --dir /srv/dst
 dstjit mod search test --dir /srv/dst --local-only
 dstjit mod search test --dir /srv/dst --api-key "$STEAM_API_KEY"
+dstjit mod search test --dir /srv/dst --json
 ```
 
 行为：
@@ -102,9 +103,10 @@ dstjit mod search test --dir /srv/dst --api-key "$STEAM_API_KEY"
   - 下载/复制后必须有 `modinfo.lua`，否则退出 5 并保留 staging 现场；
   - setup 追加 `ServerModSetup("<id>")`，已存在不重复。
 - `list`：本地 `<mods>/<id>` + 每个 shard `modoverrides.lua` 的启用状态；
-  `--json` 输出 `modid/name/size/shards`。
+  `--json` 输出 `{"mods":[{id,name,installed,size_kb,enabled,configuration_options}],"setup":[...]}`。
 - `remove`：删除 `<mods>/<id>` 与 setup 中该 id 的登记（幂等）；不 purge 时只警告覆盖文件
   仍引用该 mod；`--purge-overrides` 按选中 shard 删除覆盖条目并写 `.bak`。
+  `--json` 输出 `{id,removed_files,setup_removed,overrides_removed,purge_overrides,errors}`。
 - `search`：默认只搜本地（modid 前缀 + `modinfo.lua` name 关键字）；没有 key 时明确打印
   `只能搜本地（未提供 STEAM_API_KEY）`。有 key 且未加 `--local-only` 时调用
   `IPublishedFileService/QueryFiles`（appid 322330），结果标 `source=steam`；

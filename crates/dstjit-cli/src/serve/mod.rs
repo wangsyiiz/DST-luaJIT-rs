@@ -11,7 +11,6 @@ mod error;
 mod files;
 mod ini;
 mod items;
-mod lua_value;
 mod metrics;
 mod mod_icons;
 mod mod_meta;

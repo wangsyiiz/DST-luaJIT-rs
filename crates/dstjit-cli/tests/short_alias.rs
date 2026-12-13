@@ -279,6 +279,7 @@ fn every_subcommand_alias_matches_long_form() {
         (
             vec![
                 "cmd", "hi", "-d", s_str, "-c", "C", "-s", "master", "-w", "-t", "100ms", "-r",
+                "-j",
             ],
             vec![
                 "cmd",
@@ -293,6 +294,7 @@ fn every_subcommand_alias_matches_long_form() {
                 "--timeout",
                 "100ms",
                 "--strict",
+                "--json",
             ],
         ),
     ];
@@ -346,7 +348,9 @@ fn mod_aliases_match_long_form() {
         &["mod", "list", "--dir", s_str, "--cluster", "C", "--json"],
     );
     assert_equivalent(
-        &["mod", "remove", "999999", "-d", s_str, "-p", "-s", "all"],
+        &[
+            "mod", "remove", "999999", "-d", s_str, "-p", "-s", "all", "-j",
+        ],
         &[
             "mod",
             "remove",
@@ -356,10 +360,11 @@ fn mod_aliases_match_long_form() {
             "--purge-overrides",
             "--shard",
             "all",
+            "--json",
         ],
     );
     assert_equivalent(
-        &["mod", "search", "alias", "-l", "-a", "unused"],
+        &["mod", "search", "alias", "-l", "-a", "unused", "-j"],
         &[
             "mod",
             "search",
@@ -367,6 +372,7 @@ fn mod_aliases_match_long_form() {
             "--local-only",
             "--api-key",
             "unused",
+            "--json",
         ],
     );
 }

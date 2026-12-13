@@ -212,13 +212,31 @@ fn add_enable_list_remove_purge() {
 
     let out = dstjit(&["mod", "list", "--dir", server.to_str().unwrap(), "--json"]);
     assert_eq!(code(&out), 0);
-    let json = stdout(&out);
-    assert!(
-        json.contains(&format!("\"modid\": \"{MODID}\"")),
-        "json={json}"
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&out).trim()).expect("mod list json");
+    let mods = value["mods"].as_array().expect("mods array");
+    let listed = mods
+        .iter()
+        .find(|item| item["id"] == MODID)
+        .expect("listed mod");
+    assert_eq!(listed["name"], "Test Mod");
+    assert_eq!(listed["installed"], true);
+    assert!(listed["size_kb"].is_number(), "entry={listed}");
+    assert_eq!(listed["enabled"]["Caves"], true);
+    assert_eq!(listed["enabled"]["Master"], false);
+    assert_eq!(listed["enabled"]["CustomWorld"], false);
+    assert_eq!(
+        listed["configuration_options"]["Caves"],
+        serde_json::json!({})
     );
-    assert!(json.contains("\"Caves\": true"), "json={json}");
-    assert!(json.contains("\"Master\": false"), "json={json}");
+    assert!(
+        value["setup"]
+            .as_array()
+            .expect("setup array")
+            .iter()
+            .any(|id| id == MODID),
+        "value={value}"
+    );
 
     let out = dstjit(&[
         "mod",
@@ -479,4 +497,176 @@ fn add_legacy_bin_fails_with_explicit_message_and_keeps_staging() {
         !hidden_entries(&server.join("mods"), ".staging-").is_empty(),
         "staging content was not preserved"
     );
+}
+
+#[test]
+fn list_json_uses_cluster_locale_and_modoverride_values() {
+    let temp = TempDir::new("listjson");
+    let server = fixture(&temp);
+    let cluster = server.join("DoNotStarveTogether").join(CLUSTER);
+    fs::write(
+        cluster.join("cluster.ini"),
+        "[NETWORK]\ncluster_language = zh\n",
+    )
+    .unwrap();
+
+    let mod_dir = server.join("mods").join(MODID);
+    fs::create_dir_all(&mod_dir).unwrap();
+    fs::write(
+        mod_dir.join("modinfo.lua"),
+        "name = \"Test Mod\"\n\
+         if locale == \"zh\" then name = \"测试模组\" end\n\
+         configuration_options = { { name = \"Title\", default = \"\" } }\n",
+    )
+    .unwrap();
+    fs::write(
+        server.join("mods/dedicated_server_mods_setup.lua"),
+        format!("ServerModSetup(\"{MODID}\")\nServerModSetup(\"999999\")\n"),
+    )
+    .unwrap();
+    fs::write(
+        shard_override(&server, "Master"),
+        format!(
+            "return {{\n  [\"{MODID}\"] = {{ enabled = true, configuration_options = {{ Title = \"标题\", count = 3 }} }},\n}}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        shard_override(&server, "Caves"),
+        format!(
+            "return {{\n  [\"{MODID}\"] = {{ enabled = false, configuration_options = {{}} }},\n}}\n"
+        ),
+    )
+    .unwrap();
+
+    let out = dstjit(&["mod", "list", "--dir", server.to_str().unwrap(), "--json"]);
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&out).trim()).expect("mod list json");
+    let mods = value["mods"].as_array().expect("mods array");
+    assert_eq!(mods.len(), 2, "setup-only mod must be listed: {value}");
+
+    let installed = mods
+        .iter()
+        .find(|item| item["id"] == MODID)
+        .expect("installed mod");
+    assert_eq!(installed["name"], "测试模组");
+    assert_eq!(installed["installed"], true);
+    assert_eq!(installed["enabled"]["Master"], true);
+    assert_eq!(installed["enabled"]["Caves"], false);
+    assert_eq!(
+        installed["configuration_options"]["Master"]["Title"],
+        "标题"
+    );
+    assert_eq!(installed["configuration_options"]["Master"]["count"], 3);
+    assert_eq!(
+        installed["configuration_options"]["Caves"],
+        serde_json::json!({})
+    );
+    assert_eq!(
+        installed["configuration_options"]["CustomWorld"],
+        serde_json::json!({})
+    );
+
+    let setup_only = mods
+        .iter()
+        .find(|item| item["id"] == "999999")
+        .expect("setup-only mod");
+    assert_eq!(setup_only["installed"], false);
+    assert_eq!(setup_only["name"], "");
+    assert_eq!(setup_only["size_kb"], 0);
+
+    assert_eq!(
+        value["setup"],
+        serde_json::json!([MODID, "999999"]),
+        "value={value}"
+    );
+}
+
+#[test]
+fn remove_json_reports_files_setup_and_overrides() {
+    let temp = TempDir::new("removejson");
+    let server = fixture(&temp);
+    cached_content(&server, true);
+    let out = dstjit(&[
+        "mod",
+        "add",
+        MODID,
+        "--dir",
+        server.to_str().unwrap(),
+        "--enable",
+        "--shard",
+        "Master",
+    ]);
+    assert_eq!(code(&out), 0, "stderr={}", stderr(&out));
+
+    let out = dstjit(&[
+        "mod",
+        "remove",
+        MODID,
+        "--dir",
+        server.to_str().unwrap(),
+        "--purge-overrides",
+        "--shard",
+        "all",
+        "--json",
+    ]);
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&out).trim()).expect("mod remove json");
+    assert_eq!(value["id"], MODID);
+    assert_eq!(value["removed_files"], true);
+    assert_eq!(value["setup_removed"], true);
+    assert_eq!(value["purge_overrides"], true);
+    assert_eq!(value["overrides_removed"]["Master"], true);
+    assert_eq!(value["overrides_removed"]["Caves"], false);
+    assert_eq!(value["overrides_removed"]["CustomWorld"], false);
+    assert_eq!(value["errors"], serde_json::json!([]));
+    assert!(!server.join("mods").join(MODID).exists());
+    assert!(!setup(&server).contains(MODID));
+}
+
+#[test]
+fn search_json_reports_local_and_missing_key_reason() {
+    let temp = TempDir::new("searchjson");
+    let server = fixture(&temp);
+    cached_content(&server, true);
+    let out = dstjit(&["mod", "add", MODID, "--dir", server.to_str().unwrap()]);
+    assert_eq!(code(&out), 0, "stderr={}", stderr(&out));
+
+    let out = dstjit(&[
+        "mod",
+        "search",
+        "test",
+        "--dir",
+        server.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&out).trim()).expect("mod search json");
+    let local = value["local"].as_array().expect("local array");
+    assert_eq!(local.len(), 1, "value={value}");
+    assert_eq!(local[0]["id"], MODID);
+    assert_eq!(local[0]["name"], "Test Mod");
+    assert_eq!(value["workshop"], serde_json::Value::Null);
+    assert_eq!(value["reason"], "no api key");
 }

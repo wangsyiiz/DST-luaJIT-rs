@@ -10,7 +10,6 @@ use serde_json::Value;
 
 use crate::cluster::Cluster;
 use crate::serve::error::ApiError;
-use crate::serve::ini::IniDoc;
 use crate::serve::mods::dstjit_bin;
 use crate::serve::state::AppState;
 
@@ -89,14 +88,7 @@ pub(crate) fn locale_from_cluster_dir(cluster_dir: Option<&Path>) -> String {
     let Some(dir) = cluster_dir else {
         return "en".to_string();
     };
-    let Ok(text) = std::fs::read_to_string(dir.join("cluster.ini")) else {
-        return "en".to_string();
-    };
-    IniDoc::parse(&text)
-        .raw("NETWORK", "cluster_language")
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "en".to_string())
+    crate::cluster::language(dir)
 }
 
 fn stderr_tail(text: &str) -> String {
