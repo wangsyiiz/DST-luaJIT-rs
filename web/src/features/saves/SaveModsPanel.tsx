@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../lib/api/endpoints'
 import { describeError } from '../../lib/api/client'
+import { downloadMod } from '../../lib/modDownloads'
 import type {
   JsonValue,
   ModOption,
@@ -206,7 +207,7 @@ function ModRow({
   })
 
   const download = useMutation({
-    mutationFn: () => api.addMod({ id: mod.id, enable: false }),
+    mutationFn: () => downloadMod(mod.id, false),
     onSuccess: () => {
       toast.success(`已下载 ${name}`)
       onSaved()

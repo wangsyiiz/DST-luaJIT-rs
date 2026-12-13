@@ -420,6 +420,11 @@ fn mkfifo(path: &Path) {
     assert!(status.success(), "mkfifo failed: {}", path.display());
 }
 
+fn write_executable(path: &Path, body: &str) {
+    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 fn install_entry_script(server: &Path, script: &str) {
     let entry = server.join("bin64").join(ENTRY);
     fs::write(&entry, script).unwrap();
@@ -675,7 +680,27 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
     let fixture = Fixture::new("api");
     let server = fixture.server();
     let saves_root = fixture.saves_root();
-    let serve = Serve::spawn(&server, &saves_root, &["--history", "600"]);
+    let steamcmd = fixture.root.join("fake-steamcmd");
+    write_executable(
+        &steamcmd,
+        "dir=\"\"\n\
+         id=\"\"\n\
+         while [ $# -gt 0 ]; do\n\
+           case \"$1\" in\n\
+             +force_install_dir) dir=\"$2\"; shift 2 ;;\n\
+             +workshop_download_item) id=\"$3\"; shift 3 ;;\n\
+             *) shift ;;\n\
+           esac\n\
+         done\n\
+         mkdir -p \"$dir/steamapps/workshop/content/322330/$id\"\n\
+         printf 'name = \"CLI Mod\"\\n' > \"$dir/steamapps/workshop/content/322330/$id/modinfo.lua\"",
+    );
+    let serve = Serve::spawn_env(
+        &server,
+        &saves_root,
+        &["--history", "600"],
+        &[("DSTJIT_STEAMCMD", steamcmd.to_str().unwrap())],
+    );
 
     let (status, body) = serve.http("GET", "/api/health", None);
     assert_eq!(status, 200, "{body}");
@@ -886,8 +911,20 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
         "/api/mods/add",
         Some(r#"{"id":"999","enable":true,"shard":"all"}"#),
     );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(json_body(&body)["enabled"]["Master"], true);
+    assert_eq!(status, 202, "{body}");
+    let job_id = json_body(&body)["job"]
+        .as_str()
+        .expect("job id in response")
+        .to_string();
+    let job = wait_for_json(
+        &serve,
+        &format!("/api/mods/jobs/{job_id}"),
+        Duration::from_secs(20),
+        |value| value["state"] == "succeeded" || value["state"] == "failed",
+    );
+    assert_eq!(job["state"], "succeeded", "{job}");
+    assert_eq!(job["id"], "999");
+    assert_eq!(job["error"], Value::Null);
 
     let (_, body) = serve.http("GET", "/api/mods", None);
     let mods = json_body(&body)["mods"]
@@ -915,6 +952,161 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
     assert_eq!(json_body(&body)["plugins"], json!([]));
     let (status, _) = serve.http("GET", "/api/plugins/unknown", None);
     assert_eq!(status, 404);
+}
+
+#[test]
+fn mod_download_job_success_and_duplicate_submit() {
+    let fixture = Fixture::new("modjob-ok");
+    let fake = fixture.root.join("fake-dstjit");
+    write_executable(
+        &fake,
+        "dir=\"\"\n\
+         id=\"\"\n\
+         while [ $# -gt 0 ]; do\n\
+           case \"$1\" in\n\
+             --dir) dir=\"$2\"; shift 2 ;;\n\
+             --cluster|--shard|--steamcmd) shift 2 ;;\n\
+             --enable|--json|mod|add) shift ;;\n\
+             *) id=\"$1\"; shift ;;\n\
+           esac\n\
+         done\n\
+         sleep 1\n\
+         mkdir -p \"$dir/mods/$id\"\n\
+         printf 'name = \"Fake Mod\"\\n' > \"$dir/mods/$id/modinfo.lua\"\n\
+         printf '{\"modid\":\"%s\",\"name\":\"Fake Mod\",\"size\":0,\"dir\":\"%s/mods/%s\",\"setup\":\"\",\"installed\":true,\"download\":\"steamcmd\",\"enabled\":[]}\\n' \"$id\" \"$dir\" \"$id\"",
+    );
+    let serve = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[("DSTJIT_BIN", fake.to_str().unwrap())],
+    );
+
+    let (status, body) = serve.http("POST", "/api/mods/add", Some(r#"{"id":"workshop-777"}"#));
+    assert_eq!(status, 202, "{body}");
+    let first = json_body(&body)["job"]
+        .as_str()
+        .expect("job id")
+        .to_string();
+    let (status, body) = serve.http("POST", "/api/mods/add", Some(r#"{"id":"777"}"#));
+    assert_eq!(status, 202, "{body}");
+    let second = json_body(&body)["job"]
+        .as_str()
+        .expect("job id")
+        .to_string();
+    assert_eq!(first, second, "duplicate submit must reuse the active job");
+
+    let job = wait_for_json(
+        &serve,
+        &format!("/api/mods/jobs/{first}"),
+        Duration::from_secs(20),
+        |value| value["state"] == "succeeded" || value["state"] == "failed",
+    );
+    assert_eq!(job["state"], "succeeded", "{job}");
+    assert_eq!(job["job"], first);
+    assert_eq!(job["id"], "777");
+    assert_eq!(job["error"], Value::Null);
+    assert!(job["started_at"].as_u64().is_some());
+    assert!(job["ended_at"].as_u64().is_some());
+    assert!(
+        job["output_tail"]
+            .as_array()
+            .is_some_and(|lines| lines.iter().any(|line| line
+                .as_str()
+                .is_some_and(|line| line.contains("\"installed\":true")))),
+        "job={job}"
+    );
+
+    assert!(fixture.server().join("mods/777/modinfo.lua").is_file());
+    let (_, body) = serve.http("GET", "/api/mods", None);
+    let mods = json_body(&body)["mods"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        mods.iter().any(|item| item["id"] == "777"
+            && item["name"] == "Fake Mod"
+            && item["installed"] == true),
+        "mods={mods:?}"
+    );
+}
+
+#[test]
+fn mod_download_job_failure_keeps_output_tail() {
+    let fixture = Fixture::new("modjob-fail");
+    let fake = fixture.root.join("fake-dstjit");
+    write_executable(
+        &fake,
+        "echo 'fake dstjit: workshop download failed' >&2\n\
+         exit 1",
+    );
+    let serve = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[("DSTJIT_BIN", fake.to_str().unwrap())],
+    );
+
+    let (status, body) = serve.http("POST", "/api/mods/add", Some(r#"{"id":"888"}"#));
+    assert_eq!(status, 202, "{body}");
+    let job_id = json_body(&body)["job"]
+        .as_str()
+        .expect("job id")
+        .to_string();
+    let job = wait_for_json(
+        &serve,
+        &format!("/api/mods/jobs/{job_id}"),
+        Duration::from_secs(10),
+        |value| value["state"] == "failed",
+    );
+    assert_eq!(job["state"], "failed", "{job}");
+    assert!(
+        job["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("workshop download failed")),
+        "job={job}"
+    );
+    assert!(
+        job["output_tail"]
+            .as_array()
+            .is_some_and(|lines| lines.iter().any(|line| line
+                .as_str()
+                .is_some_and(|line| line.contains("workshop download failed")))),
+        "job={job}"
+    );
+    assert!(!fixture.server().join("mods/888").exists());
+}
+
+#[test]
+fn mod_download_job_rejects_non_json_cli_output() {
+    let fixture = Fixture::new("modjob-json");
+    let fake = fixture.root.join("fake-dstjit");
+    write_executable(&fake, "echo 'not a json object'\nexit 0");
+    let serve = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[("DSTJIT_BIN", fake.to_str().unwrap())],
+    );
+
+    let (status, body) = serve.http("POST", "/api/mods/add", Some(r#"{"id":"889"}"#));
+    assert_eq!(status, 202, "{body}");
+    let job_id = json_body(&body)["job"]
+        .as_str()
+        .expect("job id")
+        .to_string();
+    let job = wait_for_json(
+        &serve,
+        &format!("/api/mods/jobs/{job_id}"),
+        Duration::from_secs(10),
+        |value| value["state"] == "failed",
+    );
+    assert!(
+        job["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("--json")),
+        "job={job}"
+    );
 }
 
 #[test]

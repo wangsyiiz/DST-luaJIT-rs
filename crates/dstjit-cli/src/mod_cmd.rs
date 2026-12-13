@@ -24,6 +24,8 @@ pub struct AddOptions {
     pub enable: bool,
     pub shard: Option<String>,
     pub steamcmd: Option<PathBuf>,
+    /// 输出单行 JSON（`dstjit serve` 等程序调用时使用）。
+    pub json: bool,
 }
 
 pub struct ListOptions {
@@ -75,12 +77,19 @@ pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
     };
 
     let source = find_local_content(&dir, &modid);
+    let mut download = "none";
     let installed = if let Some(source) = source {
-        println!("download=local-cache source={}", source.display());
+        download = "local-cache";
+        if !opts.json {
+            println!("download=local-cache source={}", source.display());
+        }
         install_content(&source, &mods.join(&modid))?;
         true
     } else if let Some(steamcmd) = steam::resolve_steamcmd(opts.steamcmd.as_deref()) {
-        println!("download=steamcmd path={}", steamcmd.display());
+        download = "steamcmd";
+        if !opts.json {
+            println!("download=steamcmd path={}", steamcmd.display());
+        }
         let source = download_with_steamcmd(&dir, &modid, &steamcmd, &log)?;
         install_content(&source, &mods.join(&modid))?;
         true
@@ -88,7 +97,11 @@ pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
         if opts.steamcmd.is_some() {
             return Err(CliError::install("指定的 steamcmd 不存在或不可执行"));
         }
-        println!("WARN steamcmd 不可用：只登记 dedicated_server_mods_setup.lua，由服务端自行下载");
+        if !opts.json {
+            println!(
+                "WARN steamcmd 不可用：只登记 dedicated_server_mods_setup.lua，由服务端自行下载"
+            );
+        }
         log.line(
             "WARN",
             "mod",
@@ -120,16 +133,32 @@ pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
     let installed_dir = mods.join(&modid);
     let name = mod_name(&installed_dir).unwrap_or_default();
     let size = dir_size(&installed_dir);
-    println!(
-        "mod={modid} name={name} size={size} dir={} setup={} installed={installed} enabled={}",
-        installed_dir.display(),
-        setup_path(&mods).display(),
-        if enabled.is_empty() {
-            "none".to_string()
-        } else {
-            enabled.join(",")
-        }
-    );
+    if opts.json {
+        println!(
+            "{}",
+            json!({
+                "modid": modid,
+                "name": name,
+                "size": size,
+                "dir": installed_dir.to_string_lossy(),
+                "setup": setup_path(&mods).to_string_lossy(),
+                "installed": installed,
+                "download": download,
+                "enabled": enabled,
+            })
+        );
+    } else {
+        println!(
+            "mod={modid} name={name} size={size} dir={} setup={} installed={installed} enabled={}",
+            installed_dir.display(),
+            setup_path(&mods).display(),
+            if enabled.is_empty() {
+                "none".to_string()
+            } else {
+                enabled.join(",")
+            }
+        );
+    }
     log.line(
         "INFO",
         "mod",

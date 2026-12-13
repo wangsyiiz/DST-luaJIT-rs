@@ -22,6 +22,7 @@ import { toast } from '../components/ui/toast'
 import { api } from '../lib/api/endpoints'
 import { describeError } from '../lib/api/client'
 import type { ModRecord } from '../lib/api/types'
+import { downloadMod } from '../lib/modDownloads'
 import { useDebouncedValue } from '../lib/useDebouncedValue'
 import { formatKB } from '../lib/format'
 import SwipeRow from '../components/rb/SwipeRow/SwipeRow'
@@ -56,12 +57,12 @@ export function ModsPage() {
     mutationFn: async () => {
       const id = extractModId(modid)
       if (!id) throw new Error('modid 必须是数字或包含数字的创意工坊 URL')
-      return api.addMod({ id })
+      return downloadMod(id)
     },
-    onSuccess: async (result) => {
+    onSuccess: async (job) => {
       setAddError(null)
       setModid('')
-      toast.success(`已添加 ${result.id}`)
+      toast.success(`已下载 ${job.id}`)
       await queryClient.invalidateQueries({ queryKey: ['mods'] })
     },
     onError: (error) => setAddError(describeError(error)),
@@ -83,10 +84,10 @@ export function ModsPage() {
   })
 
   const download = useMutation({
-    mutationFn: (mod: ModRecord) => api.addMod({ id: mod.id }),
+    mutationFn: (mod: ModRecord) => downloadMod(mod.id),
     onMutate: (mod) => setDownloadingId(mod.id),
-    onSuccess: async (result) => {
-      toast.success(`已安装 ${result.id}`)
+    onSuccess: async (_job, mod) => {
+      toast.success(`已下载 ${mod.name || mod.id}`)
       await queryClient.invalidateQueries({ queryKey: ['mods'] })
     },
     onError: (error) => toast.error(`下载失败：${describeError(error)}`),

@@ -155,6 +155,28 @@ export type ModsResponse = {
   mods: ModRecord[]
 }
 
+export type ModDownloadState = 'pending' | 'running' | 'succeeded' | 'failed'
+
+/** `POST /api/mods/add` 立即返回的异步下载任务。 */
+export type ModDownloadStart = {
+  job: string
+}
+
+/** `GET /api/mods/jobs/{job}`。 */
+export type ModDownloadJob = {
+  job: string
+  /** 规范化后的 modid。 */
+  id: string
+  state: ModDownloadState
+  /** Unix 秒。 */
+  started_at: number
+  /** Unix 秒；未结束为 null。 */
+  ended_at: number | null
+  /** 最近 50 行 CLI/steamcmd 输出。 */
+  output_tail: string[]
+  error: string | null
+}
+
 export type SaveShard = {
   name: string
   is_master: boolean
