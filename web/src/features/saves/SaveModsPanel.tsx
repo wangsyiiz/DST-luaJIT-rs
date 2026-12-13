@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../lib/api/endpoints'
 import { describeError } from '../../lib/api/client'
@@ -9,7 +9,7 @@ import type {
   SaveModsResponse,
 } from '../../lib/api/types'
 import { Badge } from '../../components/ui/Badge'
-import { Button, IconButton } from '../../components/ui/Button'
+import { Button } from '../../components/ui/Button'
 import { CardHeader } from '../../components/ui/Card'
 import { Toggle } from '../../components/ui/Field'
 import { Dialog } from '../../components/ui/Dialog'
@@ -42,7 +42,10 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
   const queryClient = useQueryClient()
   const queue = useModQueue()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [openFocus, setOpenFocus] = useState<'first' | 'last'>('first')
   const menuRef = useRef<HTMLDivElement | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
   const mods = useQuery({
     queryKey: ['save-mods', cluster],
     queryFn: ({ signal }) => api.saveMods(cluster, signal),
@@ -65,12 +68,39 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
 
   useEffect(() => {
     if (!menuOpen) return undefined
+    const items = itemRefs.current.filter((item): item is HTMLButtonElement => item !== null)
+    const target = openFocus === 'last' ? items[items.length - 1] : items[0]
+    target?.focus()
     function onPointerDown(event: PointerEvent) {
       if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false)
     }
     document.addEventListener('pointerdown', onPointerDown)
     return () => document.removeEventListener('pointerdown', onPointerDown)
-  }, [menuOpen])
+  }, [menuOpen, openFocus])
+
+  function handleMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      setMenuOpen(false)
+      triggerRef.current?.focus()
+      return
+    }
+    if (event.key === 'Tab') {
+      setMenuOpen(false)
+      return
+    }
+    const items = itemRefs.current.filter((item): item is HTMLButtonElement => item !== null)
+    if (items.length === 0) return
+    const current = items.indexOf(document.activeElement as HTMLButtonElement)
+    let next = current
+    if (event.key === 'ArrowDown') next = (current + 1) % items.length
+    else if (event.key === 'ArrowUp') next = (current - 1 + items.length) % items.length
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = items.length - 1
+    else return
+    event.preventDefault()
+    items[next]?.focus()
+  }
 
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: ['save-mods', cluster] })
@@ -90,32 +120,57 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
           <>
             <Badge tone="neutral">{list.length} 个</Badge>
             <div ref={menuRef} className="relative">
-              <div className="flex items-center gap-1.5">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<DownloadIcon size={13} />}
-                  loading={enqueue.isPending && enqueue.variables === 'download'}
-                  disabled={enqueue.isPending}
-                  onClick={() => enqueue.mutate('download')}
-                >
-                  下载全部
-                </Button>
-                <IconButton
-                  label="更多下载操作"
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen}
-                  onClick={() => setMenuOpen((open) => !open)}
-                >
-                  <ChevronDownIcon size={12} />
-                </IconButton>
-              </div>
+              <Button
+                ref={triggerRef}
+                size="sm"
+                variant="secondary"
+                icon={<DownloadIcon size={13} />}
+                loading={enqueue.isPending}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                onClick={() => {
+                  setOpenFocus('first')
+                  setMenuOpen((open) => !open)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    setOpenFocus('first')
+                    setMenuOpen(true)
+                  } else if (event.key === 'ArrowUp') {
+                    event.preventDefault()
+                    setOpenFocus('last')
+                    setMenuOpen(true)
+                  } else if (event.key === 'Escape') {
+                    setMenuOpen(false)
+                  }
+                }}
+              >
+                批量操作
+                <ChevronDownIcon size={12} className="text-faint" />
+              </Button>
               {menuOpen ? (
                 <div
                   role="menu"
                   className="absolute top-full right-0 z-20 mt-1 w-36 overflow-hidden rounded-lg border border-line bg-surface py-1 shadow-xl"
+                  onKeyDown={handleMenuKeyDown}
                 >
                   <button
+                    ref={(node) => {
+                      itemRefs.current[0] = node
+                    }}
+                    type="button"
+                    role="menuitem"
+                    disabled={enqueue.isPending}
+                    className="block w-full px-3 py-1.5 text-left text-sm text-ink hover:bg-hover/35 disabled:cursor-not-allowed disabled:opacity-50"
+                    onClick={() => enqueue.mutate('download')}
+                  >
+                    下载全部
+                  </button>
+                  <button
+                    ref={(node) => {
+                      itemRefs.current[1] = node
+                    }}
                     type="button"
                     role="menuitem"
                     disabled={enqueue.isPending}
@@ -319,6 +374,7 @@ function ModRow({
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
         title={name}
+        size="wide"
         footer={
           <>
             <Button

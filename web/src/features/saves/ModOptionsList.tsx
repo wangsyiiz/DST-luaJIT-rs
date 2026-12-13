@@ -22,15 +22,9 @@ export function ModOptionsList({
         className="flex items-center gap-2 py-1.5"
         data-mod-divider="true"
       >
-        {option.title ? (
-          <>
-            <hr className="h-px flex-1 border-0 bg-line" />
-            <span className="text-xs font-medium tracking-wide text-faint">{option.title}</span>
-            <hr className="h-px flex-1 border-0 bg-line" />
-          </>
-        ) : (
-          <hr className="h-px w-full border-0 bg-line" />
-        )}
+        <hr className="h-px flex-1 border-0 bg-line" />
+        <span className="text-xs font-medium tracking-wide text-faint">{option.title}</span>
+        <hr className="h-px flex-1 border-0 bg-line" />
       </div>
     ) : (
       <OptionField

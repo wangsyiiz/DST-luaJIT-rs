@@ -10,6 +10,7 @@ export function Dialog({
   description,
   children,
   footer,
+  size = 'default',
 }: {
   open: boolean
   onClose: () => void
@@ -17,6 +18,7 @@ export function Dialog({
   description?: string
   children?: ReactNode
   footer?: ReactNode
+  size?: 'default' | 'wide'
 }) {
   const ref = useRef<HTMLDialogElement | null>(null)
   const titleId = useId()
@@ -45,7 +47,10 @@ export function Dialog({
       <div className="flex min-h-full items-center justify-center p-3 sm:p-6">
         <div
           className={cn(
-            'mx-auto flex max-h-[85vh] w-fit min-w-[min(320px,calc(100vw-2rem))] max-w-[50vw] flex-col overflow-hidden rounded-xl border border-line bg-surface text-ink shadow-2xl max-[899px]:max-w-[calc(100vw-2rem)]',
+            'mx-auto flex max-h-[85vh] w-fit flex-col overflow-hidden rounded-xl border border-line bg-surface text-ink shadow-2xl max-[899px]:max-w-[calc(100vw-2rem)]',
+            size === 'wide'
+              ? 'min-w-[min(46rem,80vw,calc(100vw-2rem))] max-w-[min(80vw,1200px)]'
+              : 'min-w-[min(320px,calc(100vw-2rem))] max-w-[50vw]',
           )}
         >
           <header className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">

@@ -13,6 +13,7 @@ const real = JSON.parse(readFileSync(process.argv[2] ?? '/tmp/mod139.json', 'utf
 }
 const realOptions = real.configuration_options ?? real.mods?.[0]?.options
 if (!realOptions) throw new Error('input has no configuration_options/options')
+if (realOptions.length !== 58) throw new Error(`expected 58 raw options, got ${realOptions.length}`)
 const mod = {
   id: '1392778117',
   options: realOptions,
@@ -31,8 +32,9 @@ const html = renderToStaticMarkup(
 )
 
 const dividers = html.split('data-mod-divider="true"').slice(1)
-if (options.length !== 58) throw new Error(`expected 58 options, got ${options.length}`)
-if (dividers.length !== 15) throw new Error(`expected 15 dividers, got ${dividers.length}`)
+// 58 条原始条目里有 7 条空 label 的 Title 被完全跳过，归一化后剩 43 字段 + 8 分隔线。
+if (options.length !== 51) throw new Error(`expected 51 normalized options, got ${options.length}`)
+if (dividers.length !== 8) throw new Error(`expected 8 dividers, got ${dividers.length}`)
 
 const editable = options.filter((option) => !option.divider)
 if (editable.length !== 43) throw new Error(`expected 43 editable fields, got ${editable.length}`)
@@ -50,7 +52,7 @@ const expectedTitles = [
 const titledDividers = options.filter((option) => option.divider && option.title !== '')
 const blankDividers = options.filter((option) => option.divider && option.title === '')
 if (titledDividers.length !== 8) throw new Error(`expected 8 titled dividers, got ${titledDividers.length}`)
-if (blankDividers.length !== 7) throw new Error(`expected 7 blank dividers, got ${blankDividers.length}`)
+if (blankDividers.length !== 0) throw new Error(`expected 0 blank dividers, got ${blankDividers.length}`)
 if (titledDividers.map((option) => option.title).join('|') !== expectedTitles.join('|')) {
   throw new Error(`unexpected divider titles: ${titledDividers.map((option) => option.title).join('|')}`)
 }
@@ -81,8 +83,8 @@ if (Object.keys(body.options).length !== 43) {
   throw new Error(`expected 43 submitted options, got ${Object.keys(body.options).length}`)
 }
 
-// 通用占位：非 Title 名字下，单条 {description:"", data:""} + default=="" 也识别为分隔线；
-// 没有 label 的通用占位直接跳过（Title 空 label 仍保留为无文字分隔线）。
+// 通用占位：非 Title 名字下，单条 {description:"", data:""} + default=="" 有 label 也识别为
+// 带标题分隔线；没有 label 的通用占位与空 label 的 Title 一样直接跳过。
 const generic = normalizeModOptions({
   id: 'generic',
   options: [
@@ -97,6 +99,7 @@ if (generic[1].divider || generic[1].key !== 'Real') throw new Error('generic bl
 
 console.log(
   JSON.stringify({
+    rawOptions: realOptions.length,
     options: options.length,
     editable: editable.length,
     dividers: dividers.length,
