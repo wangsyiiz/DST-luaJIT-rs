@@ -15,6 +15,7 @@ import {
   DefaultTooltipContent,
   Line,
   LineChart,
+  matchByDataKey,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -57,6 +58,11 @@ const CHART_COLORS = [
  */
 const LINE_ANIMATION_MS = 150
 const LINE_ANIMATION_EASING = 'ease-out'
+/**
+ * 采样是追加到末尾的时间序列：按 `t` 匹配旧点，窗口右移时已有点只移动 x，
+ * 不会被默认的按索引匹配拉到相邻样本的 y（整线抖动/回落）。
+ */
+const LINE_ANIMATION_MATCH = matchByDataKey('t')
 
 function useLineAnimation(pointCount: number) {
   const { motionEnabled } = useEffects()
@@ -254,6 +260,9 @@ export function MonitorPage() {
   const state = useStateQuery()
   const runId = state.data?.run_id ?? 0
   const metrics = useMetricsQuery(WINDOW_SECONDS, runId)
+  // React Query reports disabled queries as isPending with fetchStatus 'idle';
+  // only surface the loading copy once the query actually starts fetching.
+  const metricsPending = metrics.isPending && metrics.fetchStatus !== 'idle'
   const system = useQuery({
     queryKey: ['system'],
     queryFn: ({ signal }) => api.system(signal),
@@ -310,7 +319,7 @@ export function MonitorPage() {
                     cpuCount={system.data?.cpu_count}
                     dataKey="cpu"
                     unit="%"
-                    pending={metrics.isPending}
+                    pending={metricsPending}
                     error={metrics.error ? describeError(metrics.error) : null}
                   />
                 ),
@@ -329,7 +338,7 @@ export function MonitorPage() {
                     memTotalKb={system.data?.mem_total_kb}
                     dataKey="rss"
                     unit="MB"
-                    pending={metrics.isPending}
+                    pending={metricsPending}
                     error={metrics.error ? describeError(metrics.error) : null}
                   />
                 ),
@@ -569,7 +578,10 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
       return next
     })
 
-  const pending = state.isPending || tick.isPending
+  // Disabled tick queries stay isPending=true with fetchStatus 'idle'; only
+  // count them as loading once a fetch has actually started.
+  const tickPending = tick.isPending && tick.fetchStatus !== 'idle'
+  const pending = state.isPending || tickPending
   const empty = !live || activeShard === null || points.length === 0
   const emptyLabel = pending
     ? '读取采样中…'
@@ -716,6 +728,8 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
                         dot={points.length === 1 ? { r: 3, strokeWidth: 0, fill: item.color } : false}
                         connectNulls={false}
                         {...lineAnimation}
+                        animationMatchBy={LINE_ANIMATION_MATCH}
+                        animateNewValues={false}
                         activeDot={{ r: 3, stroke: 'var(--surface)', strokeWidth: 2 }}
                       />
                     ))}
@@ -944,6 +958,8 @@ function ChartCard({
                     dot={false}
                     connectNulls={false}
                     {...lineAnimation}
+                    animationMatchBy={LINE_ANIMATION_MATCH}
+                    animateNewValues={false}
                     activeDot={{ r: 3, stroke: 'var(--surface)', strokeWidth: 2 }}
                   />
                 ))}
