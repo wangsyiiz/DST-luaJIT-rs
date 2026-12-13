@@ -1,16 +1,26 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../lib/api/endpoints'
 import { describeError } from '../../lib/api/client'
-import type { JsonValue, SaveMod, SaveModsResponse } from '../../lib/api/types'
+import type {
+  JsonValue,
+  ModQueueAction,
+  SaveMod,
+  SaveModsResponse,
+} from '../../lib/api/types'
 import { Badge } from '../../components/ui/Badge'
-import { Button } from '../../components/ui/Button'
+import { Button, IconButton } from '../../components/ui/Button'
 import { CardHeader } from '../../components/ui/Card'
 import { Toggle } from '../../components/ui/Field'
 import { Dialog } from '../../components/ui/Dialog'
 import { EmptyState, ErrorState, LoadingBlock } from '../../components/ui/State'
 import { toast } from '../../components/ui/toast'
-import { DownloadIcon, PuzzleIcon, SettingsIcon } from '../../components/icons'
+import {
+  ChevronDownIcon,
+  DownloadIcon,
+  PuzzleIcon,
+  SettingsIcon,
+} from '../../components/icons'
 import { queueEntryFor, useModQueue, type ModQueueEntry } from '../../lib/useModQueue'
 import { buildSaveModBody, modOptionValues, normalizeModOptions } from '../../lib/modOptions'
 import { ModOptionsList } from './ModOptionsList'
@@ -31,12 +41,36 @@ function normalizeMods(data: SaveModsResponse | undefined): SaveMod[] {
 export function SaveModsPanel({ cluster }: { cluster: string }) {
   const queryClient = useQueryClient()
   const queue = useModQueue()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement | null>(null)
   const mods = useQuery({
     queryKey: ['save-mods', cluster],
     queryFn: ({ signal }) => api.saveMods(cluster, signal),
   })
   const list = normalizeMods(mods.data)
   const inconsistent = mods.data?.inconsistent === true
+  const enqueue = useMutation({
+    mutationFn: (action: ModQueueAction) => api.enqueueMods({ action, all: true }),
+    onSuccess: (response, action) => {
+      setMenuOpen(false)
+      toast.success(
+        action === 'download'
+          ? `已开始下载 ${response.queued} 个模组`
+          : `已开始更新 ${response.queued} 个模组`,
+      )
+      void queryClient.invalidateQueries({ queryKey: ['mod-queue'] })
+    },
+    onError: (error) => toast.error(describeError(error)),
+  })
+
+  useEffect(() => {
+    if (!menuOpen) return undefined
+    function onPointerDown(event: PointerEvent) {
+      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [menuOpen])
 
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: ['save-mods', cluster] })
@@ -52,7 +86,49 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
             模组
           </span>
         }
-        aside={<Badge tone="neutral">{list.length} 个</Badge>}
+        aside={
+          <>
+            <Badge tone="neutral">{list.length} 个</Badge>
+            <div ref={menuRef} className="relative">
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<DownloadIcon size={13} />}
+                  loading={enqueue.isPending && enqueue.variables === 'download'}
+                  disabled={enqueue.isPending}
+                  onClick={() => enqueue.mutate('download')}
+                >
+                  下载全部
+                </Button>
+                <IconButton
+                  label="更多下载操作"
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  onClick={() => setMenuOpen((open) => !open)}
+                >
+                  <ChevronDownIcon size={12} />
+                </IconButton>
+              </div>
+              {menuOpen ? (
+                <div
+                  role="menu"
+                  className="absolute top-full right-0 z-20 mt-1 w-36 overflow-hidden rounded-lg border border-line bg-surface py-1 shadow-xl"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={enqueue.isPending}
+                    className="block w-full px-3 py-1.5 text-left text-sm text-ink hover:bg-hover/35 disabled:cursor-not-allowed disabled:opacity-50"
+                    onClick={() => enqueue.mutate('update')}
+                  >
+                    更新全部
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </>
+        }
       />
 
       {inconsistent ? (
@@ -168,7 +244,7 @@ function ModRow({
       : undefined
   const actionLabel = (label: string) => {
     if (running) return percent === null ? `${label}…` : `${label} ${Math.round(percent)}%`
-    if (pending) return '排队中'
+    if (pending) return '等待中'
     return label
   }
 

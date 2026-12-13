@@ -31,7 +31,7 @@ export function useModQueue() {
       const done = doneCount - previousStats.current.done
       const failed = failedCount - previousStats.current.failed
       if (done > 0 || failed > 0) {
-        toast.success(`模组队列完成：成功 ${done} / 失败 ${failed}`)
+        toast.success(`模组处理完成：成功 ${done} / 失败 ${failed}`)
         void queryClient.invalidateQueries({ queryKey: ['mods'] })
         void queryClient.invalidateQueries({ queryKey: ['save-mods'] })
       }
