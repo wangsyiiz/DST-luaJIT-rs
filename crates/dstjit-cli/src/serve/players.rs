@@ -1,15 +1,15 @@
 //! 玩家列表 / 发物品 / 踢人。Lua 单行来自分析师笔记，逐字照抄。
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::cluster::{self, Cluster};
-use crate::cmd;
+use crate::serve::cli;
 use crate::serve::error::ApiError;
 use crate::serve::state::AppState;
-use crate::util::ServerPaths;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 const PLAYERS_MARKER: &str = "DSTJIT_PLAYERS ";
@@ -45,11 +45,13 @@ pub fn players_value(state: &AppState, shard: Option<&str>) -> Result<Value, Api
         let shard = selected
             .first()
             .ok_or_else(|| ApiError::bad_request(format!("未知 shard: {selector}")))?;
-        let club = state
-            .current_cluster_name()
-            .or_else(|| state.last_cluster_name())
-            .ok_or_else(|| ApiError::conflict("no running instance"))?;
-        let players = match query_marker(state, &club, &shard.name, PLAYERS_LINE, PLAYERS_MARKER) {
+        let players = match query_marker(
+            state,
+            &cluster.root,
+            &shard.name,
+            PLAYERS_LINE,
+            PLAYERS_MARKER,
+        ) {
             Ok(reply) => parse_players(&reply, &shard.name)
                 .map_err(|err| ApiError::internal(err.message()))?,
             Err(ReplyError::NoChannel) => {
@@ -71,15 +73,12 @@ pub fn players_value(state: &AppState, shard: Option<&str>) -> Result<Value, Api
     if shards.is_empty() {
         return Ok(json!({ "shards": [], "players": [], "errors": [] }));
     }
-    let cluster = state
-        .current_cluster_name()
-        .or_else(|| state.last_cluster_name())
-        .ok_or_else(|| ApiError::conflict("no running instance"))?;
+    let cluster = running_cluster(state)?;
     let mut players = Vec::new();
     let mut errors = Vec::new();
     let mut succeeded = 0usize;
     for shard in &shards {
-        match query_marker(state, &cluster, shard, PLAYERS_LINE, PLAYERS_MARKER) {
+        match query_marker(state, &cluster.root, shard, PLAYERS_LINE, PLAYERS_MARKER) {
             Ok(reply) => match parse_players(&reply, shard) {
                 Ok(mut list) => {
                     succeeded += 1;
@@ -163,20 +162,17 @@ fn running_shards(state: &AppState) -> Vec<String> {
     names
 }
 
-/// 返回 (cluster, shard)。
+/// 返回 (cluster 根目录, shard)。
 fn resolve_player_shard(
     state: &AppState,
     userid: &str,
     hint: Option<&str>,
-) -> Result<(String, String), ApiError> {
+) -> Result<(PathBuf, String), ApiError> {
     let shards = running_shards(state);
     if shards.is_empty() {
         return Err(ApiError::not_found("player not found in any shard"));
     }
-    let cluster = state
-        .current_cluster_name()
-        .or_else(|| state.last_cluster_name())
-        .ok_or_else(|| ApiError::conflict("no running instance"))?;
+    let cluster = running_cluster(state)?;
     let mut order = Vec::new();
     if let Some(hint) = hint
         && shards.iter().any(|name| name == hint)
@@ -192,7 +188,7 @@ fn resolve_player_shard(
     let mut hits = Vec::new();
     let mut errors: Vec<(String, ReplyError)> = Vec::new();
     for shard in &order {
-        match query_marker(state, &cluster, shard, PLAYERS_LINE, PLAYERS_MARKER) {
+        match query_marker(state, &cluster.root, shard, PLAYERS_LINE, PLAYERS_MARKER) {
             Ok(reply) => {
                 let list = parse_players(&reply, shard)
                     .map_err(|err| ApiError::internal(err.message()))?;
@@ -209,7 +205,7 @@ fn resolve_player_shard(
     hits.sort();
     hits.dedup();
     match hits.len() {
-        1 => Ok((cluster, hits.remove(0))),
+        1 => Ok((cluster.root, hits.remove(0))),
         0 => {
             if let Some(hint) = hint
                 && let Some((_, ReplyError::NoChannel)) =
@@ -232,22 +228,79 @@ fn resolve_player_shard(
 
 fn query_marker(
     state: &AppState,
-    cluster: &str,
+    cluster_root: &Path,
     shard: &str,
     line: &str,
     marker: &str,
 ) -> Result<String, ReplyError> {
-    let lib = ServerPaths::new(&state.dir).lib;
-    let channel = lib.join(format!("console.{cluster}.{shard}"));
-    if !cmd::is_fifo(&channel) {
-        return Err(ReplyError::NoChannel);
+    let args = vec![
+        "cmd".to_string(),
+        "--json".to_string(),
+        "--text-file".to_string(),
+        "-".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+        "--cluster".to_string(),
+        cluster_root.to_string_lossy().into_owned(),
+        "--shard".to_string(),
+        shard.to_string(),
+        "--wait".to_string(),
+        "--timeout".to_string(),
+        format!("{}ms", TIMEOUT.as_millis()),
+        "--marker".to_string(),
+        marker.to_string(),
+    ];
+    let run = cli::run(&args, Some(line)).map_err(|err| ReplyError::Io(err.message))?;
+    let values = run
+        .json_lines()
+        .map_err(|err| ReplyError::Io(err.message))?;
+    let Some(value) = values.first() else {
+        if !run.success {
+            return Err(ReplyError::Io(format!(
+                "dstjit cmd 退出码 {:?}: {}",
+                run.code,
+                run.stderr_tail()
+            )));
+        }
+        return Err(ReplyError::Timeout);
+    };
+    if value.get("ok").and_then(Value::as_bool) != Some(true) {
+        let error = value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("dstjit cmd failed");
+        if error == "console channel not found" {
+            return Err(ReplyError::NoChannel);
+        }
+        return Err(ReplyError::Io(format!("console send failed: {error}")));
     }
-    let log_path = state.log_path(cluster, shard);
-    let start = std::fs::metadata(&log_path)
-        .map(|meta| meta.len())
-        .unwrap_or(0);
-    cmd::send_line(&channel, line).map_err(|err| ReplyError::Io(err.to_string()))?;
-    cmd::wait_marker(&log_path, start, TIMEOUT, marker).ok_or(ReplyError::Timeout)
+    let lines: Vec<String> = value
+        .get("lines")
+        .and_then(Value::as_array)
+        .map(|lines| {
+            lines
+                .iter()
+                .filter_map(|line| line.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    extract_marker(&lines, marker).ok_or(ReplyError::Timeout)
+}
+
+fn extract_marker(lines: &[String], marker: &str) -> Option<String> {
+    for line in lines {
+        if let Some(position) = line.find(marker) {
+            let before = line[..position].trim();
+            // 忽略控制台把输入原样回显的 RemoteCommandInput 行。
+            let marker_at_start =
+                before.is_empty() || before.ends_with(':') || before.ends_with(']');
+            if !marker_at_start {
+                continue;
+            }
+            return Some(line[position + marker.len()..].to_string());
+        }
+    }
+    None
 }
 
 fn parse_players(reply: &str, shard: &str) -> Result<Vec<Value>, ReplyError> {

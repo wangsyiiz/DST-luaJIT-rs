@@ -150,14 +150,37 @@ impl Serve {
     }
 
     fn spawn_env(server: &Path, saves_root: &Path, extra: &[&str], envs: &[(&str, &str)]) -> Self {
-        Self::spawn_impl(server, Some(saves_root), extra, envs)
+        Self::spawn_impl(
+            Path::new(env!("CARGO_BIN_EXE_dstjit")),
+            server,
+            Some(saves_root),
+            extra,
+            envs,
+        )
     }
 
     fn spawn_no_saves(server: &Path, extra: &[&str], envs: &[(&str, &str)]) -> Self {
-        Self::spawn_impl(server, None, extra, envs)
+        Self::spawn_impl(
+            Path::new(env!("CARGO_BIN_EXE_dstjit")),
+            server,
+            None,
+            extra,
+            envs,
+        )
+    }
+
+    fn spawn_bin(
+        bin: &Path,
+        server: &Path,
+        saves_root: &Path,
+        extra: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Self {
+        Self::spawn_impl(bin, server, Some(saves_root), extra, envs)
     }
 
     fn spawn_impl(
+        bin: &Path,
         server: &Path,
         saves_root: Option<&Path>,
         extra: &[&str],
@@ -167,13 +190,14 @@ impl Serve {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let addr = SocketAddr::from(([127, 0, 0, 1], free_port()));
-        let mut command = Command::new(env!("CARGO_BIN_EXE_dstjit"));
+        let mut command = Command::new(bin);
         command
             .arg("serve")
             .arg("--dir")
             .arg(server)
             .arg("--bind")
-            .arg(addr.to_string());
+            .arg(addr.to_string())
+            .env_remove("DSTJIT_BIN");
         if let Some(saves_root) = saves_root {
             command.arg("--saves-root").arg(saves_root);
         }
@@ -1011,7 +1035,11 @@ fn mod_download_job_success_and_duplicate_submit() {
     let fake = fixture.root.join("fake-dstjit");
     write_executable(
         &fake,
-        "if [ \"$1\" = \"mod\" ] && [ \"$2\" = \"info\" ]; then\n\
+        "if [ \"$1\" = \"mod\" ] && [ \"$2\" = \"list\" ]; then\n\
+           printf '{\"mods\":[{\"id\":\"777\",\"name\":\"Fake Mod\",\"installed\":true,\"size_kb\":0,\"enabled\":{},\"configuration_options\":{}}],\"setup\":[]}\\n'\n\
+           exit 0\n\
+         fi\n\
+         if [ \"$1\" = \"mod\" ] && [ \"$2\" = \"info\" ]; then\n\
            printf '{\"id\":\"%s\",\"ok\":true,\"name\":\"Fake Mod\",\"configuration_options\":[],\"locale\":\"en\"}\\n' \"$3\"\n\
            exit 0\n\
          fi\n\
@@ -2936,6 +2964,151 @@ fn players_timeout_returns_504() {
     let (status, body) = serve.http("GET", "/api/players?shard=Master", None);
     assert_eq!(status, 504, "{body}");
     assert_eq!(json_body(&body)["marker"], "DSTJIT_PLAYERS");
+}
+
+const FAKE_DSTJIT: &str = r#"#!/bin/sh
+log=${DSTJIT_FAKE_LOG:?}
+stdin_log=${DSTJIT_FAKE_STDIN:-/dev/null}
+{
+  printf 'args:'
+  for arg in "$@"; do printf ' %s' "$arg"; done
+  printf '\n'
+} >> "$log"
+if [ -n "${DSTJIT_FAKE_FAIL:-}" ] && [ -f "${DSTJIT_FAKE_FAIL}" ]; then
+  echo "fake dstjit exploded" >&2
+  exit 3
+fi
+case "$1" in
+  mod)
+    case "$2" in
+      list)
+        printf '%s\n' '{"mods":[{"id":"777","name":"Fake Mod","installed":true,"size_kb":3,"enabled":{"Master":true,"Caves":false},"configuration_options":{"Master":{"amount":1},"Caves":{}}}],"setup":["777"]}'
+        ;;
+      remove)
+        printf '%s\n' '{"id":"777","removed_files":true,"setup_removed":true,"overrides_removed":{"Master":true,"Caves":true},"purge_overrides":true,"errors":[]}'
+        ;;
+      *)
+        echo "unexpected mod subcommand" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  cmd)
+    cat > "$stdin_log"
+    printf '%s\n' '{"ok":true,"shard":"Master","returncode":0,"lines":["fake-console-out"]}'
+    ;;
+  *)
+    echo "unexpected command" >&2
+    exit 2
+    ;;
+esac
+"#;
+
+#[test]
+fn serve_calls_dstjit_cli_via_path_when_proc_exe_is_deleted() {
+    let fixture = Fixture::new("cli-fallback");
+    let fake_dir = fixture.root.join("fakebin");
+    fs::create_dir_all(&fake_dir).unwrap();
+    let fake = fake_dir.join("dstjit");
+    fs::write(&fake, FAKE_DSTJIT).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let args_log = fixture.root.join("fake-args.log");
+    let stdin_log = fixture.root.join("fake-stdin.txt");
+    let fail_flag = fixture.root.join("fake-fail");
+    let serve_bin = fixture.root.join("dstjit-running");
+    fs::copy(env!("CARGO_BIN_EXE_dstjit"), &serve_bin).unwrap();
+    fs::set_permissions(&serve_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path = format!(
+        "{}:{}",
+        fake_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let serve = Serve::spawn_bin(
+        &serve_bin,
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[
+            ("PATH", &path),
+            ("DSTJIT_FAKE_LOG", args_log.to_str().unwrap()),
+            ("DSTJIT_FAKE_STDIN", stdin_log.to_str().unwrap()),
+            ("DSTJIT_FAKE_FAIL", fail_flag.to_str().unwrap()),
+        ],
+    );
+    // 删掉正在运行的 serve 可执行文件：/proc/self/exe 变成 "(deleted)"，
+    // dstjit_bin() 必须回退到 PATH 前置的假 dstjit。
+    fs::remove_file(&serve_bin).unwrap();
+
+    let (status, body) = serve.http("POST", "/api/saves/Cluster_Console/apply", Some("{}"));
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = serve.http("GET", "/api/mods", None);
+    assert_eq!(status, 200, "{body}");
+    let mods = json_body(&body)["mods"].as_array().cloned().unwrap();
+    assert_eq!(mods.len(), 1, "{mods:?}");
+    let record = &mods[0];
+    assert_eq!(record["id"], "777");
+    assert_eq!(record["name"], "Fake Mod");
+    assert_eq!(record["size_kb"], 3);
+    assert_eq!(record["enabled"]["Master"], true);
+    assert_eq!(record["installed"], true);
+    assert_eq!(record["icon_url"], Value::Null);
+
+    let (status, body) = serve.http(
+        "DELETE",
+        "/api/mods/777?purge_overrides=true&shard=all",
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    let deleted = json_body(&body);
+    assert_eq!(deleted["ok"], true);
+    assert_eq!(deleted["id"], "777");
+    assert_eq!(deleted["removed"], true);
+    assert_eq!(deleted["purged"], json!(["Caves", "Master"]));
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/console/cmd",
+        Some(r#"{"text":"print(1)","shard":"master","wait":true,"timeout_ms":1500}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let console = json_body(&body);
+    assert_eq!(console["sent"][0]["shard"], "Master");
+    assert_eq!(console["sent"][0]["ok"], true);
+    assert_eq!(console["sent"][0]["lines"], json!(["fake-console-out"]));
+    assert_eq!(console["error"], Value::Null);
+
+    let server = fixture.server();
+    let cluster = fixture.saves_root().join(CLUSTER);
+    let args = fs::read_to_string(&args_log).unwrap();
+    for expected in [
+        format!(
+            "args: mod list --dir {} --cluster {} --json",
+            server.display(),
+            cluster.display()
+        ),
+        format!(
+            "args: mod remove 777 --dir {} --purge-overrides --cluster {} --shard all --json",
+            server.display(),
+            cluster.display()
+        ),
+        format!(
+            "args: cmd --json --text-file - --dir {} --cluster {} --shard Master --wait --timeout 1500ms",
+            server.display(),
+            cluster.display()
+        ),
+    ] {
+        assert!(args.contains(&expected), "missing `{expected}` in:\n{args}");
+    }
+    assert_eq!(fs::read_to_string(&stdin_log).unwrap(), "print(1)");
+
+    // CLI 失败时 serve 必须透出 stderr 尾部。
+    fs::write(&fail_flag, b"1").unwrap();
+    let (status, body) = serve.http("GET", "/api/mods", None);
+    assert_eq!(status, 500, "{body}");
+    assert!(body.contains("fake dstjit exploded"), "{body}");
 }
 
 #[test]

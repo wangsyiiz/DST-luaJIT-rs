@@ -8,10 +8,8 @@ use std::process::Command;
 
 use serde_json::Value;
 
-use crate::cluster::Cluster;
 use crate::serve::error::ApiError;
 use crate::serve::mods::dstjit_bin;
-use crate::serve::state::AppState;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ModMetadata {
@@ -71,17 +69,6 @@ pub(crate) fn query(install_dir: &Path, id: &str, locale: &str) -> Result<ModMet
             .and_then(Value::as_str)
             .map(str::to_string),
     })
-}
-
-pub(crate) fn locale_for_state(state: &AppState, cluster: Option<&Cluster>) -> String {
-    if let Some(cluster) = cluster {
-        return locale_from_cluster_dir(Some(&cluster.root));
-    }
-    state
-        .resolve_cluster(None)
-        .ok()
-        .map(|cluster| locale_from_cluster_dir(Some(&cluster.root)))
-        .unwrap_or_else(|| "en".to_string())
 }
 
 pub(crate) fn locale_from_cluster_dir(cluster_dir: Option<&Path>) -> String {

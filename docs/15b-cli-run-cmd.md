@@ -115,6 +115,8 @@ dstjit cmd --text-file - --dir /srv/dst --wait -- <lua>
   `[<cluster>/<shard>]` 前缀打印。超时打印 `no output` 并返回 0；加 `--strict`
   时超时返回 4。
 - `--timeout` 接受 `5s`、`500ms` 或裸秒数，默认 `5s`。
+- `--marker <text>`：隐含 `--wait`，只在新增日志里等待包含该 marker 的行（跳过控制台
+  回显行），命中后把整行放进 `lines`；用于 serve 的玩家查询回执。
 - `--json`：每个 shard 输出一行 JSON，成功为
   `{"ok":true,"shard":"Master","returncode":0,"lines":["..."]}`；通道缺失为
   `{"ok":false,"shard":"Master","error":"console channel not found"}`，退出码语义不变。

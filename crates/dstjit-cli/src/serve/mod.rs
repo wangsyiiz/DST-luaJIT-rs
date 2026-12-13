@@ -4,6 +4,7 @@
 //! 插件入口见 [`ConsolePlugin`] / [`register_plugin`]。
 
 mod api;
+mod cli;
 mod config_api;
 mod connect;
 mod console;

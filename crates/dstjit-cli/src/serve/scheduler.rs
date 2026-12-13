@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 
 use crate::cluster;
 use crate::cmd;
+use crate::serve::cli;
 use crate::serve::error::ApiError;
 use crate::serve::files;
 use crate::serve::state::AppState;
@@ -430,14 +431,63 @@ fn execute_record(state: &AppState, record: &Value) -> Execution {
             error: Some("console channel not found".into()),
         };
     }
-    match cmd::send_line(&channel, &one_line(script)) {
-        Ok(()) => Execution {
+    let args = vec![
+        "cmd".to_string(),
+        "--json".to_string(),
+        "--text-file".to_string(),
+        "-".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+        "--cluster".to_string(),
+        cluster.root.to_string_lossy().into_owned(),
+        "--shard".to_string(),
+        shard.clone(),
+    ];
+    let line = one_line(script);
+    let run = match cli::run(&args, Some(&line)) {
+        Ok(run) => run,
+        Err(err) => {
+            return Execution {
+                status: "error",
+                error: Some(err.message),
+            };
+        }
+    };
+    let values = match run.json_lines() {
+        Ok(values) => values,
+        Err(err) => {
+            return Execution {
+                status: "error",
+                error: Some(err.message),
+            };
+        }
+    };
+    match values.first() {
+        Some(value) if value.get("ok").and_then(Value::as_bool) == Some(true) => Execution {
             status: "ok",
             error: None,
         },
-        Err(err) => Execution {
+        Some(value) => Execution {
             status: "error",
-            error: Some(format!("console send failed: {err}")),
+            error: Some(format!(
+                "console send failed: {}",
+                value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("dstjit cmd failed")
+            )),
+        },
+        None if !run.success => Execution {
+            status: "error",
+            error: Some(format!(
+                "dstjit cmd 退出码 {:?}: {}",
+                run.code,
+                run.stderr_tail()
+            )),
+        },
+        None => Execution {
+            status: "error",
+            error: Some("dstjit cmd 没有输出".into()),
         },
     }
 }

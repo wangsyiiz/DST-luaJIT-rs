@@ -1,10 +1,9 @@
-//! 模组 API：复用 15c 的 `<install>/mods/` + 各 shard `modoverrides.lua` 实现。
+//! 模组 API：列表/删除走 `dstjit mod list/remove --json` 子进程。
 //!
 //! 下载走 `dstjit mod add <id> --json` 子进程（与 CLI 同一个二进制），控制台只做
 //! 异步 job 封装，不直接调用 crate 内的下载实现。
 
 use std::collections::{HashMap, VecDeque};
-use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,12 +11,11 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use crate::cluster::{self, Cluster};
+use crate::cluster;
 use crate::mod_cmd;
+use crate::serve::cli;
 use crate::serve::error::ApiError;
 use crate::serve::mod_icons;
-use crate::serve::mod_meta;
-use crate::serve::mod_options;
 use crate::serve::state::{AppState, unix_now_secs};
 
 const OUTPUT_TAIL: usize = 50;
@@ -29,65 +27,46 @@ const FAILED: &str = "failed";
 pub fn list(state: &AppState) -> Result<Value, ApiError> {
     let mods_dir = state.dir.join("mods");
     let cluster = state.resolve_cluster(None).ok();
-    let mut ids = mod_cmd::list_modids(&mods_dir)?;
-    for id in mod_cmd::setup_ids(&mods_dir) {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
+    let mut args = vec![
+        "mod".to_string(),
+        "list".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+    ];
+    if let Some(cluster) = &cluster {
+        args.extend([
+            "--cluster".to_string(),
+            cluster.root.to_string_lossy().into_owned(),
+        ]);
     }
-    ids.sort();
-    let mods: Vec<Value> = ids
+    args.push("--json".to_string());
+    let run = cli::run(&args, None)?;
+    if !run.success {
+        return Err(run.failure("dstjit mod list"));
+    }
+    let value = run.json()?;
+    let records = value
+        .get("mods")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ApiError::internal("dstjit mod list --json 缺少 mods 数组"))?;
+    let mods: Vec<Value> = records
         .iter()
-        .map(|id| {
+        .map(|record| {
+            let id = record.get("id").and_then(Value::as_str).unwrap_or_default();
             with_icon(
-                mod_record(state, &mods_dir, id, cluster.as_ref()),
+                json!({
+                    "id": id,
+                    "name": record.get("name").cloned().unwrap_or_else(|| json!("")),
+                    "size_kb": record.get("size_kb").cloned().unwrap_or_else(|| json!(0)),
+                    "enabled": record.get("enabled").cloned().unwrap_or_else(|| json!({})),
+                    "installed": record.get("installed").cloned().unwrap_or_else(|| json!(false)),
+                }),
                 &mods_dir,
                 id,
             )
         })
         .collect();
     Ok(json!({ "mods": mods }))
-}
-
-/// 单个 mod 的 Web 记录。name/options 来自 `dstjit mod info` 子进程。
-fn mod_record(state: &AppState, mods_dir: &Path, id: &str, cluster: Option<&Cluster>) -> Value {
-    let mod_dir = mods_dir.join(id);
-    let installed = mod_dir.join("modinfo.lua").is_file();
-    let locale = mod_meta::locale_for_state(state, cluster);
-    let metadata = if installed {
-        mod_meta::query(&state.dir, id, &locale).ok()
-    } else {
-        None
-    };
-    let name = metadata
-        .as_ref()
-        .filter(|metadata| metadata.ok)
-        .map(|metadata| metadata.name.clone())
-        .unwrap_or_default();
-    let options: Vec<Value> = metadata
-        .as_ref()
-        .filter(|metadata| metadata.ok)
-        .and_then(|metadata| mod_options::parse_options_json(&metadata.configuration_options).ok())
-        .map(|specs| specs.iter().map(mod_options::OptionSpec::to_json).collect())
-        .unwrap_or_default();
-    let size_kb = mod_cmd::dir_size(&mod_dir).div_ceil(1024);
-    let mut enabled = serde_json::Map::new();
-    if let Some(cluster) = cluster {
-        for shard in &cluster.shards {
-            enabled.insert(
-                shard.name.clone(),
-                json!(mod_cmd::override_enabled(&shard.dir, id)),
-            );
-        }
-    }
-    json!({
-        "id": id,
-        "name": name,
-        "options": options,
-        "size_kb": size_kb,
-        "enabled": enabled,
-        "installed": installed,
-    })
 }
 
 /// `POST /api/mods/add`：立即返回 job id，下载在后台线程里跑。
@@ -132,20 +111,50 @@ pub fn job(state: &AppState, job: &str) -> Result<Value, ApiError> {
 }
 
 /// 控制台调用的 CLI：优先 `DSTJIT_BIN`（测试/诊断），其次 serve 自身可执行文件，
-/// 最后退回 PATH 里的 `dstjit`。
+/// 最后退回 PATH 里的 `dstjit`。自身可执行文件已被删除（`/proc/self/exe` 带
+/// ` (deleted)` 后缀）时也回退到 PATH。
 pub(crate) fn dstjit_bin() -> PathBuf {
+    dstjit_bin_with_diag().0
+}
+
+/// 与 [`dstjit_bin`] 相同，同时返回解析过程中的说明，供启动失败时写进错误。
+pub(crate) fn dstjit_bin_with_diag() -> (PathBuf, Option<String>) {
     if let Some(path) = std::env::var_os("DSTJIT_BIN")
         && !path.is_empty()
     {
-        return PathBuf::from(path);
+        return (PathBuf::from(path), None);
     }
+
+    let mut notes = Vec::new();
     if let Ok(exe) = std::fs::read_link("/proc/self/exe") {
-        return exe;
+        let deleted = exe.to_string_lossy().ends_with(" (deleted)");
+        if deleted {
+            notes.push(format!(
+                "/proc/self/exe 指向已删除的文件（{}）",
+                exe.display()
+            ));
+        } else if exe.is_file() {
+            return (exe, None);
+        } else {
+            notes.push(format!("/proc/self/exe 不存在（{}）", exe.display()));
+        }
+    } else {
+        notes.push("无法解析 /proc/self/exe".to_string());
     }
-    if let Ok(exe) = std::env::current_exe() {
-        return exe;
+
+    if let Some(found) = which("dstjit") {
+        notes.push(format!("回退到 PATH 中的 {}", found.display()));
+        return (found, Some(notes.join("；")));
     }
-    PathBuf::from("dstjit")
+    notes.push("PATH 中也找不到 dstjit".to_string());
+    (PathBuf::from("dstjit"), Some(notes.join("；")))
+}
+
+fn which(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
 }
 
 #[derive(Clone, Default)]
@@ -343,41 +352,75 @@ pub fn delete(
         .get("purge_overrides")
         .is_some_and(|value| value == "true" || value == "1");
     let shard_selector = query.get("shard").map(String::as_str).unwrap_or("all");
-    let mods_dir = state.dir.join("mods");
-    let mod_dir = mods_dir.join(&id);
-    let targets = if purge {
-        let cluster = state.resolve_cluster(None)?;
-        Some(
-            cluster::select_shards(&cluster, Some(shard_selector))?
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        None
-    };
-    let had_setup = mod_cmd::setup_ids(&mods_dir)
-        .iter()
-        .any(|known| known == &id);
-    let mut removed = false;
-    if mod_dir.exists() {
-        fs::remove_dir_all(&mod_dir)
-            .map_err(|e| ApiError::internal(format!("删除 {} 失败: {e}", mod_dir.display())))?;
-        removed = true;
-    }
-    mod_cmd::update_setup(&mods_dir, &id, false)?;
-    removed = removed || had_setup;
 
-    let mut purged = Vec::new();
-    if let Some(targets) = targets {
-        for shard in targets {
-            mod_cmd::remove_override(&shard.dir, &id)?;
-            purged.push(shard.name.clone());
-        }
+    let mut args = vec![
+        "mod".to_string(),
+        "remove".to_string(),
+        id.clone(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+    ];
+    if purge {
+        let cluster = state.resolve_cluster(None)?;
+        // 用与 CLI 相同的选择逻辑校验 shard，保持非法 shard → 400。
+        cluster::select_shards(&cluster, Some(shard_selector))?;
+        args.extend([
+            "--purge-overrides".to_string(),
+            "--cluster".to_string(),
+            cluster.root.to_string_lossy().into_owned(),
+            "--shard".to_string(),
+            shard_selector.to_string(),
+        ]);
     }
+    args.push("--json".to_string());
+
+    let run = cli::run(&args, None)?;
+    if !run.success && run.stdout.trim().is_empty() {
+        return Err(run.failure("dstjit mod remove"));
+    }
+    let value = run.json()?;
+    if !run.success {
+        let errors = value
+            .get("errors")
+            .and_then(Value::as_array)
+            .map(|errors| {
+                errors
+                    .iter()
+                    .filter_map(|error| error.get("error").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            })
+            .unwrap_or_default();
+        if errors.is_empty() {
+            return Err(run.failure("dstjit mod remove"));
+        }
+        return Err(ApiError::internal(format!(
+            "dstjit mod remove 失败: {errors}"
+        )));
+    }
+
+    let removed = value
+        .get("removed_files")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || value
+            .get("setup_removed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let mut purged: Vec<String> = value
+        .get("overrides_removed")
+        .and_then(Value::as_object)
+        .map(|removed| removed.keys().cloned().collect())
+        .unwrap_or_default();
+    purged.sort();
+    let output_id = value
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or(&id)
+        .to_string();
     Ok(json!({
         "ok": true,
-        "id": id,
+        "id": output_id,
         "removed": removed,
         "purged": purged,
     }))
