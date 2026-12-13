@@ -206,16 +206,23 @@ export async function mockRequest(
     if (rest[0] === 'add' && method === 'POST') {
       const record = (body ?? {}) as Record<string, unknown>
       const raw = String(record.id ?? '').trim()
-      const id = raw.replace(/\D/g, '') || raw
-      if (!id) return err(400, '缺少 mod id（字符串）')
+      const fromUrl = raw.match(/[?&]id=(\d+)/)?.[1]
+      const fromWorkshop = raw.match(/^workshop-(\d+)$/)?.[1]
+      const numeric = fromUrl ?? fromWorkshop ?? (raw.match(/^\d+$/) ? raw : '')
+      if (!numeric) return err(400, '缺少 mod id（字符串）')
       const enable = record.enable === true
       const shard = typeof record.shard === 'string' ? record.shard : 'all'
       const targets = shard === 'all' ? ['Master', 'Caves'] : [shard]
-      let mod = server.mods.find((item) => item.id === id)
+      let mod = server.mods.find(
+        (item) =>
+          item.id === raw ||
+          item.id === numeric ||
+          item.id === `workshop-${numeric}`,
+      )
       if (!mod) {
         mod = {
-          id,
-          name: `Workshop ${id}`,
+          id: raw,
+          name: `Workshop ${numeric}`,
           size_kb: 0,
           enabled: { Master: false, Caves: false },
           installed: false,

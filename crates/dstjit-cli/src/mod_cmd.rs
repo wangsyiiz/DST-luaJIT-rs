@@ -323,6 +323,12 @@ pub(crate) fn parse_modid(raw: &str) -> Result<String, CliError> {
     if !raw.is_empty() && raw.chars().all(|c| c.is_ascii_digit()) {
         return Ok(raw.to_string());
     }
+    if let Some(digits) = raw.strip_prefix("workshop-")
+        && !digits.is_empty()
+        && digits.chars().all(|c| c.is_ascii_digit())
+    {
+        return Ok(digits.to_string());
+    }
     for marker in ["?id=", "&id="] {
         if let Some(pos) = raw.find(marker) {
             let digits: String = raw[pos + marker.len()..]
@@ -685,4 +691,32 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     }
     fs::rename(&tmp, path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_modid;
+
+    #[test]
+    fn parse_modid_accepts_plain_numbers() {
+        assert_eq!(parse_modid("123").unwrap(), "123");
+    }
+
+    #[test]
+    fn parse_modid_accepts_workshop_prefix() {
+        assert_eq!(parse_modid("workshop-123").unwrap(), "123");
+    }
+
+    #[test]
+    fn parse_modid_accepts_workshop_url() {
+        assert_eq!(
+            parse_modid("https://steamcommunity.com/sharedfiles/filedetails/?id=123").unwrap(),
+            "123"
+        );
+    }
+
+    #[test]
+    fn parse_modid_rejects_non_numeric_workshop_key() {
+        assert!(parse_modid("workshop-abc").is_err());
+    }
 }

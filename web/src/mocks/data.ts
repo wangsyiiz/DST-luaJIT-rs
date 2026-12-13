@@ -118,6 +118,13 @@ export const server: MockServer = {
       enabled: { Master: true, Caves: true },
       installed: false,
     },
+    {
+      id: 'workshop-1595631295',
+      name: 'Workshop Insight',
+      size_kb: 2280,
+      enabled: { Master: false, Caves: false },
+      installed: false,
+    },
   ],
 }
 
@@ -1029,6 +1036,10 @@ const SAVE_MOD_OPTIONS: Record<string, ModOption[]> = {
         { value: 'sanity', label: '理智' },
       ],
     },
+  ],
+  'workshop-1595631295': [
+    { key: 'show_health', label: '显示血量', type: 'boolean', default: true },
+    { key: 'refresh_rate', label: '刷新间隔', type: 'number', default: 2, range: { min: 1, max: 10 } },
   ],
 }
 
