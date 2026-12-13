@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent } from 'react'
+import { useRef, useState, type ChangeEvent, type DragEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useActiveSaveQuery, useSavesQuery } from '../app/queries'
 import { ArchiveIcon, RefreshIcon, SearchIcon, UploadIcon, XIcon } from '../components/icons'
@@ -9,6 +9,7 @@ import { Dialog } from '../components/ui/Dialog'
 import { TextInput } from '../components/ui/Field'
 import { PageHeader } from '../components/ui/PageHeader'
 import { SegmentedTabs } from '../components/ui/SegmentedTabs'
+import { Spinner } from '../components/ui/Spinner'
 import { EmptyState, ErrorState, SkeletonRows } from '../components/ui/State'
 import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
@@ -25,6 +26,7 @@ export function SavesPage() {
   const saves = useSavesQuery()
   const active = useActiveSaveQuery()
   const [selected, setSelected] = useState<string | null>(null)
+  const [sortAsc, setSortAsc] = useState(false)
   const [configTab, setConfigTab] = useState<{ cluster: string | null; tab: string }>({
     cluster: null,
     tab: 'cluster',
@@ -36,6 +38,7 @@ export function SavesPage() {
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [uploadConflict, setUploadConflict] = useState(false)
   const [uploadProgress, setUploadProgress] = useState(0)
+  const [dragActive, setDragActive] = useState(false)
   const uploadInput = useRef<HTMLInputElement | null>(null)
 
   const list = saves.data ?? []
@@ -43,6 +46,9 @@ export function SavesPage() {
   const filteredList = debouncedSearch
     ? list.filter((save) => save.cluster.toLowerCase().includes(debouncedSearch))
     : list
+  const sortedList = [...filteredList].sort((left, right) =>
+    sortAsc ? left.mtime - right.mtime : right.mtime - left.mtime,
+  )
   const derived =
     selected && list.some((save) => save.cluster === selected)
       ? selected
@@ -91,6 +97,10 @@ export function SavesPage() {
     rows[Math.max(0, Math.min(rows.length - 1, index))]?.focus()
   }
 
+  async function refreshSaves() {
+    await Promise.all([saves.refetch(), active.refetch()])
+  }
+
   const apply = useMutation({
     mutationFn: (cluster: string) => api.applySave(cluster),
     onSuccess: async (result) => {
@@ -121,7 +131,8 @@ export function SavesPage() {
       setUploadConflict(false)
       setUploadProgress(100)
       toast.success(`已上传存档 ${cluster}`)
-      await queryClient.invalidateQueries({ queryKey: ['saves'] })
+      await queryClient.invalidateQueries({ queryKey: ['saves'], refetchType: 'none' })
+      await Promise.all([saves.refetch(), active.refetch()])
       setSelected(cluster)
       setConfigTab({ cluster, tab: 'cluster' })
       setUploadOpen(false)
@@ -143,21 +154,33 @@ export function SavesPage() {
     setUploadProgress(0)
   }
 
-  function chooseUploadFile(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0] ?? null
-    event.target.value = ''
+  function startUpload(file: File) {
+    setUploadFile(file)
     setUploadError(null)
     setUploadConflict(false)
-    if (!file) {
-      setUploadFile(null)
-      return
+    setUploadProgress(0)
+    upload.mutate({ file, overwrite: false })
+  }
+
+  function acceptFiles(files: File[]) {
+    if (files.length === 0) return
+    const zip = files.find((file) => /\.zip$/i.test(file.name))
+    if (files.some((file) => !/\.zip$/i.test(file.name))) {
+      toast.error('只接受 .zip')
     }
-    if (!/\.zip$/i.test(file.name)) {
-      setUploadFile(null)
-      setUploadError('只接受 .zip')
-      return
-    }
-    setUploadFile(file)
+    if (zip) startUpload(zip)
+  }
+
+  function chooseUploadFile(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ''
+    acceptFiles(files)
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault()
+    setDragActive(false)
+    acceptFiles(Array.from(event.dataTransfer.files))
   }
 
   return (
@@ -168,27 +191,10 @@ export function SavesPage() {
         description="saves-root 下的 Cluster_*；应用后监控页的启停控制台会使用 active_cluster。"
         actions={
           <>
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<UploadIcon size={13} />}
-              onClick={openUpload}
-            >
-              上传存档
-            </Button>
             <Badge tone={active.data ? 'success' : 'warn'}>
               <StatusDot tone={active.data ? 'success' : 'warn'} />
               {active.data ? `active: ${active.data}` : '未应用存档'}
             </Badge>
-            <IconButton
-              label="刷新存档列表"
-              onClick={() => {
-                void saves.refetch()
-                void active.refetch()
-              }}
-            >
-              <RefreshIcon size={14} />
-            </IconButton>
           </>
         }
       />
@@ -212,46 +218,77 @@ export function SavesPage() {
               <Card enterIndex={0} className="flex min-h-0 flex-col overflow-hidden">
                 <CardHeader
                   title="存档列表"
-                  subtitle={`${list.length} 个 Cluster_* · 每 5s 刷新`}
-                  aside={<Badge tone="neutral">{list.filter((save) => save.active).length} active</Badge>}
+                  subtitle={`当前应用存档-${active.data ?? '未应用'}`}
+                  aside={
+                    <div className="flex items-center gap-2">
+                      <Badge tone="neutral">{list.length} clusters</Badge>
+                      <IconButton
+                        label="刷新存档列表"
+                        disabled={saves.isFetching || active.isFetching}
+                        onClick={() => void refreshSaves()}
+                      >
+                        {saves.isFetching || active.isFetching ? (
+                          <Spinner size={14} />
+                        ) : (
+                          <RefreshIcon size={14} />
+                        )}
+                      </IconButton>
+                    </div>
+                  }
                 />
                 <div className="shrink-0 border-b border-line p-2">
-                  <div className="relative">
-                    <SearchIcon
-                      size={14}
-                      className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-faint"
-                    />
-                    <TextInput
-                      value={search}
-                      placeholder="搜索 cluster…"
-                      aria-label="搜索存档"
-                      className="pr-8 pl-8"
-                      onChange={(event) => setSearch(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'ArrowDown') {
-                          event.preventDefault()
-                          focusRow(0)
-                        } else if (event.key === 'Enter' && filteredList.length > 0) {
-                          event.preventDefault()
-                          setSelected(filteredList[0].cluster)
-                          focusRow(0)
-                        } else if (event.key === 'Escape') {
-                          setSearch('')
-                        }
-                      }}
-                    />
-                    {search ? (
-                      <button
-                        type="button"
-                        aria-label="清空搜索"
-                        title="清空搜索"
-                        onClick={() => setSearch('')}
-                        className="absolute top-1/2 right-1.5 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-faint hover:bg-hover/30 hover:text-ink"
-                      >
-                        <XIcon size={13} />
-                      </button>
-                    ) : null}
+                  <div className="flex items-center gap-2">
+                    <div className="relative min-w-0 flex-1">
+                      <SearchIcon
+                        size={14}
+                        className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-faint"
+                      />
+                      <TextInput
+                        value={search}
+                        placeholder="搜索 cluster…"
+                        aria-label="搜索存档"
+                        className="pr-8 pl-8"
+                        onChange={(event) => setSearch(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'ArrowDown') {
+                            event.preventDefault()
+                            focusRow(0)
+                          } else if (event.key === 'Enter' && sortedList.length > 0) {
+                            event.preventDefault()
+                            setSelected(sortedList[0].cluster)
+                            focusRow(0)
+                          } else if (event.key === 'Escape') {
+                            setSearch('')
+                          }
+                        }}
+                      />
+                      {search ? (
+                        <button
+                          type="button"
+                          aria-label="清空搜索"
+                          title="清空搜索"
+                          onClick={() => setSearch('')}
+                          className="absolute top-1/2 right-1.5 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-faint hover:bg-hover/30 hover:text-ink"
+                        >
+                          <XIcon size={13} />
+                        </button>
+                      ) : null}
+                    </div>
+                    <IconButton
+                      label={sortAsc ? '升序' : '降序'}
+                      onClick={() => setSortAsc((current) => !current)}
+                    >
+                      {sortAsc ? '↑' : '↓'}
+                    </IconButton>
                   </div>
+                  <Button
+                    variant="secondary"
+                    icon={<UploadIcon size={13} />}
+                    className="mt-1.5 w-full"
+                    onClick={openUpload}
+                  >
+                    上传存档
+                  </Button>
                   <p className="mt-1.5 px-0.5 text-xs text-faint">
                     匹配 {filteredList.length} / 共 {list.length}
                   </p>
@@ -278,7 +315,7 @@ export function SavesPage() {
                     />
                   ) : (
                     <div className="flex flex-col gap-1.5">
-                      {filteredList.map((save, index) => (
+                      {sortedList.map((save, index) => (
                         <SaveRow
                           key={save.cluster}
                           index={index}
@@ -392,11 +429,11 @@ export function SavesPage() {
         footer={
           <>
             <Button
-              variant="ghost"
-              onClick={() => setUploadOpen(false)}
+              variant="secondary"
+              onClick={() => uploadInput.current?.click()}
               disabled={upload.isPending}
             >
-              取消
+              手动上传
             </Button>
             {uploadConflict ? (
               <Button
@@ -407,16 +444,14 @@ export function SavesPage() {
               >
                 覆盖
               </Button>
-            ) : (
-              <Button
-                variant="primary"
-                loading={upload.isPending}
-                disabled={!uploadFile}
-                onClick={() => uploadFile && upload.mutate({ file: uploadFile, overwrite: false })}
-              >
-                上传
-              </Button>
-            )}
+            ) : null}
+            <Button
+              variant="ghost"
+              onClick={() => setUploadOpen(false)}
+              disabled={upload.isPending}
+            >
+              取消
+            </Button>
           </>
         }
       >
@@ -429,38 +464,56 @@ export function SavesPage() {
             className="hidden"
             onChange={chooseUploadFile}
           />
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="secondary"
-              disabled={upload.isPending}
-              onClick={() => uploadInput.current?.click()}
-            >
-              选择文件
-            </Button>
+          <div
+            aria-label="拖放上传"
+            onDragEnter={(event) => {
+              event.preventDefault()
+              setDragActive(true)
+            }}
+            onDragOver={(event) => {
+              event.preventDefault()
+              setDragActive(true)
+            }}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setDragActive(false)
+              }
+            }}
+            onDrop={handleDrop}
+            className={cn(
+              'grid place-items-center gap-2 rounded-lg border border-dashed px-4 py-6 transition-colors',
+              dragActive ? 'border-accent bg-hover/30' : 'border-line',
+            )}
+          >
             {uploadFile ? (
-              <span className="min-w-0 truncate text-sm text-muted" title={uploadFile.name}>
+              <span
+                className="max-w-full truncate text-sm text-muted"
+                title={uploadFile.name}
+              >
                 {uploadFile.name} · {formatUploadSize(uploadFile.size)}
               </span>
+            ) : (
+              <UploadIcon size={22} className="text-faint" />
+            )}
+            {upload.isPending ? (
+              <div className="grid w-full gap-1">
+                <div
+                  className="h-1.5 overflow-hidden rounded-full bg-hover/70"
+                  role="progressbar"
+                  aria-label="上传进度"
+                  aria-valuenow={uploadProgress}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div
+                    className="h-full rounded-full bg-accent transition-[width] duration-150"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
+                <span className="tnum text-center text-xs text-faint">{uploadProgress}%</span>
+              </div>
             ) : null}
           </div>
-          {upload.isPending ? (
-            <div className="grid gap-1">
-              <div
-                className="h-1.5 overflow-hidden rounded-full bg-hover/70"
-                role="progressbar"
-                aria-label="上传进度"
-                aria-valuenow={uploadProgress}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              >
-                <div
-                  className="h-full rounded-full bg-accent transition-[width] duration-150"
-                  style={{ width: `${uploadProgress}%` }}
-                />
-              </div>
-              <span className="tnum text-xs text-faint">{uploadProgress}%</span>
-            </div>
-          ) : null}
         </div>
       </Dialog>
     </div>

@@ -8,17 +8,15 @@ import type {
   ModOptionChoice,
   SaveMod,
   SaveModsResponse,
-  WriteResponse,
 } from '../../lib/api/types'
-import { WriteResultPanel } from '../../components/schema/SchemaForm'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { CardHeader } from '../../components/ui/Card'
 import { Checkbox, NumberInput, Select, TextInput, Toggle } from '../../components/ui/Field'
+import { Dialog } from '../../components/ui/Dialog'
 import { EmptyState, ErrorState, LoadingBlock } from '../../components/ui/State'
-import { ToastOnChange } from '../../components/ui/ToastOnChange'
 import { toast } from '../../components/ui/toast'
-import { ChevronDownIcon, ChevronRightIcon, DownloadIcon, PuzzleIcon } from '../../components/icons'
+import { DownloadIcon, PuzzleIcon, SettingsIcon } from '../../components/icons'
 
 type NormalizedOption = ModOption & {
   key: string
@@ -85,29 +83,6 @@ function normalizeMods(data: SaveModsResponse | undefined): SaveMod[] {
   }))
 }
 
-function normalizeWrite(response: WriteResponse): WriteResponse {
-  const written = Array.isArray(response.written)
-    ? response.written
-    : typeof response.written === 'string'
-      ? [response.written]
-      : []
-  const backup = response.backup ?? null
-  const backups = Array.isArray(response.backups)
-    ? response.backups
-    : backup
-      ? [backup]
-      : []
-  return {
-    written,
-    restart_required: Boolean(response.restart_required),
-    backup: backup ?? backups[0] ?? null,
-    backups,
-    ok: response.ok,
-    shards: response.shards,
-    errors: response.errors,
-  }
-}
-
 export function SaveModsPanel({ cluster }: { cluster: string }) {
   const queryClient = useQueryClient()
   const mods = useQuery({
@@ -151,7 +126,7 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
           <div className="divide-y divide-line">
             {list.map((mod) => (
               <ModRow
-                key={mod.id}
+                key={`${mod.id}:${mod.installed !== false}`}
                 cluster={cluster}
                 mod={mod}
                 onSaved={() => void refresh()}
@@ -177,33 +152,57 @@ function ModRow({
   const options = useMemo(() => normalizeOptions(mod), [mod])
   const [enabled, setEnabled] = useState(mod.enabled)
   const [values, setValues] = useState<Record<string, JsonValue>>(() => modValues(mod))
-  const [open, setOpen] = useState(false)
-  const [result, setResult] = useState<WriteResponse | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [dialogError, setDialogError] = useState<string | null>(null)
   const name = mod.name || mod.id
+
+  function writeErrorText(response: { errors?: Array<{ shard: string; error: string }> }) {
+    return (
+      response.errors?.map((item) => `${item.shard}: ${item.error}`).join('；') ||
+      '部分 shard 写入失败'
+    )
+  }
 
   const save = useMutation({
     mutationFn: () =>
       api.putSaveMod(
         cluster,
         mod.id,
-        installed ? { enabled, options: values } : { enabled },
+        options.length > 0 ? { enabled, options: values } : { enabled },
       ),
     onSuccess: (response) => {
-      setError(null)
       if (response.ok === false) {
-        setResult(null)
-        const text =
-          response.errors?.map((item) => `${item.shard}: ${item.error}`).join('；') ||
-          '部分 shard 写入失败'
+        const text = writeErrorText(response)
+        setDialogError(text)
         toast.error(text)
-      } else {
-        setResult(normalizeWrite(response))
-        toast.success(`已保存 ${name}`)
+        return
+      }
+      setDialogError(null)
+      setDialogOpen(false)
+      toast.success(`已保存 ${name}`)
+      onSaved()
+    },
+    onError: (saveError) => {
+      const text = describeError(saveError)
+      setDialogError(text)
+      toast.error(text)
+    },
+  })
+
+  const toggle = useMutation({
+    mutationFn: (next: boolean) => api.putSaveMod(cluster, mod.id, { enabled: next }),
+    onSuccess: (response, next) => {
+      if (response.ok === false) {
+        setEnabled(!next)
+        toast.error(writeErrorText(response))
+        return
       }
       onSaved()
     },
-    onError: (saveError) => setError(describeError(saveError)),
+    onError: (toggleError) => {
+      setEnabled(mod.enabled)
+      toast.error(describeError(toggleError))
+    },
   })
 
   const download = useMutation({
@@ -221,9 +220,11 @@ function ModRow({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span className="truncate text-sm font-semibold text-ink" title={mod.name}>
-              {installed ? name : mod.id}
+              {name}
             </span>
-            <code className="font-mono text-xs text-faint">{mod.id}</code>
+            {name !== mod.id ? (
+              <code className="font-mono text-xs text-faint">{mod.id}</code>
+            ) : null}
             <Badge tone={installed ? 'success' : 'neutral'}>
               {installed ? '已下载' : '未下载'}
             </Badge>
@@ -231,18 +232,24 @@ function ModRow({
         </div>
         <Toggle
           checked={enabled}
-          onChange={setEnabled}
-          disabled={save.isPending}
+          onChange={(next) => {
+            setEnabled(next)
+            toggle.mutate(next)
+          }}
+          disabled={toggle.isPending}
           label={`${name} enabled`}
         />
         {installed ? (
           <Button
             size="sm"
-            variant="ghost"
-            icon={open ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
-            onClick={() => setOpen((current) => !current)}
+            variant="secondary"
+            icon={<SettingsIcon size={13} />}
+            onClick={() => {
+              setDialogError(null)
+              setDialogOpen(true)
+            }}
           >
-            设置
+            配置
           </Button>
         ) : (
           <Button
@@ -255,37 +262,54 @@ function ModRow({
             下载
           </Button>
         )}
-        <Button size="sm" variant="primary" loading={save.isPending} onClick={() => save.mutate()}>
-          保存
-        </Button>
       </div>
 
-      {installed && open && options.length > 0 ? (
-        <div className="mt-2 grid gap-2 border-t border-line pt-2">
-          {options.map((option) => (
-            <OptionField
-              key={option.key}
-              prefix={mod.id}
-              option={option}
-              value={values[option.key]}
+      <Dialog
+        open={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        title={name}
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => setDialogOpen(false)}
               disabled={save.isPending}
-              onChange={(next) =>
-                setValues((current) => ({
-                  ...current,
-                  [option.key]: next,
-                }))
-              }
-            />
-          ))}
+            >
+              取消
+            </Button>
+            <Button variant="primary" loading={save.isPending} onClick={() => save.mutate()}>
+              保存
+            </Button>
+          </>
+        }
+      >
+        <div className="grid gap-2">
+          {dialogError ? (
+            <p role="alert" className="text-sm break-words text-danger-text">
+              {dialogError}
+            </p>
+          ) : null}
+          {options.length === 0 ? (
+            <EmptyState icon={<PuzzleIcon size={32} />} title="无配置项" />
+          ) : (
+            options.map((option) => (
+              <OptionField
+                key={option.key}
+                prefix={mod.id}
+                option={option}
+                value={values[option.key]}
+                disabled={save.isPending}
+                onChange={(next) =>
+                  setValues((current) => ({
+                    ...current,
+                    [option.key]: next,
+                  }))
+                }
+              />
+            ))
+          )}
         </div>
-      ) : null}
-
-      <ToastOnChange message={error} />
-      {result ? (
-        <div className="mt-2">
-          <WriteResultPanel result={result} />
-        </div>
-      ) : null}
+      </Dialog>
     </div>
   )
 }

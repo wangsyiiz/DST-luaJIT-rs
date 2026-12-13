@@ -37,7 +37,6 @@ export function useSavesQuery() {
   return useQuery({
     queryKey: ['saves'],
     queryFn: ({ signal }) => api.saves(signal),
-    refetchInterval: 5000,
   })
 }
 
@@ -54,7 +53,6 @@ export function useActiveSaveQuery() {
         throw error
       }
     },
-    refetchInterval: 5000,
   })
 }
 

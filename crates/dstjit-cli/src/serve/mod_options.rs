@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
@@ -95,6 +95,20 @@ fn override_ids(table: &LuaTable) -> Vec<String> {
     ids.into_iter().collect()
 }
 
+fn resolve_mod_dir(mods_dir: &Path, id: &str) -> PathBuf {
+    let direct = mods_dir.join(id);
+    if direct.join("modinfo.lua").is_file() {
+        return direct;
+    }
+    if let Ok(numeric) = mod_cmd::parse_modid(id) {
+        let normalized = mods_dir.join(numeric);
+        if normalized.join("modinfo.lua").is_file() {
+            return normalized;
+        }
+    }
+    direct
+}
+
 #[derive(PartialEq)]
 struct ModState {
     enabled: bool,
@@ -171,7 +185,7 @@ pub fn list(state: &AppState, cluster: &str) -> Result<Value, ApiError> {
     let mods_dir = state.dir.join("mods");
     let mut mods = Vec::new();
     for id in master_ids {
-        let mod_dir = mods_dir.join(&id);
+        let mod_dir = resolve_mod_dir(&mods_dir, &id);
         let installed = mod_dir.join("modinfo.lua").is_file();
         let state = mod_state(&master_table, &id);
         let current = master_table
@@ -241,13 +255,14 @@ pub fn list(state: &AppState, cluster: &str) -> Result<Value, ApiError> {
 }
 
 pub fn update(state: &AppState, cluster: &str, id: &str, body: &Value) -> Result<Value, ApiError> {
-    let id = mod_cmd::parse_modid(id).map_err(|_| ApiError::bad_request("非法 mod id"))?;
+    let raw_id = id.trim();
+    mod_cmd::parse_modid(raw_id).map_err(|_| ApiError::bad_request("非法 mod id"))?;
     let root = saves::save_dir(state, cluster)?;
     let shards = crate::cluster::discover_shards(&root).map_err(ApiError::from)?;
     if shards.is_empty() {
         return Err(ApiError::not_found("存档没有 shard"));
     }
-    let mod_dir = state.dir.join("mods").join(&id);
+    let mod_dir = resolve_mod_dir(&state.dir.join("mods"), raw_id);
     let installed = mod_dir.join("modinfo.lua").is_file();
 
     let enabled = match body.get("enabled") {
@@ -298,13 +313,13 @@ pub fn update(state: &AppState, cluster: &str, id: &str, body: &Value) -> Result
         };
         let mut merged_options = options.clone();
         if let Some(provided) = &options {
-            let mut merged = current_options(&shard.dir, &id).unwrap_or_default();
+            let mut merged = current_options(&shard.dir, raw_id).unwrap_or_default();
             for (key, value) in provided {
                 merged.insert(key.clone(), value.clone());
             }
             merged_options = Some(merged);
         }
-        let output = match apply(&text, &id, enabled, merged_options.as_ref()) {
+        let output = match apply(&text, raw_id, enabled, merged_options.as_ref()) {
             Ok(output) => output,
             Err(err) => {
                 errors.push(json!({ "shard": shard.name, "error": err }));
