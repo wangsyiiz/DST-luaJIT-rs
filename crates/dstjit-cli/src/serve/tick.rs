@@ -52,7 +52,10 @@ struct ShardTick {
 }
 
 pub struct TickStore {
-    enabled: bool,
+    /// 配置有效值（`dstjit.json`/CLI 的 `tick_probe`）：决定下一次启动是否采样。
+    probe: AtomicBool,
+    /// 当前这次运行是否真的在采样（运行中且启动时探针开启）。
+    active: AtomicBool,
     history: usize,
     shards: Mutex<HashMap<String, ShardTick>>,
 }
@@ -63,16 +66,33 @@ pub struct TailHandle {
 }
 
 impl TickStore {
-    pub fn new(enabled: bool, history: usize) -> Self {
+    pub fn new(probe: bool, history: usize) -> Self {
         Self {
-            enabled,
+            probe: AtomicBool::new(probe),
+            active: AtomicBool::new(false),
             history: history.max(1),
             shards: Mutex::new(HashMap::new()),
         }
     }
 
-    pub fn enabled(&self) -> bool {
-        self.enabled
+    /// 配置有效值：下一次 start 是否注入探针。
+    pub fn probe(&self) -> bool {
+        self.probe.load(Ordering::SeqCst)
+    }
+
+    /// `PUT /api/config` 写入后立即更新内存有效值。
+    pub fn set_probe(&self, enabled: bool) {
+        self.probe.store(enabled, Ordering::SeqCst);
+    }
+
+    /// 当前这次运行是否真的在采样；`/api/tick.enabled` 与它一致。
+    pub fn active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    /// 实例启动成功时置 true，stop/自行退出后置 false。
+    pub fn set_active(&self, active: bool) {
+        self.active.store(active, Ordering::SeqCst);
     }
 
     pub fn clear(&self) {
@@ -108,7 +128,7 @@ impl TickStore {
 
     /// `/api/tick` 的 JSON；`filter=None` 返回全部 shard。
     pub fn value(&self, filter: Option<&str>) -> Value {
-        if !self.enabled {
+        if !self.active() {
             return json!({ "enabled": false, "shards": [] });
         }
         let shards = self.shards.lock().unwrap_or_else(|e| e.into_inner());
@@ -156,8 +176,13 @@ impl Default for ShardTick {
 }
 
 /// 起一个 shard 的 tail 线程；探针关闭时返回 `None`。
-pub fn spawn_tailer(state: AppState, shard: String, path: PathBuf) -> Option<TailHandle> {
-    if !state.tick.enabled() {
+pub fn spawn_tailer(
+    state: AppState,
+    shard: String,
+    path: PathBuf,
+    probe: bool,
+) -> Option<TailHandle> {
+    if !probe {
         return None;
     }
     state.tick.register_shard(&shard);
@@ -293,6 +318,7 @@ mod tests {
     #[test]
     fn ring_keeps_newest_history_and_total() {
         let store = TickStore::new(true, 2);
+        store.set_active(true);
         for n in 1..=3 {
             store.push_line(
                 "Master",
@@ -312,10 +338,20 @@ mod tests {
     #[test]
     fn disabled_store_has_empty_shape() {
         let store = TickStore::new(false, 2);
+        store.set_active(false);
         store.push_line(
             "Master",
             "DSTJIT_TICK shard=Master n=1 avg=1.0 p50=1.0 p95=1.0 p99=1.0 max=1.0",
         );
+        assert_eq!(store.value(None), json!({ "enabled": false, "shards": [] }));
+    }
+
+    #[test]
+    fn probe_alone_does_not_report_enabled() {
+        // 配置开启但本次运行未启动：tick_active=false，`/api/tick.enabled` 也为 false。
+        let store = TickStore::new(true, 2);
+        assert!(store.probe());
+        assert!(!store.active());
         assert_eq!(store.value(None), json!({ "enabled": false, "shards": [] }));
     }
 }

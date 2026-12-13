@@ -73,6 +73,7 @@ function stateJson() {
     uptime_s: server.running ? Math.max(0, now() - server.uptimeStart) : 0,
     last_exit: server.lastExit,
     tick_probe: mockTick.enabled,
+    tick_active: server.running && mockTick.enabled,
     metrics_active: server.running,
     run_id: server.runId,
   }

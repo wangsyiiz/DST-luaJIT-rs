@@ -69,7 +69,7 @@ impl Default for Config {
             lua_vm_type: GameLuaType::Jit,
             disable_jit_when_server: true,
             disable_game_scripts_zip: false,
-            tick_probe: false,
+            tick_probe: true,
             relocations: BTreeMap::new(),
             fail_safe: FailSafePolicy::RunGameAndLogError,
             log_level: "info".into(),
@@ -243,7 +243,7 @@ fn parse_text(text: &str, path: &Path) -> Loaded {
         )),
     }
 
-    // 可选键：缺省为 false（不记 error，兼容旧配置）。
+    // 可选键：缺省为 true（不记 error，兼容旧配置）。
     match object.get("tick_probe") {
         None => {}
         Some(Value::Bool(value)) => config.tick_probe = *value,
@@ -496,7 +496,7 @@ pub const UI_FIELDS: &[UiField] = &[
     UiField {
         key: "tick_probe",
         kind: UiKind::Bool,
-        default: "false",
+        default: "true",
         options: &[],
         label: "Tick 耗时探针",
         help: "每 600 tick 记录一次调度耗时，并在控制台查看 p50/p95/p99",
@@ -684,6 +684,7 @@ mod tests {
         "lua_vm_type": "game",
         "disable_jit_when_server": false,
         "disable_game_scripts_zip": true,
+        "tick_probe": false,
         "relocations": { "a.lua": "b.lua" },
         "fail_safe": "run_game_and_log_error",
         "log_level": "debug",
@@ -698,6 +699,7 @@ mod tests {
         assert_eq!(loaded.config.lua_vm_type, GameLuaType::Game);
         assert!(!loaded.config.disable_jit_when_server);
         assert!(loaded.config.disable_game_scripts_zip);
+        // 默认 true；下面显式写 false 的用例验证可关闭。
         assert!(!loaded.config.tick_probe);
         assert_eq!(
             loaded.config.relocations.get("a.lua").map(String::as_str),
@@ -803,13 +805,23 @@ mod tests {
             r#"{"tick_probe":"yes","lua_vm_type":"jit","disable_jit_when_server":false,"fail_safe":"run_game_and_log_error","log_level":"info","signatures":"sig.json","sentinel_dir":"/tmp/x"}"#,
             Path::new("test.json"),
         );
-        assert!(!loaded.config.tick_probe);
+        // 非法值回退到默认值 true。
+        assert!(loaded.config.tick_probe);
         assert!(
             loaded
                 .errors
                 .iter()
                 .any(|error| error.contains("invalid tick_probe"))
         );
+    }
+
+    #[test]
+    fn tick_probe_defaults_to_true_when_missing() {
+        let loaded = parse_text(
+            r#"{"lua_vm_type":"jit","disable_jit_when_server":false,"fail_safe":"run_game_and_log_error","log_level":"info","signatures":"sig.json","sentinel_dir":"/tmp/x"}"#,
+            Path::new("test.json"),
+        );
+        assert!(loaded.config.tick_probe);
     }
 
     #[test]

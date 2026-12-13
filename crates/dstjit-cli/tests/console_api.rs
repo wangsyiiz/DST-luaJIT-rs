@@ -654,8 +654,13 @@ fn tick_api_reads_shard_log_ring_and_state() {
     let (status, body) = serve.http("GET", "/api/state", None);
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["tick_probe"], true);
+    // 还没启动：配置开启但本次运行尚未采集。
+    assert_eq!(json_body(&body)["tick_active"], false);
 
     start_master(&serve);
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["tick_active"], true);
     let log = tick_log_path(&fixture);
     append_log(&log, &expected_tick(1, 1.1, 1.2, 1.3, 1.4, 9.9));
     append_log(&log, &expected_tick(2, 2.1, 2.2, 2.3, 2.4, 8.8));
@@ -691,6 +696,11 @@ fn tick_api_reads_shard_log_ring_and_state() {
     assert_eq!(json_body(&body), json!({ "enabled": true, "shards": [] }));
 
     stop_master(&serve);
+    let state = wait_for_json(&serve, "/api/state", Duration::from_secs(5), |value| {
+        value["running"] == false
+    });
+    assert_eq!(state["tick_active"], false);
+    assert_eq!(state["tick_probe"], true);
 }
 
 #[test]
@@ -698,11 +708,13 @@ fn tick_api_disabled_shape_and_state() {
     let fixture = Fixture::new("tick-off");
     let server = fixture.server();
     let saves_root = fixture.saves_root();
-    let serve = Serve::spawn(&server, &saves_root, &[]);
+    // 默认开启；显式 `--tick-probe=false` 关闭。
+    let serve = Serve::spawn(&server, &saves_root, &["--tick-probe=false"]);
 
     let (status, body) = serve.http("GET", "/api/state", None);
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["tick_probe"], false);
+    assert_eq!(json_body(&body)["tick_active"], false);
 
     start_master(&serve);
     let log = tick_log_path(&fixture);
@@ -726,6 +738,51 @@ fn tick_probe_config_enables_state() {
     let (status, body) = serve.http("GET", "/api/state", None);
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["tick_probe"], true);
+}
+
+#[test]
+fn tick_probe_put_updates_state_without_restart() {
+    let fixture = Fixture::new("tick-put");
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(lib.join("dstjit.json"), r#"{"tick_probe":false}"#).unwrap();
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["tick_probe"], false);
+    assert_eq!(json_body(&body)["tick_active"], false);
+
+    // PUT 写 tick_probe：无需重启 serve，内存有效值立即变化。
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"tick_probe":true}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["tick_probe"], true);
+    assert_eq!(json_body(&body)["tick_active"], false);
+
+    // 下一次 start 按新值注入：启动后本次运行真的在采集。
+    start_master(&serve);
+    let (status, body) = serve.http("GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["tick_active"], true);
+    let (status, body) = serve.http("GET", "/api/tick", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["enabled"], true);
+
+    stop_master(&serve);
+    let state = wait_for_json(&serve, "/api/state", Duration::from_secs(5), |value| {
+        value["running"] == false
+    });
+    assert_eq!(state["tick_active"], false);
+    assert_eq!(state["tick_probe"], true);
+    let (status, body) = serve.http("GET", "/api/tick", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["enabled"], false);
 }
 
 #[test]

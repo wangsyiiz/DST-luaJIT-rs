@@ -430,11 +430,12 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
   const chartRef = useRef<HTMLDivElement | null>(null)
   const pointerRef = useRef<ChartPointer | null>(null)
   const running = state.data?.running ?? false
-  const probeOn = state.data?.tick_probe !== false
-  const tick = useTickQuery(activeShard, running, probeOn, state.data?.run_id ?? 0)
+  const probeOn = state.data?.tick_probe === true
+  const tickActive = state.data?.tick_active === true
+  const tick = useTickQuery(activeShard, running, probeOn && tickActive, state.data?.run_id ?? 0)
   const enabled = tick.data?.enabled === true
-  // stop 后查询停轮询但保留缓存，曲线冻结在停机前；新 run_id 的 key 没有旧缓存。
-  const live = probeOn && enabled
+  // 只有本次运行真的在采样才画图；stop 后 tick_active 变 false，回到空态。
+  const live = probeOn && tickActive && enabled
   const shardData = live
     ? (tick.data?.shards.find((item) => item.shard === activeShard) ?? tick.data?.shards[0] ?? null)
     : null
@@ -470,10 +471,10 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
   const empty = !live || activeShard === null || points.length === 0
   const emptyLabel = pending
     ? '读取采样中…'
-    : !running
-      ? 'stopped'
-      : !probeOn || !enabled
-        ? 'tick_probe: false'
+    : !probeOn
+      ? '探针未开启'
+      : !tickActive
+        ? '重启后开始采集'
         : activeShard === null
           ? 'shard: —'
           : 'series: []'
