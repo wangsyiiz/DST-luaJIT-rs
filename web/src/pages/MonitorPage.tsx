@@ -23,9 +23,7 @@ import {
 import { useMetricsQuery, useStateQuery, useTickQuery } from '../app/queries'
 import { useEffects } from '../app/effects'
 import { useTheme } from '../app/theme-context'
-import { ClockIcon, CpuIcon, MemoryIcon, RefreshIcon } from '../components/icons'
-import { Badge, StatusDot } from '../components/ui/Badge'
-import { Button } from '../components/ui/Button'
+import { ClockIcon, CpuIcon, MemoryIcon } from '../components/icons'
 import { Card, CardHeader } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
 import { ErrorState } from '../components/ui/State'
@@ -165,7 +163,6 @@ export function MonitorPage() {
   })
   const theme = useTheme()
   const effects = useEffects()
-  const running = state.data?.running ?? false
   const dark =
     theme.mode === 'dark' ||
     (theme.mode === 'system' &&
@@ -190,26 +187,6 @@ export function MonitorPage() {
         eyebrow="Monitor"
         title="监控"
         description="按 shard 的 CPU / RSS 折线、启停控制与日志。"
-        actions={
-          <>
-            <Badge tone={running ? 'success' : 'neutral'}>
-              <StatusDot tone={running ? 'success' : 'neutral'} pulse={running} />
-              {running ? 'running' : 'stopped'}
-            </Badge>
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={state.isFetching}
-              icon={<RefreshIcon size={13} />}
-              onClick={() => {
-                void state.refetch()
-                void metrics.refetch()
-              }}
-            >
-              刷新
-            </Button>
-          </>
-        }
       />
 
       <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4">

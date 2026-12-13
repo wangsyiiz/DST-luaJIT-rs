@@ -1,5 +1,6 @@
-import { useRef, useState, type ChangeEvent, type DragEvent } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
 import { useActiveSaveQuery, useSavesQuery } from '../app/queries'
 import { ArchiveIcon, RefreshIcon, SearchIcon, UploadIcon, XIcon } from '../components/icons'
 import { Badge, StatusDot } from '../components/ui/Badge'
@@ -25,7 +26,8 @@ export function SavesPage() {
   const queryClient = useQueryClient()
   const saves = useSavesQuery()
   const active = useActiveSaveQuery()
-  const [selected, setSelected] = useState<string | null>(null)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const urlCluster = searchParams.get('cluster')
   const [sortAsc, setSortAsc] = useState(false)
   const [configTab, setConfigTab] = useState<{ cluster: string | null; tab: string }>({
     cluster: null,
@@ -49,13 +51,29 @@ export function SavesPage() {
   const sortedList = [...filteredList].sort((left, right) =>
     sortAsc ? left.mtime - right.mtime : right.mtime - left.mtime,
   )
+  // 选中项以 URL 的 cluster 参数为准；参数失效或未提供时回落到 active 存档。
   const derived =
-    selected && list.some((save) => save.cluster === selected)
-      ? selected
+    urlCluster && list.some((save) => save.cluster === urlCluster)
+      ? urlCluster
       : active.data && list.some((save) => save.cluster === active.data)
         ? active.data
-        : (list.find((save) => save.size_mb > 0)?.cluster ?? list[0]?.cluster ?? null)
+        : null
   const selectedSave = list.find((save) => save.cluster === derived) ?? null
+
+  function selectSave(cluster: string) {
+    const next = new URLSearchParams(searchParams)
+    next.set('cluster', cluster)
+    setSearchParams(next, { replace: true })
+  }
+
+  // 列表刷新/上传/删除后 URL 里的 cluster 可能已不存在：清掉参数并回落到 active。
+  useEffect(() => {
+    if (!urlCluster || !saves.data) return
+    if (saves.data.some((save) => save.cluster === urlCluster)) return
+    const next = new URLSearchParams(searchParams)
+    next.delete('cluster')
+    setSearchParams(next, { replace: true })
+  }, [urlCluster, saves.data, searchParams, setSearchParams])
   const configTabs = selectedSave
     ? [
         {
@@ -133,7 +151,7 @@ export function SavesPage() {
       toast.success(`已上传存档 ${cluster}`)
       await queryClient.invalidateQueries({ queryKey: ['saves'], refetchType: 'none' })
       await Promise.all([saves.refetch(), active.refetch()])
-      setSelected(cluster)
+      selectSave(cluster)
       setConfigTab({ cluster, tab: 'cluster' })
       setUploadOpen(false)
       setUploadFile(null)
@@ -255,7 +273,7 @@ export function SavesPage() {
                             focusRow(0)
                           } else if (event.key === 'Enter' && sortedList.length > 0) {
                             event.preventDefault()
-                            setSelected(sortedList[0].cluster)
+                            selectSave(sortedList[0].cluster)
                             focusRow(0)
                           } else if (event.key === 'Escape') {
                             setSearch('')
@@ -322,7 +340,7 @@ export function SavesPage() {
                           save={save}
                           selected={save.cluster === derived}
                           applying={apply.isPending && apply.variables === save.cluster}
-                          onSelect={() => setSelected(save.cluster)}
+                          onSelect={() => selectSave(save.cluster)}
                           onApply={() => apply.mutate(save.cluster)}
                           onNavigate={focusRow}
                         />
