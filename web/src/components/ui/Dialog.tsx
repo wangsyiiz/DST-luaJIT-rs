@@ -8,6 +8,7 @@ export function Dialog({
   onClose,
   title,
   description,
+  toolbar,
   children,
   footer,
   size = 'default',
@@ -16,6 +17,7 @@ export function Dialog({
   onClose: () => void
   title: string
   description?: string
+  toolbar?: ReactNode
   children?: ReactNode
   footer?: ReactNode
   size?: 'default' | 'wide'
@@ -66,6 +68,9 @@ export function Dialog({
               <XIcon size={14} />
             </IconButton>
           </header>
+          {toolbar === undefined ? null : (
+            <div className="shrink-0 border-b border-line px-4 py-2">{toolbar}</div>
+          )}
           {children === undefined ? null : (
             <div className="scroll-slim min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
               {children}

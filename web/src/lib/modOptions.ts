@@ -92,6 +92,67 @@ export function modOptionValues(mod: SaveMod): Record<string, JsonValue> {
   return values
 }
 
+function textOf(value: unknown): string {
+  return value === null || value === undefined ? '' : String(value)
+}
+
+function choiceSearchText(choice: ModOptionChoice): string {
+  if (choice !== null && typeof choice === 'object') {
+    return [choice.label, choice.description, choice.data]
+      .map(textOf)
+      .filter(Boolean)
+      .join('\n')
+  }
+  return textOf(choice)
+}
+
+function optionSearchText(option: NormalizedOption): string {
+  const parts = [textOf(option.label), textOf(option.name)]
+  if (option.kind === 'select' || option.kind === 'multi') {
+    for (const choice of option.choices) parts.push(choice.label)
+    for (const choice of option.options ?? []) parts.push(choiceSearchText(choice))
+  }
+  return parts.join('\n').toLowerCase()
+}
+
+/**
+ * 按关键字过滤模组配置项（label / name / select·multi 选项文案）。
+ * 分隔线只在它后面至少有一个匹配字段时保留，避免留下空分组标题。
+ */
+export function filterModOptions(
+  options: NormalizedOption[],
+  query: string,
+): NormalizedOption[] {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return options
+
+  const result: NormalizedOption[] = []
+  let group: NormalizedOption[] = []
+
+  function flush() {
+    if (group.length === 0) return
+    const divider = group[0]?.divider ? group[0] : null
+    const fields = divider ? group.slice(1) : group
+    const matched = fields.filter((option) => optionSearchText(option).includes(needle))
+    if (matched.length > 0) {
+      if (divider) result.push(divider)
+      result.push(...matched)
+    }
+    group = []
+  }
+
+  for (const option of options) {
+    if (option.divider) {
+      flush()
+      group = [option]
+    } else {
+      group.push(option)
+    }
+  }
+  flush()
+  return result
+}
+
 export function submitValues(
   options: NormalizedOption[],
   values: Record<string, JsonValue>,
