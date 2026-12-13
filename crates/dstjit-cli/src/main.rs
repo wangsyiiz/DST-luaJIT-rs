@@ -10,6 +10,7 @@ mod cmd;
 mod doctor;
 mod install;
 mod log;
+mod lua_value;
 mod mod_cmd;
 mod mod_info;
 mod run;
@@ -82,9 +83,12 @@ enum Cmd {
     /// 向 run 建立的控制台通道发送命令
     #[command(name = "cmd")]
     Console {
-        /// 要发送的命令（空格连接成一行）
-        #[arg(required = true, num_args = 1..)]
+        /// 要发送的命令（空格连接成一行；与 --text-file 二选一）
+        #[arg(num_args = 0..)]
         command: Vec<String>,
+        /// 从文件或 stdin（`-`）读取要发送的 Lua 文本（与位置参数二选一）
+        #[arg(long = "text-file")]
+        text_file: Option<PathBuf>,
         /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
         #[arg(long)]
         dir: Option<PathBuf>,
@@ -103,6 +107,9 @@ enum Cmd {
         /// --wait 超时按失败退出 4
         #[arg(long)]
         strict: bool,
+        /// 输出 JSON（每个 shard 一行）
+        #[arg(long)]
+        json: bool,
     },
     /// 启动 Web 控制台后端（JSON API + 静态托管，无登录）
     Serve {
@@ -349,6 +356,9 @@ struct ModRemoveArgs {
     /// shard 名 / master / all（缺省 all；仅 --purge-overrides 使用）
     #[arg(long)]
     shard: Option<String>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -364,6 +374,9 @@ struct ModSearchArgs {
     /// Steam Web API key（缺省读 STEAM_API_KEY）
     #[arg(long)]
     api_key: Option<String>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -535,6 +548,7 @@ fn command_aliases(key: &str) -> &'static [(char, &'static str)] {
             ('w', "--wait"),
             ('t', "--timeout"),
             ('r', "--strict"),
+            ('j', "--json"),
         ],
         "steam install" | "steam update" => &[
             ('d', "--dir"),
@@ -584,8 +598,13 @@ fn command_aliases(key: &str) -> &'static [(char, &'static str)] {
             ('j', "--json"),
         ],
         "mod list" => &[('d', "--dir"), ('c', "--cluster"), ('j', "--json")],
-        "mod remove" => &[('d', "--dir"), ('p', "--purge-overrides"), ('s', "--shard")],
-        "mod search" => &[('l', "--local-only"), ('a', "--api-key")],
+        "mod remove" => &[
+            ('d', "--dir"),
+            ('p', "--purge-overrides"),
+            ('s', "--shard"),
+            ('j', "--json"),
+        ],
+        "mod search" => &[('l', "--local-only"), ('a', "--api-key"), ('j', "--json")],
         _ => &[],
     }
 }
@@ -621,12 +640,14 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 cluster: args.cluster,
                 purge_overrides: args.purge_overrides,
                 shard: args.shard,
+                json: args.json,
             }),
             ModCmd::Search(args) => mod_cmd::run_search(mod_cmd::SearchOptions {
                 keyword: args.keyword,
                 dir: args.dir,
                 local_only: args.local_only,
                 api_key: args.api_key,
+                json: args.json,
             }),
         },
         Cmd::Run {
@@ -650,12 +671,14 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         }),
         Cmd::Console {
             command,
+            text_file,
             dir,
             cluster,
             shard,
             wait,
             timeout,
             strict,
+            json,
         } => cmd::run(cmd::CmdOptions {
             dir,
             cluster,
@@ -664,6 +687,8 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             timeout,
             strict,
             command,
+            text_file,
+            json,
         }),
         Cmd::Serve {
             dir,

@@ -15,7 +15,7 @@ let cli = Cli::parse_from(normalize_argv(argv));
 ```
 全局:        -h=--help  -v=--version
 run:         -d=--dir -c=--cluster -s=--shard -v=--vm -k=--skip-sign -n=--no-console
-cmd:         -d=--dir -c=--cluster -s=--shard -w=--wait -t=--timeout -r=--strict
+cmd:         -d=--dir -c=--cluster -s=--shard -w=--wait -t=--timeout -r=--strict -j=--json
 steam:       -d=--dir -a=--app -b=--branch -v=--validate -s=--steamcmd -u=--user -y=--yes
 install:     -d=--dir -f=--from -v=--vm -y=--yes
 uninstall:   -d=--dir
@@ -28,10 +28,10 @@ engine:      -b=--bin -j=--ref-json -s=--ref-so -c=--clues -o=--out
 exports:     -b=--bin
 reset-sentinel: -d=--dir -c=--config
 plan:        -d=--db -b=--base
-mod add:     -d=--dir -c=--cluster -e=--enable -s=--shard -t=--steamcmd
+mod add:     -d=--dir -c=--cluster -e=--enable -s=--shard -t=--steamcmd -j=--json
 mod list:    -d=--dir -c=--cluster -j=--json
-mod remove:  -d=--dir -p=--purge-overrides -s=--shard
-mod search:  -l=--local-only -a=--api-key
+mod remove:  -d=--dir -p=--purge-overrides -s=--shard -j=--json
+mod search:  -l=--local-only -a=--api-key -j=--json
 ```
 
 steam 的 `-d/-a/-b/-v/-s/-u/-y` 对 `steam install` 与 `steam update` 都适用。

@@ -129,6 +129,14 @@ fn read_cluster_meta(root: &Path) -> (Option<String>, Option<i64>) {
     (cluster_name, max_players)
 }
 
+/// `cluster.ini` 的 `[NETWORK] cluster_language`；缺省 `en`。
+pub(crate) fn language(root: &Path) -> String {
+    ini_get(&root.join("cluster.ini"), "NETWORK", "cluster_language")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "en".to_string())
+}
+
 fn candidate_names(candidates: &[PathBuf]) -> String {
     if candidates.is_empty() {
         return "n/a".into();

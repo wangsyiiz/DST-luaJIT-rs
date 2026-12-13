@@ -13,6 +13,7 @@ use serde_json::json;
 
 use crate::cluster;
 use crate::log::CliLog;
+use crate::lua_value::{LuaTable, LuaValue};
 use crate::mod_info::PucLua;
 use crate::steam;
 use crate::util::{CliError, ServerPaths, default_dir};
@@ -40,6 +41,7 @@ pub struct RemoveOptions {
     pub cluster: Option<String>,
     pub purge_overrides: bool,
     pub shard: Option<String>,
+    pub json: bool,
 }
 
 pub struct SearchOptions {
@@ -47,6 +49,7 @@ pub struct SearchOptions {
     pub dir: Option<PathBuf>,
     pub local_only: bool,
     pub api_key: Option<String>,
+    pub json: bool,
 }
 
 pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
@@ -181,17 +184,74 @@ pub fn run_list(opts: ListOptions) -> Result<(), CliError> {
     let dir = default_dir(opts.dir);
     let mods = dir.join("mods");
     let log = open_log(&dir)?;
-    let shards = match cluster::resolve(&dir, opts.cluster.as_deref()) {
-        Ok(cluster) => cluster.shards,
+    let (shards, locale) = match cluster::resolve(&dir, opts.cluster.as_deref()) {
+        Ok(cluster) => {
+            let locale = cluster::language(&cluster.root);
+            (cluster.shards, locale)
+        }
         Err(e) if opts.cluster.is_none() && !dir.join("DoNotStarveTogether").is_dir() => {
-            println!("WARN 未找到 cluster（{}），只列文件", e.message);
-            Vec::new()
+            if opts.json {
+                eprintln!("WARN 未找到 cluster（{}），只列文件", e.message);
+            } else {
+                println!("WARN 未找到 cluster（{}），只列文件", e.message);
+            }
+            (Vec::new(), "en".to_string())
         }
         Err(e) => return Err(e),
     };
     let modids = list_modids(&mods)?;
     let puc = PucLua::load(None).ok();
-    let mut records = Vec::new();
+
+    if opts.json {
+        let setup = setup_ids(&mods);
+        let mut ids = modids.clone();
+        for id in &setup {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        ids.sort();
+        let mut records = Vec::new();
+        for modid in &ids {
+            let mod_dir = mods.join(modid);
+            let installed = mod_dir.join("modinfo.lua").is_file();
+            let name = if installed {
+                puc.as_ref()
+                    .map(|puc| puc.read(&mod_dir, modid, &locale))
+                    .and_then(|info| info.ok.then_some(info.name.unwrap_or_default()))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let size_kb = dir_size(&mod_dir).div_ceil(1024);
+            let mut enabled = serde_json::Map::new();
+            let mut options = serde_json::Map::new();
+            for shard in &shards {
+                enabled.insert(
+                    shard.name.clone(),
+                    json!(override_enabled(&shard.dir, modid)),
+                );
+                options.insert(shard.name.clone(), override_options(&shard.dir, modid));
+            }
+            records.push(json!({
+                "id": modid,
+                "name": name,
+                "installed": installed,
+                "size_kb": size_kb,
+                "enabled": enabled,
+                "configuration_options": options,
+            }));
+        }
+        println!("{}", json!({ "mods": records, "setup": setup }));
+        log.line(
+            "INFO",
+            "mod",
+            "MOD_LIST",
+            &format!("mods={} shards={}", ids.len(), shards.len()),
+        );
+        return Ok(());
+    }
+
     for modid in &modids {
         let mod_dir = mods.join(modid);
         let name = puc
@@ -200,32 +260,19 @@ pub fn run_list(opts: ListOptions) -> Result<(), CliError> {
             .and_then(|info| info.ok.then_some(info.name.unwrap_or_default()))
             .unwrap_or_default();
         let size = dir_size(&mod_dir);
-        let mut states = serde_json::Map::new();
         let mut text_states = Vec::new();
         for shard in &shards {
             let enabled = override_enabled(&shard.dir, modid);
-            states.insert(shard.name.clone(), json!(enabled));
             text_states.push(format!("{}={}", shard.name, enabled));
         }
-        records.push(json!({
-            "modid": modid,
-            "name": name,
-            "size": size,
-            "shards": states,
-        }));
-        if !opts.json {
-            println!(
-                "modid={modid} name={name} size={size} shards={}",
-                if text_states.is_empty() {
-                    "n/a".to_string()
-                } else {
-                    text_states.join(",")
-                }
-            );
-        }
-    }
-    if opts.json {
-        println!("{}", serde_json::to_string_pretty(&records).unwrap());
+        println!(
+            "modid={modid} name={name} size={size} shards={}",
+            if text_states.is_empty() {
+                "n/a".to_string()
+            } else {
+                text_states.join(",")
+            }
+        );
     }
     log.line(
         "INFO",
@@ -255,23 +302,67 @@ pub fn run_remove(opts: RemoveOptions) -> Result<(), CliError> {
     };
 
     let mod_dir = mods.join(&modid);
+    let had_files = mod_dir.exists();
+    let had_setup = setup_ids(&mods).iter().any(|known| known == &modid);
+    let mut overrides_removed = serde_json::Map::new();
+    let mut errors = Vec::new();
     if mod_dir.exists() {
         fs::remove_dir_all(&mod_dir)
             .map_err(|e| CliError::install(format!("删除 {} 失败: {e}", mod_dir.display())))?;
-        println!("removed={}", mod_dir.display());
-    } else {
+        if !opts.json {
+            println!("removed={}", mod_dir.display());
+        }
+    } else if !opts.json {
         println!("removed=n/a (not present)");
     }
     update_setup(&mods, &modid, false)?;
-    println!("setup_updated={}", setup_path(&mods).display());
+    if !opts.json {
+        println!("setup_updated={}", setup_path(&mods).display());
+    }
+    let setup_removed = had_setup && !setup_ids(&mods).iter().any(|known| known == &modid);
 
     if let Some(targets) = targets {
         for shard in targets {
-            remove_override(&shard.dir, &modid)?;
-            println!("purged_override shard={}", shard.name);
+            let present = override_present(&shard.dir, &modid);
+            match remove_override(&shard.dir, &modid) {
+                Ok(()) => {
+                    if opts.json {
+                        overrides_removed.insert(shard.name.clone(), json!(present));
+                    } else {
+                        println!("purged_override shard={}", shard.name);
+                    }
+                }
+                Err(error) => {
+                    if opts.json {
+                        errors.push(json!({
+                            "shard": shard.name,
+                            "error": error.message,
+                        }));
+                    } else {
+                        return Err(error);
+                    }
+                }
+            }
         }
-    } else {
+    } else if !opts.json {
         println!("WARN modoverrides 未清理（未指定 --purge-overrides）；条目仍指向已删除的 mod");
+    }
+
+    if opts.json {
+        println!(
+            "{}",
+            json!({
+                "id": modid,
+                "removed_files": had_files,
+                "setup_removed": setup_removed,
+                "overrides_removed": overrides_removed,
+                "purge_overrides": opts.purge_overrides,
+                "errors": errors,
+            })
+        );
+        if !errors.is_empty() {
+            return Err(CliError::new(5, ""));
+        }
     }
     log.line("INFO", "mod", "MOD_REMOVE", &format!("modid={modid}"));
     Ok(())
@@ -283,6 +374,7 @@ pub fn run_search(opts: SearchOptions) -> Result<(), CliError> {
     let keyword = opts.keyword.trim().to_ascii_lowercase();
     let puc = PucLua::load(None).ok();
     let mut local = Vec::new();
+    let mut local_records = Vec::new();
     for modid in list_modids(&mods)? {
         let mod_dir = mods.join(&modid);
         let name = puc
@@ -293,7 +385,11 @@ pub fn run_search(opts: SearchOptions) -> Result<(), CliError> {
         if modid.to_ascii_lowercase().starts_with(&keyword)
             || name.to_ascii_lowercase().contains(&keyword)
         {
-            println!("source=local modid={modid} name={name}");
+            if opts.json {
+                local_records.push(json!({ "id": modid, "name": name }));
+            } else {
+                println!("source=local modid={modid} name={name}");
+            }
             local.push(modid);
         }
     }
@@ -303,7 +399,19 @@ pub fn run_search(opts: SearchOptions) -> Result<(), CliError> {
         .or_else(|| std::env::var("STEAM_API_KEY").ok())
         .filter(|key| !key.trim().is_empty());
     if opts.local_only || api_key.is_none() {
-        println!("只能搜本地（未提供 STEAM_API_KEY）");
+        let reason = if opts.local_only {
+            "local only"
+        } else {
+            "no api key"
+        };
+        if opts.json {
+            println!(
+                "{}",
+                json!({ "local": local_records, "workshop": null, "reason": reason })
+            );
+        } else {
+            println!("只能搜本地（未提供 STEAM_API_KEY）");
+        }
         return Ok(());
     }
     let key = api_key.unwrap();
@@ -325,14 +433,31 @@ pub fn run_search(opts: SearchOptions) -> Result<(), CliError> {
     let output = match output {
         Ok(output) if output.status.success() => output,
         Ok(output) => {
-            eprintln!(
-                "steam API failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
+            let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if opts.json {
+                println!(
+                    "{}",
+                    json!({
+                        "local": local_records,
+                        "workshop": null,
+                        "reason": if reason.is_empty() { "steam api failed" } else { &reason },
+                    })
+                );
+            } else {
+                eprintln!("steam API failed: {reason}");
+            }
             return Err(CliError::new(3, ""));
         }
         Err(e) => {
-            eprintln!("steam API failed: {e}");
+            if opts.json {
+                let reason = format!("steam api failed: {e}");
+                println!(
+                    "{}",
+                    json!({ "local": local_records, "workshop": null, "reason": reason })
+                );
+            } else {
+                eprintln!("steam API failed: {e}");
+            }
             return Err(CliError::new(3, ""));
         }
     };
@@ -343,6 +468,7 @@ pub fn run_search(opts: SearchOptions) -> Result<(), CliError> {
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+    let mut workshop = Vec::new();
     for item in items {
         let id = item
             .get("publishedfileid")
@@ -352,7 +478,17 @@ pub fn run_search(opts: SearchOptions) -> Result<(), CliError> {
             continue;
         }
         let name = item.get("title").and_then(|v| v.as_str()).unwrap_or("n/a");
-        println!("source=steam modid={id} name={name}");
+        if opts.json {
+            workshop.push(json!({ "id": id, "name": name }));
+        } else {
+            println!("source=steam modid={id} name={name}");
+        }
+    }
+    if opts.json {
+        println!(
+            "{}",
+            json!({ "local": local_records, "workshop": workshop, "reason": null })
+        );
     }
     Ok(())
 }
@@ -632,6 +768,31 @@ pub(crate) fn override_enabled(shard_dir: &Path, modid: &str) -> bool {
     block.contains("enabled")
         && !block.contains("enabled = false")
         && !block.contains("enabled=false")
+}
+
+/// `modoverrides.lua` 里该 mod 当前的 `configuration_options` 值。
+fn override_options(shard_dir: &Path, modid: &str) -> serde_json::Value {
+    let Ok(text) = fs::read_to_string(shard_dir.join("modoverrides.lua")) else {
+        return json!({});
+    };
+    let Ok(table) = crate::lua_value::parse_return_table(&text) else {
+        return json!({});
+    };
+    let options = table
+        .get(modid)
+        .and_then(LuaValue::as_table)
+        .and_then(|entry: &LuaTable| entry.get("configuration_options"))
+        .and_then(LuaValue::as_table);
+    match options.map(LuaTable::to_json) {
+        Some(serde_json::Value::Object(map)) => serde_json::Value::Object(map),
+        _ => json!({}),
+    }
+}
+
+fn override_present(shard_dir: &Path, modid: &str) -> bool {
+    fs::read_to_string(shard_dir.join("modoverrides.lua"))
+        .map(|text| text.contains(&format!("[\"{modid}\"]")))
+        .unwrap_or(false)
 }
 
 pub(crate) fn list_modids(mods: &Path) -> Result<Vec<String>, CliError> {

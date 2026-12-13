@@ -1,6 +1,9 @@
 //! 15b：shard 发现、run、cmd 的端到端用例。
 
+use std::ffi::CString;
 use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -91,6 +94,22 @@ fn lib(server: &Path) -> PathBuf {
 
 fn shard_log(server: &Path, shard: &str) -> PathBuf {
     lib(server).join(format!("DSTJIT_{CLUSTER}_{shard}.log"))
+}
+
+fn console_channel(server: &Path, shard: &str) -> PathBuf {
+    lib(server).join(format!("console.{CLUSTER}.{shard}"))
+}
+
+fn mkfifo(path: &Path) {
+    let path_c = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let rc = unsafe { libc::mkfifo(path_c.as_ptr(), 0o600) };
+    assert_eq!(
+        rc,
+        0,
+        "mkfifo {} failed: {}",
+        path.display(),
+        std::io::Error::last_os_error()
+    );
 }
 
 fn read(path: &Path) -> String {
@@ -568,4 +587,103 @@ fn cmd_strict_wait_timeout_is_4() {
         stdout(&out),
         stderr(&out)
     );
+}
+
+#[test]
+fn cmd_json_text_file_stdin_sends_bytes_and_reports_lines() {
+    let temp = TempDir::new("cmd-json-stdin");
+    let server = temp.server();
+    cluster_fixture(&server);
+    let lib_dir = lib(&server);
+    fs::create_dir_all(&lib_dir).unwrap();
+    let channel = console_channel(&server, "Master");
+    mkfifo(&channel);
+    let log = shard_log(&server, "Master");
+    fs::write(&log, "READY\n").unwrap();
+
+    // O_RDWR 打开 FIFO 不会阻塞，也保证 cmd 的非阻塞写端能立刻打开。
+    let mut reader = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&channel)
+        .unwrap();
+    let log_for_reader = log.clone();
+    let reader = thread::spawn(move || {
+        let mut buffer = vec![0u8; 4096];
+        let count = reader.read(&mut buffer).unwrap();
+        let received = buffer[..count].to_vec();
+        let mut log_file = fs::OpenOptions::new()
+            .append(true)
+            .open(&log_for_reader)
+            .unwrap();
+        log_file.write_all(b"hello from lua\n").unwrap();
+        received
+    });
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        .args([
+            "cmd",
+            "--json",
+            "--text-file",
+            "-",
+            "--dir",
+            server.to_str().unwrap(),
+            "--wait",
+            "--timeout",
+            "2s",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn dstjit cmd");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"print('hello')\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let received = reader.join().unwrap();
+
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    assert_eq!(received, b"print('hello')\n");
+    let value: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("cmd json");
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["shard"], "Master");
+    assert_eq!(value["returncode"], 0);
+    assert_eq!(value["lines"], serde_json::json!(["hello from lua"]));
+}
+
+#[test]
+fn cmd_json_missing_channel_keeps_exit_2() {
+    let temp = TempDir::new("cmd-json-missing");
+    let server = temp.server();
+    cluster_fixture(&server);
+
+    let out = dstjit(&[
+        "cmd",
+        "--json",
+        "--dir",
+        server.to_str().unwrap(),
+        "--",
+        "print('x')",
+    ]);
+    assert_eq!(
+        code(&out),
+        2,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let value: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("cmd json");
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["shard"], "Master");
+    assert_eq!(value["error"], "console channel not found");
 }

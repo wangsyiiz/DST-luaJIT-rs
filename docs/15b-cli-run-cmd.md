@@ -98,9 +98,12 @@ DSTJIT_CONFIG=<dir>/bin64/lib64/dstjit/dstjit.json
 dstjit cmd "c_say hello" --dir /srv/dst
 dstjit cmd c_say hello --dir /srv/dst --shard all --wait --timeout 5s
 dstjit cmd c_save --dir /srv/dst --shard master --wait --strict --timeout 500ms
+dstjit cmd --text-file - --dir /srv/dst --wait -- <lua>
 ```
 
 - 位置参数用空格连接成一行并补换行。
+- `--text-file <path|->` 从文件或 stdin 读取 Lua（长串避免被 shell 拆），与位置参数二选一；
+  末尾换行会被去掉后再补一个换行。
 - `--dir` 省略时取 `$DSTJIT_DIR`，再省略取当前目录。
 - `--cluster` 规则同 run；`--shard` 缺省 **master**（15c 订正），广播必须显式
   `--shard all`。
@@ -112,6 +115,9 @@ dstjit cmd c_save --dir /srv/dst --shard master --wait --strict --timeout 500ms
   `[<cluster>/<shard>]` 前缀打印。超时打印 `no output` 并返回 0；加 `--strict`
   时超时返回 4。
 - `--timeout` 接受 `5s`、`500ms` 或裸秒数，默认 `5s`。
+- `--json`：每个 shard 输出一行 JSON，成功为
+  `{"ok":true,"shard":"Master","returncode":0,"lines":["..."]}`；通道缺失为
+  `{"ok":false,"shard":"Master","error":"console channel not found"}`，退出码语义不变。
 
 ## 4. 退出码
 

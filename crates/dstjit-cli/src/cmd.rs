@@ -2,6 +2,7 @@
 
 use std::ffi::CString;
 use std::fs;
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileTypeExt;
 use std::path::PathBuf;
@@ -20,9 +21,12 @@ pub struct CmdOptions {
     pub timeout: String,
     pub strict: bool,
     pub command: Vec<String>,
+    pub text_file: Option<PathBuf>,
+    pub json: bool,
 }
 
 pub fn run(opts: CmdOptions) -> Result<(), CliError> {
+    let command_text = command_text(&opts)?;
     let dir = opts
         .dir
         .or_else(|| std::env::var_os("DSTJIT_DIR").map(PathBuf::from))
@@ -30,7 +34,6 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
     let dir = absolutize(&dir);
     let timeout = parse_timeout(&opts.timeout)
         .ok_or_else(|| CliError::usage(format!("非法 --timeout: {}", opts.timeout)))?;
-    let command_text = opts.command.join(" ");
 
     let paths = ServerPaths::new(&dir);
     let cluster = cluster::resolve(&paths.root, opts.cluster.as_deref())?;
@@ -52,11 +55,22 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
             .lib
             .join(format!("DSTJIT_{}_{}.log", cluster.name, shard.name));
         if !is_fifo(&channel) {
-            println!(
-                "ERROR shard={} channel={} console channel not found; start the server with dstjit run",
-                shard.name,
-                channel.display()
-            );
+            if opts.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "ok": false,
+                        "shard": shard.name,
+                        "error": "console channel not found",
+                    })
+                );
+            } else {
+                println!(
+                    "ERROR shard={} channel={} console channel not found; start the server with dstjit run",
+                    shard.name,
+                    channel.display()
+                );
+            }
             if let Some(log) = &log {
                 log.line(
                     "ERROR",
@@ -72,7 +86,9 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
         let start = fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
         match send_line(&channel, &command_text) {
             Ok(()) => {
-                println!("sent shard={} channel={}", shard.name, channel.display());
+                if !opts.json {
+                    println!("sent shard={} channel={}", shard.name, channel.display());
+                }
                 if let Some(log) = &log {
                     log.line(
                         "INFO",
@@ -88,11 +104,22 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
                 }
             }
             Err(e) => {
-                println!(
-                    "ERROR shard={} channel={} send failed: {e}; start the server with dstjit run",
-                    shard.name,
-                    channel.display()
-                );
+                if opts.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "ok": false,
+                            "shard": shard.name,
+                            "error": format!("send failed: {e}"),
+                        })
+                    );
+                } else {
+                    println!(
+                        "ERROR shard={} channel={} send failed: {e}; start the server with dstjit run",
+                        shard.name,
+                        channel.display()
+                    );
+                }
                 if let Some(log) = &log {
                     log.line(
                         "ERROR",
@@ -106,11 +133,15 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
             }
         }
 
+        let mut lines = Vec::new();
+        let mut shard_timeout = false;
         if opts.wait {
             match wait_response(&log_path, start, timeout) {
-                Some(lines) => {
-                    for line in lines {
-                        println!("[{}/{}] {line}", cluster.name, shard.name);
+                Some(response) => {
+                    for line in &response {
+                        if !opts.json {
+                            println!("[{}/{}] {line}", cluster.name, shard.name);
+                        }
                         if let Some(log) = &log {
                             log.line(
                                 "INFO",
@@ -120,9 +151,12 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
                             );
                         }
                     }
+                    lines = response;
                 }
                 None => {
-                    println!("[{}/{}] no output", cluster.name, shard.name);
+                    if !opts.json {
+                        println!("[{}/{}] no output", cluster.name, shard.name);
+                    }
                     if let Some(log) = &log {
                         log.line(
                             "WARN",
@@ -133,9 +167,22 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
                     }
                     if opts.strict {
                         timeout_failed = true;
+                        shard_timeout = true;
                     }
                 }
             }
+        }
+        if opts.json {
+            let returncode = if shard_timeout { 4 } else { 0 };
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": true,
+                    "shard": shard.name,
+                    "returncode": returncode,
+                    "lines": lines,
+                })
+            );
         }
     }
 
@@ -146,6 +193,34 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
         return Err(CliError::new(4, ""));
     }
     Ok(())
+}
+
+fn command_text(opts: &CmdOptions) -> Result<String, CliError> {
+    if let Some(path) = &opts.text_file {
+        if !opts.command.is_empty() {
+            return Err(CliError::usage("cmd: 位置参数与 --text-file 只能二选一"));
+        }
+        let mut text = String::new();
+        if path == std::path::Path::new("-") {
+            std::io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|e| CliError::usage(format!("cmd: 读取 stdin 失败: {e}")))?;
+        } else {
+            text = fs::read_to_string(path).map_err(|e| {
+                CliError::usage(format!(
+                    "cmd: 读取 --text-file {} 失败: {e}",
+                    path.display()
+                ))
+            })?;
+        }
+        return Ok(text
+            .trim_end_matches(|ch| ch == '\n' || ch == '\r')
+            .to_string());
+    }
+    if opts.command.is_empty() {
+        return Err(CliError::usage("cmd: 需要 Lua 参数或 --text-file"));
+    }
+    Ok(opts.command.join(" "))
 }
 
 pub(crate) fn is_fifo(path: &std::path::Path) -> bool {

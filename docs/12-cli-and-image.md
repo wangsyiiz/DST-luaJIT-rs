@@ -205,11 +205,14 @@ dstjit mod remove <modid> [--dir] [--cluster] [--purge-overrides]
 不许编造远端结果；API 失败打印错误并保留本地结果，退出 3。
 
 `list`：列出 modid / 名字（读 `modinfo.lua`）/ 大小 / 所在 shard / 是否在 `modoverrides` 中启用；
-`--json` 输出同字段数组；只读，目录不可读 → 5。
+`--json` 输出 `{"mods":[{id,name,installed,size_kb,enabled,configuration_options}],"setup":[...]}`，
+其中 `name` 由 `mod info` 的沙箱结果给出（locale 取 `cluster.ini` 的 `cluster_language`），
+`configuration_options` 为各 shard `modoverrides.lua` 当前值；只读，目录不可读 → 5。
 
 `remove`：删除所有 shard 下该 modid 的 ugc 目录；不存在也返回 0（幂等）。
 `--purge-overrides` 才按 add 的路径规则从覆盖文件中删除条目，写前备份 `.bak`；否则覆盖文件
-原样保留，并在 stdout 警告条目仍指向已删除 mod。
+原样保留，并在 stdout 警告条目仍指向已删除 mod。`--json` 输出
+`{id,removed_files,setup_removed,overrides_removed,purge_overrides,errors}`。
 参数错 → 2；权限/删除失败 → 5。
 
 ### A4. shard 语义
