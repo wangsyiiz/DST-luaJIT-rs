@@ -20,6 +20,8 @@ pub struct CmdOptions {
     pub wait: bool,
     pub timeout: String,
     pub strict: bool,
+    /// 等待日志里出现该 marker（隐含 --wait），只返回命中的整行。
+    pub marker: Option<String>,
     pub command: Vec<String>,
     pub text_file: Option<PathBuf>,
     pub json: bool,
@@ -135,8 +137,12 @@ pub fn run(opts: CmdOptions) -> Result<(), CliError> {
 
         let mut lines = Vec::new();
         let mut shard_timeout = false;
-        if opts.wait {
-            match wait_response(&log_path, start, timeout) {
+        if opts.wait || opts.marker.is_some() {
+            let response = match &opts.marker {
+                Some(marker) => wait_marker(&log_path, start, timeout, marker),
+                None => wait_response(&log_path, start, timeout),
+            };
+            match response {
                 Some(response) => {
                     for line in &response {
                         if !opts.json {
@@ -281,13 +287,24 @@ pub(crate) fn wait_response(
     }
 }
 
-/// 等待发送后新增日志里出现 `marker`，返回 marker 之后的内容；超时 None。
-pub(crate) fn wait_marker(
+fn parse_timeout(text: &str) -> Option<Duration> {
+    let text = text.trim();
+    if let Some(ms) = text.strip_suffix("ms") {
+        return ms.trim().parse::<u64>().ok().map(Duration::from_millis);
+    }
+    if let Some(secs) = text.strip_suffix('s') {
+        return secs.trim().parse::<f64>().ok().map(Duration::from_secs_f64);
+    }
+    text.parse::<f64>().ok().map(Duration::from_secs_f64)
+}
+
+/// 等待发送后新增日志里出现 `marker`，返回命中该 marker 的整行；超时 None。
+fn wait_marker(
     path: &std::path::Path,
     start: u64,
     timeout: Duration,
     marker: &str,
-) -> Option<String> {
+) -> Option<Vec<String>> {
     let deadline = Instant::now() + timeout;
     let mut offset = start;
     loop {
@@ -300,7 +317,7 @@ pub(crate) fn wait_marker(
                 if !marker_at_start {
                     continue;
                 }
-                return Some(line[position + marker.len()..].to_string());
+                return Some(vec![line]);
             }
         }
         if Instant::now() >= deadline {
@@ -308,17 +325,6 @@ pub(crate) fn wait_marker(
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-fn parse_timeout(text: &str) -> Option<Duration> {
-    let text = text.trim();
-    if let Some(ms) = text.strip_suffix("ms") {
-        return ms.trim().parse::<u64>().ok().map(Duration::from_millis);
-    }
-    if let Some(secs) = text.strip_suffix('s') {
-        return secs.trim().parse::<f64>().ok().map(Duration::from_secs_f64);
-    }
-    text.parse::<f64>().ok().map(Duration::from_secs_f64)
 }
 
 #[cfg(test)]

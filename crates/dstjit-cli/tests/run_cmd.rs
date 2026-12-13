@@ -687,3 +687,78 @@ fn cmd_json_missing_channel_keeps_exit_2() {
     assert_eq!(value["shard"], "Master");
     assert_eq!(value["error"], "console channel not found");
 }
+
+#[test]
+fn cmd_json_marker_waits_past_unrelated_lines() {
+    let temp = TempDir::new("cmd-json-marker");
+    let server = temp.server();
+    cluster_fixture(&server);
+    let lib_dir = lib(&server);
+    fs::create_dir_all(&lib_dir).unwrap();
+    let channel = console_channel(&server, "Master");
+    mkfifo(&channel);
+    let log = shard_log(&server, "Master");
+    fs::write(&log, "READY\n").unwrap();
+
+    let mut reader = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&channel)
+        .unwrap();
+    let log_for_reader = log.clone();
+    let reader = thread::spawn(move || {
+        let mut buffer = vec![0u8; 4096];
+        let count = reader.read(&mut buffer).unwrap();
+        let mut log_file = fs::OpenOptions::new()
+            .append(true)
+            .open(&log_for_reader)
+            .unwrap();
+        log_file.write_all(b"noise line\n").unwrap();
+        log_file
+            .write_all(b"[00:00:01]: RemoteCommandInput: \"print(\\\"DSTJIT_X \\\")\"\n")
+            .unwrap();
+        log_file.flush().unwrap();
+        thread::sleep(Duration::from_millis(300));
+        log_file.write_all(b"DSTJIT_X result\n").unwrap();
+        buffer[..count].to_vec()
+    });
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        .args([
+            "cmd",
+            "--json",
+            "--text-file",
+            "-",
+            "--dir",
+            server.to_str().unwrap(),
+            "--wait",
+            "--timeout",
+            "2s",
+            "--marker",
+            "DSTJIT_X ",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn dstjit cmd");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"print('marker')\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    reader.join().unwrap();
+
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let value: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("cmd json");
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["lines"], serde_json::json!(["DSTJIT_X result"]));
+}

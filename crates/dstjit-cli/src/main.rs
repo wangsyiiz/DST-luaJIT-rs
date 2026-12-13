@@ -107,6 +107,9 @@ enum Cmd {
         /// --wait 超时按失败退出 4
         #[arg(long)]
         strict: bool,
+        /// 等待日志里出现该 marker（隐含 --wait）
+        #[arg(long)]
+        marker: Option<String>,
         /// 输出 JSON（每个 shard 一行）
         #[arg(long)]
         json: bool,
@@ -675,6 +678,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             wait,
             timeout,
             strict,
+            marker,
             json,
         } => cmd::run(cmd::CmdOptions {
             dir,
@@ -683,6 +687,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             wait,
             timeout,
             strict,
+            marker,
             command,
             text_file,
             json,

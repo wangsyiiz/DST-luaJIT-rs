@@ -4,12 +4,12 @@ use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::cluster::{self, Cluster};
 use crate::cmd;
+use crate::serve::cli;
 use crate::serve::error::ApiError;
 use crate::serve::saves;
 use crate::serve::state::AppState;
@@ -70,7 +70,7 @@ pub fn logs_value(state: &AppState, shard: &str, lines: usize) -> Result<Value, 
     }))
 }
 
-/// 语义与 `dstjit cmd` 一致：逐 shard 写 `text + "\n"`，可选等待新日志。
+/// 语义与 `dstjit cmd` 一致：逐 shard 交给 CLI 写 FIFO，可选等待新日志。
 pub fn cmd_value(state: &AppState, body: &Value) -> Result<Value, ApiError> {
     let text = body
         .get("text")
@@ -95,23 +95,49 @@ pub fn cmd_value(state: &AppState, body: &Value) -> Result<Value, ApiError> {
 
     let cluster = console_cluster(state)?;
     let selected = cluster::select_shards(&cluster, Some(selector))?;
-    let lib = ServerPaths::new(&state.dir).lib;
     let mut sent = Vec::new();
     let mut missing: Option<String> = None;
     for shard in selected {
-        let channel = channel_path(&lib, &cluster.name, &shard.name);
-        if !cmd::is_fifo(&channel) {
+        let mut args = vec![
+            "cmd".to_string(),
+            "--json".to_string(),
+            "--text-file".to_string(),
+            "-".to_string(),
+            "--dir".to_string(),
+            state.dir.to_string_lossy().into_owned(),
+            "--cluster".to_string(),
+            cluster.root.to_string_lossy().into_owned(),
+            "--shard".to_string(),
+            shard.name.clone(),
+        ];
+        if wait {
+            args.push("--wait".to_string());
+            args.push("--timeout".to_string());
+            args.push(format!("{timeout_ms}ms"));
+        }
+        let run = cli::run(&args, Some(text))?;
+        let values = run.json_lines()?;
+        let Some(value) = values.first() else {
+            if !run.success {
+                return Err(run.failure("dstjit cmd"));
+            }
+            missing.get_or_insert_with(|| shard.name.clone());
+            continue;
+        };
+        if value.get("ok").and_then(Value::as_bool) != Some(true) {
             missing.get_or_insert_with(|| shard.name.clone());
             continue;
         }
-        let log_path = state.log_path(&cluster.name, &shard.name);
-        let start = fs::metadata(&log_path).map(|meta| meta.len()).unwrap_or(0);
-        if cmd::send_line(&channel, text).is_err() {
-            missing.get_or_insert_with(|| shard.name.clone());
-            continue;
-        }
-        let lines = if wait {
-            cmd::wait_response(&log_path, start, Duration::from_millis(timeout_ms as u64))
+        let lines: Vec<String> = if wait {
+            value
+                .get("lines")
+                .and_then(Value::as_array)
+                .map(|lines| {
+                    lines
+                        .iter()
+                        .filter_map(|line| line.as_str().map(ToString::to_string))
+                        .collect()
+                })
                 .unwrap_or_default()
         } else {
             Vec::new()

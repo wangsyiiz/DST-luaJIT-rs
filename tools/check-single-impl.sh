@@ -61,6 +61,16 @@ if [ -n "$bad_poll" ]; then
   exit 1
 fi
 
+# serve 不得直接调用 crate 内的写入/FIFO 能力：必须走 dstjit CLI 子进程。
+for symbol in update_setup remove_override write_override send_line wait_marker wait_response; do
+  hits="$(grep -RIn --include='*.rs' -E "\\b${symbol}\\b" "$SRC/serve" || true)"
+  if [ -n "$hits" ]; then
+    echo "check-single-impl: serve must invoke dstjit CLI, not ${symbol}" >&2
+    printf '%s\n' "$hits" >&2
+    exit 1
+  fi
+done
+
 # dstjit.json 键名清单只允许在 dstjit-host config；serve 不得再写死键名。
 CONFIG_API="$SRC/serve/config_api.rs"
 for key in steamcmd server_dir saves_root lua_vm_type disable_jit_when_server \
