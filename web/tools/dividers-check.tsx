@@ -32,11 +32,35 @@ const html = renderToStaticMarkup(
 
 const dividers = html.split('data-mod-divider="true"').slice(1)
 if (options.length !== 58) throw new Error(`expected 58 options, got ${options.length}`)
-if (dividers.length !== 7) throw new Error(`expected 7 dividers, got ${dividers.length}`)
+if (dividers.length !== 15) throw new Error(`expected 15 dividers, got ${dividers.length}`)
+
+const editable = options.filter((option) => !option.divider)
+if (editable.length !== 43) throw new Error(`expected 43 editable fields, got ${editable.length}`)
+
+const expectedTitles = [
+  '特殊设置',
+  '花香四溢',
+  '美味佳肴',
+  '尘市蜃楼',
+  '丰饶传说',
+  '电闪雷鸣',
+  '祈雨祭',
+  '黯涌',
+]
+const titledDividers = options.filter((option) => option.divider && option.title !== '')
+const blankDividers = options.filter((option) => option.divider && option.title === '')
+if (titledDividers.length !== 8) throw new Error(`expected 8 titled dividers, got ${titledDividers.length}`)
+if (blankDividers.length !== 7) throw new Error(`expected 7 blank dividers, got ${blankDividers.length}`)
+if (titledDividers.map((option) => option.title).join('|') !== expectedTitles.join('|')) {
+  throw new Error(`unexpected divider titles: ${titledDividers.map((option) => option.title).join('|')}`)
+}
 for (const segment of dividers) {
   const block = segment.slice(0, segment.indexOf('</div>'))
   if (/<(input|select)\b/.test(block)) throw new Error(`divider contains input/select: ${block}`)
-  if (!block.includes('>Title<')) throw new Error(`divider title missing: ${block}`)
+  if (block.includes('>Title<')) throw new Error(`divider still titled Title: ${block}`)
+}
+for (const title of expectedTitles) {
+  if (!html.includes(`>${title}<`)) throw new Error(`rendered divider title missing: ${title}`)
 }
 
 let captured: unknown = null
@@ -50,18 +74,37 @@ const dividerKeys = new Set(
   options.filter((option) => option.divider).map((option) => option.key),
 )
 const leaked = Object.keys(body.options).filter(
-  (key) => dividerKeys.has(key),
+  (key) => dividerKeys.has(key) || key === 'Title' || key.startsWith('__divider_'),
 )
 if (leaked.length > 0) throw new Error(`divider key leaked into options: ${leaked.join(',')}`)
+if (Object.keys(body.options).length !== 43) {
+  throw new Error(`expected 43 submitted options, got ${Object.keys(body.options).length}`)
+}
+
+// 通用占位：非 Title 名字下，单条 {description:"", data:""} + default=="" 也识别为分隔线；
+// 没有 label 的通用占位直接跳过（Title 空 label 仍保留为无文字分隔线）。
+const generic = normalizeModOptions({
+  id: 'generic',
+  options: [
+    { name: 'Section', label: '分组', default: '', options: [{ description: '', data: '' }] },
+    { name: 'Section', label: '', default: '', options: [{ description: '', data: '' }] },
+    { name: 'Real', label: '字段', default: '', options: [{ description: 'A', data: 'a' }] },
+  ],
+} as never)
+if (generic.length !== 2) throw new Error(`expected generic placeholder skip, got ${generic.length}`)
+if (!generic[0].divider || generic[0].title !== '分组') throw new Error('generic titled divider failed')
+if (generic[1].divider || generic[1].key !== 'Real') throw new Error('generic blank placeholder not skipped')
 
 console.log(
   JSON.stringify({
     options: options.length,
+    editable: editable.length,
     dividers: dividers.length,
+    titledDividers: titledDividers.map((option) => option.title),
+    blankDividers: blankDividers.length,
+    dividerTitledTitle: html.includes('>Title<'),
     submitted: Object.keys(body.options).length,
     dividerKeys: [...dividerKeys],
-    dividerTitles: dividers.map(
-      (segment) => segment.match(/>([^<>]+)</g)?.find((item) => item !== '><') ?? '',
-    ),
+    generic: generic.map((option) => ({ key: option.key, divider: option.divider, title: option.title })),
   }),
 )

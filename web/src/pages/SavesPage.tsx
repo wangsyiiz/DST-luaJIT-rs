@@ -211,7 +211,7 @@ export function SavesPage() {
           <>
             <Badge tone={active.data ? 'success' : 'warn'}>
               <StatusDot tone={active.data ? 'success' : 'warn'} />
-              {active.data ? `active: ${active.data}` : '未应用存档'}
+              {active.data ? `当前应用存档-${active.data}` : '当前应用存档-未应用'}
             </Badge>
           </>
         }
@@ -582,7 +582,7 @@ function SaveRow({
         >
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-sm font-semibold text-ink">{save.cluster}</span>
-            {save.active ? <Badge tone="success">ACTIVE</Badge> : null}
+            {save.active ? <Badge tone="success">当前应用</Badge> : null}
             {save.running ? (
               <Badge tone="info">
                 <StatusDot tone="info" pulse />
