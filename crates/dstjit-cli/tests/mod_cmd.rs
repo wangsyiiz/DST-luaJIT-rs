@@ -1,6 +1,7 @@
 //! 15c：mod add/list/remove/search。
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -36,6 +37,15 @@ fn dstjit(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dstjit"))
         .args(args)
         .env_remove("STEAM_API_KEY")
+        .output()
+        .expect("run dstjit")
+}
+
+fn dstjit_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        .args(args)
+        .env_remove("STEAM_API_KEY")
+        .envs(envs.iter().copied())
         .output()
         .expect("run dstjit")
 }
@@ -80,6 +90,46 @@ fn cached_content(server: &Path, with_modinfo: bool) {
     if with_modinfo {
         fs::write(dir.join("modinfo.lua"), "name = \"Test Mod\"\n").unwrap();
     }
+}
+
+fn fake_steamcmd(root: &Path) -> PathBuf {
+    let path = root.join("fake-steamcmd");
+    let body = r#"dir=""
+id=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    +force_install_dir) dir="$2"; shift 2 ;;
+    +workshop_download_item) id="$3"; shift 3 ;;
+    *) shift ;;
+  esac
+done
+case "$FAKE_LAYOUT" in
+  steamapps)
+    mkdir -p "$dir/steamapps/workshop/content/322330/$id"
+    printf 'name = "Steamapps Mod"\n' > "$dir/steamapps/workshop/content/322330/$id/modinfo.lua"
+    ;;
+  staging)
+    mkdir -p "$dir/$id"
+    printf 'name = "Staging Mod"\n' > "$dir/$id/modinfo.lua"
+    ;;
+  legacy)
+    mkdir -p "$dir/steamapps/workshop/content/322330/$id"
+    printf 'legacy-bin\n' > "$dir/steamapps/workshop/content/322330/$id/54375840184674892_legacy.bin"
+    ;;
+esac
+"#;
+    fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn hidden_entries(dir: &Path, prefix: &str) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(prefix))
+        .collect()
 }
 
 fn shard_override(server: &Path, shard: &str) -> PathBuf {
@@ -302,4 +352,131 @@ fn add_json_prints_one_structured_result() {
     assert_eq!(value["installed"], true);
     assert_eq!(value["download"], "local-cache");
     assert_eq!(value["name"], "Test Mod");
+}
+
+#[test]
+fn add_installs_steamapps_layout_under_force_install_dir() {
+    let temp = TempDir::new("steamapps-layout");
+    let server = fixture(&temp);
+    let steamcmd = fake_steamcmd(&temp.0);
+    let home = temp.0.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    let out = dstjit_env(
+        &[
+            "mod",
+            "add",
+            MODID,
+            "--dir",
+            server.to_str().unwrap(),
+            "--steamcmd",
+            steamcmd.to_str().unwrap(),
+        ],
+        &[
+            ("FAKE_LAYOUT", "steamapps"),
+            ("HOME", home.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let installed = server.join("mods").join(MODID);
+    assert!(
+        installed.join("modinfo.lua").is_file(),
+        "installed={installed:?}"
+    );
+    assert!(
+        fs::read_to_string(installed.join("modinfo.lua"))
+            .unwrap()
+            .contains("Steamapps Mod")
+    );
+    assert!(
+        hidden_entries(&server.join("mods"), ".download-").is_empty(),
+        "download staging was not cleaned up"
+    );
+}
+
+#[test]
+fn add_installs_legacy_staging_layout() {
+    let temp = TempDir::new("staging-layout");
+    let server = fixture(&temp);
+    let steamcmd = fake_steamcmd(&temp.0);
+    let home = temp.0.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    let out = dstjit_env(
+        &[
+            "mod",
+            "add",
+            MODID,
+            "--dir",
+            server.to_str().unwrap(),
+            "--steamcmd",
+            steamcmd.to_str().unwrap(),
+        ],
+        &[("FAKE_LAYOUT", "staging"), ("HOME", home.to_str().unwrap())],
+    );
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let installed = server.join("mods").join(MODID);
+    assert!(
+        installed.join("modinfo.lua").is_file(),
+        "installed={installed:?}"
+    );
+    assert!(
+        fs::read_to_string(installed.join("modinfo.lua"))
+            .unwrap()
+            .contains("Staging Mod")
+    );
+    assert!(
+        hidden_entries(&server.join("mods"), ".download-").is_empty(),
+        "download staging was not cleaned up"
+    );
+}
+
+#[test]
+fn add_legacy_bin_fails_with_explicit_message_and_keeps_staging() {
+    let temp = TempDir::new("legacy-bin");
+    let server = fixture(&temp);
+    let steamcmd = fake_steamcmd(&temp.0);
+    let home = temp.0.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    let out = dstjit_env(
+        &[
+            "mod",
+            "add",
+            MODID,
+            "--dir",
+            server.to_str().unwrap(),
+            "--steamcmd",
+            steamcmd.to_str().unwrap(),
+        ],
+        &[("FAKE_LAYOUT", "legacy"), ("HOME", home.to_str().unwrap())],
+    );
+    assert_eq!(
+        code(&out),
+        5,
+        "stdout={}\nstderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let err = stderr(&out);
+    assert!(err.contains("legacy"), "stderr={err}");
+    assert!(err.contains(MODID), "stderr={err}");
+    assert!(err.contains(".staging-"), "stderr={err}");
+    assert!(!server.join("mods").join(MODID).exists());
+    assert!(
+        !hidden_entries(&server.join("mods"), ".staging-").is_empty(),
+        "staging content was not preserved"
+    );
 }
