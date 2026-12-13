@@ -341,11 +341,6 @@ export function SavesPage() {
                     >
                       {selectedSave.cluster}
                     </span>
-                    {selectedSave.active ? (
-                      <Badge tone="success" className="shrink-0">
-                        active
-                      </Badge>
-                    ) : null}
                     {selectedSave.running ? (
                       <Badge tone="info" className="shrink-0">
                         <StatusDot tone="info" pulse />
@@ -481,22 +476,26 @@ export function SavesPage() {
             }}
             onDrop={handleDrop}
             className={cn(
-              'grid place-items-center gap-2 rounded-lg border border-dashed px-4 py-6 transition-colors',
+              'relative grid place-items-center gap-2 overflow-hidden rounded-lg border border-dashed px-4 py-6 transition-colors',
               dragActive ? 'border-accent bg-hover/30' : 'border-line',
             )}
           >
+            <span
+              aria-hidden="true"
+              className="drop-grid pointer-events-none absolute inset-0"
+            />
             {uploadFile ? (
               <span
-                className="max-w-full truncate text-sm text-muted"
+                className="relative max-w-full truncate text-sm text-muted"
                 title={uploadFile.name}
               >
                 {uploadFile.name} · {formatUploadSize(uploadFile.size)}
               </span>
             ) : (
-              <UploadIcon size={22} className="text-faint" />
+              <UploadIcon size={22} className="relative text-faint" />
             )}
             {upload.isPending ? (
-              <div className="grid w-full gap-1">
+              <div className="relative grid w-full gap-1">
                 <div
                   className="h-1.5 overflow-hidden rounded-full bg-hover/70"
                   role="progressbar"

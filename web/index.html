@@ -7,9 +7,13 @@
     <title>DSTJIT Console</title>
     <script>
       try {
-        document.documentElement.dataset.theme = localStorage.getItem('dstjit.theme') || 'system'
+        var savedTheme = localStorage.getItem('dstjit.theme')
+        document.documentElement.dataset.theme =
+          savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system'
+            ? savedTheme
+            : 'dark'
       } catch (_) {
-        document.documentElement.dataset.theme = 'system'
+        document.documentElement.dataset.theme = 'dark'
       }
     </script>
   </head>
