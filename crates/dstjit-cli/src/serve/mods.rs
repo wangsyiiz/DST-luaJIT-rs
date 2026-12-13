@@ -12,10 +12,12 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use crate::cluster;
+use crate::cluster::{self, Cluster};
 use crate::mod_cmd;
 use crate::serve::error::ApiError;
 use crate::serve::mod_icons;
+use crate::serve::mod_meta;
+use crate::serve::mod_options;
 use crate::serve::state::{AppState, unix_now_secs};
 
 const OUTPUT_TAIL: usize = 50;
@@ -38,13 +40,54 @@ pub fn list(state: &AppState) -> Result<Value, ApiError> {
         .iter()
         .map(|id| {
             with_icon(
-                mod_cmd::mod_record(&mods_dir, id, cluster.as_ref()),
+                mod_record(state, &mods_dir, id, cluster.as_ref()),
                 &mods_dir,
                 id,
             )
         })
         .collect();
     Ok(json!({ "mods": mods }))
+}
+
+/// 单个 mod 的 Web 记录。name/options 来自 `dstjit mod info` 子进程。
+fn mod_record(state: &AppState, mods_dir: &Path, id: &str, cluster: Option<&Cluster>) -> Value {
+    let mod_dir = mods_dir.join(id);
+    let installed = mod_dir.join("modinfo.lua").is_file();
+    let locale = mod_meta::locale_for_state(state, cluster);
+    let metadata = if installed {
+        mod_meta::query(&state.dir, id, &locale).ok()
+    } else {
+        None
+    };
+    let name = metadata
+        .as_ref()
+        .filter(|metadata| metadata.ok)
+        .map(|metadata| metadata.name.clone())
+        .unwrap_or_default();
+    let options: Vec<Value> = metadata
+        .as_ref()
+        .filter(|metadata| metadata.ok)
+        .and_then(|metadata| mod_options::parse_options_json(&metadata.configuration_options).ok())
+        .map(|specs| specs.iter().map(mod_options::OptionSpec::to_json).collect())
+        .unwrap_or_default();
+    let size_kb = mod_cmd::dir_size(&mod_dir).div_ceil(1024);
+    let mut enabled = serde_json::Map::new();
+    if let Some(cluster) = cluster {
+        for shard in &cluster.shards {
+            enabled.insert(
+                shard.name.clone(),
+                json!(mod_cmd::override_enabled(&shard.dir, id)),
+            );
+        }
+    }
+    json!({
+        "id": id,
+        "name": name,
+        "options": options,
+        "size_kb": size_kb,
+        "enabled": enabled,
+        "installed": installed,
+    })
 }
 
 /// `POST /api/mods/add`：立即返回 job id，下载在后台线程里跑。

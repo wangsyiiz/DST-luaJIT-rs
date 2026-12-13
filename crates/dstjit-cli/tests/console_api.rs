@@ -17,6 +17,22 @@ use serde_json::{Value, json};
 const ENTRY: &str = "dontstarve_dedicated_server_nullrenderer_x64";
 const CLUSTER: &str = "Cluster_Console";
 
+fn ref_so() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("DSTJIT_REF_SO").map(PathBuf::from)
+        && path.is_file()
+    {
+        return Some(path);
+    }
+    [
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/liblua51ref-gcc9.so"),
+        PathBuf::from(
+            "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/liblua51ref-gcc9.so",
+        ),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
 struct Fixture {
     root: PathBuf,
 }
@@ -167,6 +183,11 @@ impl Serve {
             .stderr(Stdio::piped());
         for (key, value) in envs {
             command.env(key, value);
+        }
+        if std::env::var_os("DSTJIT_REF_SO").is_none()
+            && let Some(lib) = ref_so()
+        {
+            command.env("DSTJIT_REF_SO", lib);
         }
         let child = command.spawn().expect("spawn dstjit serve");
         let mut serve = Self {
@@ -677,6 +698,10 @@ fn metrics_sampler_is_on_demand_and_idles() {
 
 #[test]
 fn console_backend_lifecycle_metrics_mods_plugins() {
+    if ref_so().is_none() {
+        eprintln!("skip: liblua51ref-gcc9.so missing");
+        return;
+    }
     let fixture = Fixture::new("api");
     let server = fixture.server();
     let saves_root = fixture.saves_root();
@@ -960,7 +985,11 @@ fn mod_download_job_success_and_duplicate_submit() {
     let fake = fixture.root.join("fake-dstjit");
     write_executable(
         &fake,
-        "dir=\"\"\n\
+        "if [ \"$1\" = \"mod\" ] && [ \"$2\" = \"info\" ]; then\n\
+           printf '{\"id\":\"%s\",\"ok\":true,\"name\":\"Fake Mod\",\"configuration_options\":[],\"locale\":\"en\"}\\n' \"$3\"\n\
+           exit 0\n\
+         fi\n\
+         dir=\"\"\n\
          id=\"\"\n\
          while [ $# -gt 0 ]; do\n\
            case \"$1\" in\n\
@@ -1806,6 +1835,10 @@ fn save_upload_accepts_zip_and_enforces_limits() {
 
 #[test]
 fn save_mods_list_and_update_all_shards() {
+    if ref_so().is_none() {
+        eprintln!("skip: liblua51ref-gcc9.so missing");
+        return;
+    }
     let fixture = Fixture::new("modopts");
     fixture.add_cluster(
         "Cluster_Console",
@@ -2029,6 +2062,96 @@ configuration_options =
         "{master_text}"
     );
     fs::set_permissions(&caves_dir, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn save_mods_follow_cluster_language_branch_and_keep_stale_keys() {
+    if ref_so().is_none() {
+        eprintln!("skip: liblua51ref-gcc9.so missing");
+        return;
+    }
+    let fixture = Fixture::new_bare("modlocale");
+    fixture.add_cluster(
+        "Cluster_Locale",
+        "[NETWORK]\ncluster_language = zh\n",
+        &[
+            ("Master", true, "[SHARD]\nis_master = true\n"),
+            ("Caves", false, "[SHARD]\nis_master = false\n"),
+        ],
+    );
+    let mod_dir = fixture.server().join("mods/3001");
+    fs::create_dir_all(&mod_dir).unwrap();
+    let modinfo = r#"
+local L = locale ~= "zh" and locale ~= "zhr"
+name = L and "Locale Mod EN" or "Locale Mod ZH"
+configuration_options = L and {
+    { name = "en_only", label = "EN", default = 1, options = { 1, 2 } },
+} or {
+    { name = "zh_only", label = "ZH", default = 1, options = { 1, 2 } },
+}
+"#;
+    fs::write(mod_dir.join("modinfo.lua"), modinfo).unwrap();
+
+    let overrides_text = "-- keep header\nreturn {\n  [\"3001\"] = { enabled = true, configuration_options = { stale_en = 1 } },\n}\n";
+    for shard in ["Master", "Caves"] {
+        fs::write(
+            fixture
+                .saves_root()
+                .join(format!("Cluster_Locale/{shard}/modoverrides.lua")),
+            overrides_text,
+        )
+        .unwrap();
+    }
+
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_Locale/mods", None);
+    assert_eq!(status, 200, "{body}");
+    let listing = json_body(&body);
+    let module = listing["mods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "3001")
+        .unwrap();
+    assert_eq!(module["name"], "Locale Mod ZH", "{module}");
+    let keys: Vec<&str> = module["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|option| option["key"].as_str())
+        .collect();
+    assert_eq!(keys, ["zh_only"], "{module}");
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_Locale/mods/3001",
+        Some(r#"{"options":{"en_only":2}}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("当前语言分支"), "{body}");
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/saves/Cluster_Locale/mods/3001",
+        Some(r#"{"options":{"zh_only":2}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let written = json_body(&body);
+    assert_eq!(written["ok"], true, "{written}");
+    assert_eq!(written["ignored_keys"], json!(["stale_en"]), "{written}");
+    let text = fs::read_to_string(
+        fixture
+            .saves_root()
+            .join("Cluster_Locale/Master/modoverrides.lua"),
+    )
+    .unwrap();
+    assert!(text.starts_with("-- keep header\n"), "{text}");
+    assert!(text.contains("stale_en = 1"), "旧分支 key 应保留: {text}");
+    assert!(text.contains("zh_only = 2"), "{text}");
+    assert_eq!(
+        fs::read_to_string(mod_dir.join("modinfo.lua")).unwrap(),
+        modinfo
+    );
 }
 
 #[test]

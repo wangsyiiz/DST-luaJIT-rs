@@ -46,38 +46,12 @@ impl LuaTable {
                 _ => None,
             })
     }
-
-    #[cfg(test)]
-    pub fn array(&self) -> Option<Vec<LuaValue>> {
-        let mut values = Vec::with_capacity(self.entries.len());
-        for entry in &self.entries {
-            if entry.key.is_some() {
-                return None;
-            }
-            values.push(entry.value.clone());
-        }
-        Some(values)
-    }
 }
 
 impl LuaValue {
-    pub fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(text) => Some(text),
-            _ => None,
-        }
-    }
-
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    pub fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Number(value) => Some(*value),
             _ => None,
         }
     }
@@ -221,37 +195,6 @@ impl ParsedChunk {
         })
     }
 
-    /// 在顶层查找 `name = <受限字面量>`，返回第一个命中的值。
-    pub fn assignment(&self, name: &str) -> Result<Option<LuaValue>, LuaError> {
-        let mut depth = 0usize;
-        for index in 0..self.tokens.len() {
-            match self.tokens[index].kind {
-                TokenKind::LBrace | TokenKind::LBracket => depth += 1,
-                TokenKind::RBrace | TokenKind::RBracket => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            if depth != 0 {
-                continue;
-            }
-            let TokenKind::Ident(ref ident) = self.tokens[index].kind else {
-                continue;
-            };
-            if ident != name {
-                continue;
-            }
-            if !matches!(
-                self.tokens.get(index + 1).map(|token| &token.kind),
-                Some(TokenKind::Eq)
-            ) {
-                continue;
-            }
-            let mut position = index + 2;
-            let (value, _) = parse_value(&self.tokens, &mut position)?;
-            return Ok(Some(value));
-        }
-        Ok(None)
-    }
-
     /// 解析 `return { ... }` 处的表。文件里可以带注释或其他无关 token。
     pub fn return_table(&self) -> Result<LuaTable, LuaError> {
         for index in 0..self.tokens.len() {
@@ -267,26 +210,6 @@ impl ParsedChunk {
         }
         Err(LuaError::new("未找到 return 表"))
     }
-}
-
-/// 解析 `modinfo.lua`：返回 `name` 与 `configuration_options`。
-pub fn parse_modinfo(text: &str) -> Result<(Option<String>, Option<LuaTable>), LuaError> {
-    let chunk = ParsedChunk::new(text)?;
-    // `name` 解析不了不影响配置项；真实 modinfo 里可能有 `local name = 变量`。
-    let name = chunk
-        .assignment("name")
-        .ok()
-        .flatten()
-        .and_then(|value| match value {
-            LuaValue::String(name) => Some(name),
-            _ => None,
-        });
-    let options = match chunk.assignment("configuration_options")? {
-        Some(LuaValue::Table(table)) => Some(table),
-        Some(_) => return Err(LuaError::new("configuration_options 不是表")),
-        None => None,
-    };
-    Ok((name, options))
 }
 
 pub fn parse_return_table(text: &str) -> Result<LuaTable, LuaError> {
@@ -771,35 +694,6 @@ impl Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_modinfo_options_and_ignores_functions() {
-        let text = r#"
-local helper = function(x) return x end
-name = "Demo Mod"
-configuration_options =
-{
-    { name = "count", label = "Count", default = 2, options = { 1, 2, 3 } },
-    { name = "mode", label = "Mode", default = "easy",
-      options = { { description = "Easy", value = "easy" },
-                  { description = "Hard", value = "hard" } } },
-    { name = "fast", label = "Fast", default = false, options = { true, false } },
-    { name = "items", label = "Items", multi = true, default = { "a" },
-      options = { "a", "b" } },
-}
-description = "ignored"
-"#;
-        let (name, options) = parse_modinfo(text).expect("parse");
-        assert_eq!(name.as_deref(), Some("Demo Mod"));
-        let options = options.unwrap().array().unwrap();
-        assert_eq!(options.len(), 4);
-    }
-
-    #[test]
-    fn rejects_variable_reference_inside_options() {
-        let text = "configuration_options = { { name = x } }";
-        assert!(parse_modinfo(text).is_err());
-    }
 
     #[test]
     fn scans_string_keyed_table_and_field() {

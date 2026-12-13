@@ -11,6 +11,7 @@ use crate::serve::error::ApiError;
 use crate::serve::files;
 use crate::serve::lua_value::{self, LuaKey, LuaTable, LuaValue, Scan};
 use crate::serve::mod_icons;
+use crate::serve::mod_meta;
 use crate::serve::saves;
 use crate::serve::state::AppState;
 
@@ -36,23 +37,26 @@ impl OptionKind {
 }
 
 #[derive(Clone, Debug)]
-struct OptionSpec {
+pub(crate) struct OptionSpec {
     key: String,
     label: String,
     default: Value,
     kind: OptionKind,
+    /// 校验用：options 里的实际取值。
     options: Vec<Value>,
+    /// 前端展示用：无描述时是标量，有 description 时是 `{value,label}`。
+    choices: Vec<Value>,
     range: Option<(f64, f64)>,
 }
 
 impl OptionSpec {
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         let mut value = json!({
             "key": self.key,
             "label": self.label,
             "default": self.default,
             "type": self.kind.as_str(),
-            "options": self.options,
+            "options": self.choices,
         });
         if let Some((min, max)) = self.range
             && let Some(object) = value.as_object_mut()
@@ -184,6 +188,8 @@ pub fn list(state: &AppState, cluster: &str) -> Result<Value, ApiError> {
     }
 
     let mods_dir = state.dir.join("mods");
+    let install_dir = state.dir.clone();
+    let locale = mod_meta::locale_from_cluster_dir(Some(&root));
     let mut mods = Vec::new();
     for id in master_ids {
         let mod_dir = resolve_mod_dir(&mods_dir, &id);
@@ -201,17 +207,32 @@ pub fn list(state: &AppState, cluster: &str) -> Result<Value, ApiError> {
         let mut name = Value::Null;
         let mut options = Vec::new();
         if installed {
-            match load_modinfo(&mod_dir) {
-                Ok((loaded, specs)) => {
-                    name = json!(loaded);
-                    for spec in &specs {
-                        if !values.contains_key(&spec.key) {
-                            values.insert(spec.key.clone(), spec.default.clone());
+            match mod_meta::query(&install_dir, &id, &locale) {
+                Ok(metadata) if metadata.ok => {
+                    name = json!(metadata.name);
+                    let specs = parse_options_json(&metadata.configuration_options)
+                        .map_err(|error| format!("mod {id}: {error}"));
+                    match specs {
+                        Ok(specs) => {
+                            for spec in &specs {
+                                if !values.contains_key(&spec.key) {
+                                    values.insert(spec.key.clone(), spec.default.clone());
+                                }
+                            }
+                            options = specs.iter().map(OptionSpec::to_json).collect();
                         }
+                        Err(error) => warnings.push(error),
                     }
-                    options = specs.iter().map(OptionSpec::to_json).collect();
                 }
-                Err(err) => warnings.push(format!("mod {id}: {err}")),
+                Ok(metadata) => warnings.push(format!(
+                    "mod {id}: {}",
+                    metadata
+                        .error
+                        .unwrap_or_else(|| "mod info 失败".to_string())
+                )),
+                Err(error) => {
+                    warnings.push(format!("mod {id}: {}", error.message));
+                }
             }
         }
 
@@ -284,10 +305,35 @@ pub fn update(state: &AppState, cluster: &str, id: &str, body: &Value) -> Result
     if options.is_some() && !installed {
         return Err(ApiError::bad_request("模组未下载，不能修改 options"));
     }
+    let locale = mod_meta::locale_from_cluster_dir(Some(&root));
+    let mut branch_keys: BTreeSet<String> = BTreeSet::new();
     if let Some(options) = &options {
-        let (_, specs) = load_modinfo(&mod_dir)
+        let metadata = mod_meta::query(&state.dir, raw_id, &locale)?;
+        if !metadata.ok {
+            return Err(ApiError::bad_request(format!(
+                "modinfo.lua 解析失败: {}",
+                metadata
+                    .error
+                    .unwrap_or_else(|| "mod info 失败".to_string())
+            )));
+        }
+        let specs = parse_options_json(&metadata.configuration_options)
             .map_err(|err| ApiError::bad_request(format!("modinfo.lua 解析失败: {err}")))?;
+        branch_keys.extend(specs.iter().map(|spec| spec.key.clone()));
         validate_options(&specs, options)?;
+    }
+
+    let mut ignored_keys: BTreeSet<String> = BTreeSet::new();
+    if !branch_keys.is_empty() {
+        for shard in &shards {
+            if let Some(current) = current_options(&shard.dir, raw_id) {
+                for key in current.keys() {
+                    if !branch_keys.contains(key) {
+                        ignored_keys.insert(key.clone());
+                    }
+                }
+            }
+        }
     }
 
     let mut written = Vec::new();
@@ -349,51 +395,46 @@ pub fn update(state: &AppState, cluster: &str, id: &str, body: &Value) -> Result
         "restart_required": true,
         "backups": backups,
         "errors": errors,
+        "ignored_keys": ignored_keys.into_iter().collect::<Vec<_>>(),
     }))
 }
 
-fn load_modinfo(mod_dir: &Path) -> Result<(String, Vec<OptionSpec>), String> {
-    let path = mod_dir.join("modinfo.lua");
-    let text =
-        fs::read_to_string(&path).map_err(|err| format!("读取 {} 失败: {err}", path.display()))?;
-    let (name, options) =
-        lua_value::parse_modinfo(&text).map_err(|err| format!("解析 modinfo.lua 失败: {err}"))?;
-    let specs = match options {
-        Some(table) => parse_options(&table)?,
-        None => Vec::new(),
+pub(crate) fn parse_options_json(value: &Value) -> Result<Vec<OptionSpec>, String> {
+    let entries: Vec<&Value> = match value {
+        Value::Array(items) => items.iter().collect(),
+        Value::Object(map) if map.is_empty() => Vec::new(),
+        Value::Object(map) => map.values().collect(),
+        Value::Null => Vec::new(),
+        _ => return Err("configuration_options 不是表".to_string()),
     };
-    Ok((name.unwrap_or_default(), specs))
-}
-
-fn parse_options(table: &LuaTable) -> Result<Vec<OptionSpec>, String> {
     let mut specs = Vec::new();
-    for entry in &table.entries {
-        let Some(option) = entry.value.as_table() else {
-            return Err("configuration_options 元素不是表".into());
+    for entry in entries {
+        let Some(option) = entry.as_object() else {
+            return Err("configuration_options 元素不是表".to_string());
         };
         let key = option
             .get("name")
-            .and_then(LuaValue::as_str)
+            .and_then(Value::as_str)
             .filter(|key| !key.is_empty())
             .ok_or_else(|| "configuration_options 元素缺 name".to_string())?
             .to_string();
         let label = option
             .get("label")
-            .and_then(LuaValue::as_str)
+            .and_then(Value::as_str)
             .unwrap_or(&key)
             .to_string();
-        let options = match option.get("options") {
-            Some(LuaValue::Table(options)) => option_values(options)?,
+        let (options, choices) = match option.get("options") {
+            Some(Value::Array(items)) => option_values(items),
+            Some(Value::Null) | None => (Vec::new(), Vec::new()),
             Some(_) => return Err(format!("{key}.options 不是表")),
-            None => Vec::new(),
         };
-        let kind = option_kind(option, &options);
         let default = option
             .get("default")
-            .map(LuaValue::to_json)
+            .map(normalize_default)
             .unwrap_or_else(|| options.first().cloned().unwrap_or(Value::Null));
+        let kind = option_kind_json(option, &default, &options);
         let range = if kind == OptionKind::Number {
-            explicit_range(option).or_else(|| numeric_range(&options))
+            explicit_range_json(option).or_else(|| numeric_range(&options))
         } else {
             None
         };
@@ -403,50 +444,76 @@ fn parse_options(table: &LuaTable) -> Result<Vec<OptionSpec>, String> {
             default,
             kind,
             options,
+            choices,
             range,
         });
     }
     Ok(specs)
 }
 
-fn option_values(table: &LuaTable) -> Result<Vec<Value>, String> {
+/// 官方格式 `{description=..., data=...}` 与旧的 `{description=..., value=...}`
+/// 都映射到实际取值；有 description 时同时给前端 label。
+fn option_values(items: &[Value]) -> (Vec<Value>, Vec<Value>) {
     let mut values = Vec::new();
-    for entry in &table.entries {
-        match &entry.value {
-            LuaValue::Table(option) => {
-                let value = option
-                    .get("value")
-                    .ok_or_else(|| "options 元素缺 value".to_string())?;
-                values.push(value.to_json());
+    let mut choices = Vec::new();
+    for item in items {
+        let (value, description) = match item {
+            Value::Object(object) => {
+                let value = object
+                    .get("data")
+                    .or_else(|| object.get("value"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let description = object
+                    .get("description")
+                    .or_else(|| object.get("label"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                (value, description)
             }
-            value => values.push(value.to_json()),
-        }
+            value => (value.clone(), None),
+        };
+        let choice = match description {
+            Some(label) if !label.is_empty() => json!({ "value": value, "label": label }),
+            _ => value.clone(),
+        };
+        values.push(value);
+        choices.push(choice);
     }
-    Ok(values)
+    (values, choices)
 }
 
-fn option_kind(option: &LuaTable, options: &[Value]) -> OptionKind {
+fn normalize_default(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => object
+            .get("data")
+            .or_else(|| object.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        Value::Array(items) => Value::Array(items.iter().map(normalize_default).collect()),
+        value => value.clone(),
+    }
+}
+
+fn option_kind_json(option: &Map<String, Value>, default: &Value, options: &[Value]) -> OptionKind {
     if option
         .get("multi")
-        .and_then(LuaValue::as_bool)
+        .and_then(Value::as_bool)
         .unwrap_or(false)
     {
         return OptionKind::Multi;
     }
-    if let Some(name) = option.get("type").and_then(LuaValue::as_str) {
+    if let Some(name) = option.get("type").and_then(Value::as_str) {
         match name {
-            "number" => return OptionKind::Number,
+            "number" | "int" | "float" => return OptionKind::Number,
             "string" => return OptionKind::String,
-            "boolean" => return OptionKind::Boolean,
-            "select" => return OptionKind::Select,
-            "multi" => return OptionKind::Multi,
+            "boolean" | "bool" => return OptionKind::Boolean,
+            "select" | "enum" => return OptionKind::Select,
+            "multi" | "multiselect" => return OptionKind::Multi,
             _ => {}
         }
     }
-    if option
-        .get("default")
-        .is_some_and(|value| matches!(value, LuaValue::Table(_)))
-    {
+    if default.is_array() || default.is_object() {
         return OptionKind::Multi;
     }
     if !options.is_empty() {
@@ -460,23 +527,23 @@ fn option_kind(option: &LuaTable, options: &[Value]) -> OptionKind {
             return OptionKind::Select;
         }
     }
-    match option.get("default") {
-        Some(LuaValue::Bool(_)) => OptionKind::Boolean,
-        Some(LuaValue::Number(_)) => OptionKind::Number,
-        Some(LuaValue::String(_)) => OptionKind::String,
-        Some(LuaValue::Table(_)) => OptionKind::Multi,
+    match default {
+        Value::Bool(_) => OptionKind::Boolean,
+        Value::Number(_) => OptionKind::Number,
+        Value::String(_) => OptionKind::String,
+        Value::Array(_) | Value::Object(_) => OptionKind::Multi,
         _ => OptionKind::String,
     }
 }
 
-fn explicit_range(option: &LuaTable) -> Option<(f64, f64)> {
-    if let Some(table) = option.get("range").and_then(LuaValue::as_table) {
-        let min = table.get("min").and_then(LuaValue::as_f64)?;
-        let max = table.get("max").and_then(LuaValue::as_f64)?;
+fn explicit_range_json(option: &Map<String, Value>) -> Option<(f64, f64)> {
+    if let Some(table) = option.get("range").and_then(Value::as_object) {
+        let min = table.get("min").and_then(Value::as_f64)?;
+        let max = table.get("max").and_then(Value::as_f64)?;
         return Some((min, max));
     }
-    let min = option.get("min").and_then(LuaValue::as_f64)?;
-    let max = option.get("max").and_then(LuaValue::as_f64)?;
+    let min = option.get("min").and_then(Value::as_f64)?;
+    let max = option.get("max").and_then(Value::as_f64)?;
     Some((min, max))
 }
 
@@ -494,10 +561,9 @@ fn numeric_range(options: &[Value]) -> Option<(f64, f64)> {
 
 fn validate_options(specs: &[OptionSpec], options: &Map<String, Value>) -> Result<(), ApiError> {
     for (key, value) in options {
-        let spec = specs
-            .iter()
-            .find(|spec| &spec.key == key)
-            .ok_or_else(|| ApiError::bad_request(format!("未知 option key: {key}")))?;
+        let spec = specs.iter().find(|spec| &spec.key == key).ok_or_else(|| {
+            ApiError::bad_request(format!("未知 option key: {key}（该 key 不在当前语言分支）"))
+        })?;
         validate_value(spec, value)?;
     }
     Ok(())

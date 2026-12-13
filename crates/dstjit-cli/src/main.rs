@@ -11,6 +11,7 @@ mod doctor;
 mod install;
 mod log;
 mod mod_cmd;
+mod mod_info;
 mod run;
 mod serve;
 mod status;
@@ -46,7 +47,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
-    /// 服务器 mod：add / list / remove / search
+    /// 服务器 mod：add / list / info / remove / search
     Mod {
         #[command(subcommand)]
         cmd: ModCmd,
@@ -266,6 +267,8 @@ enum ModCmd {
     Add(ModAddArgs),
     /// 列出本地 mod 与各 shard 启用状态
     List(ModListArgs),
+    /// 在沙箱里执行 modinfo.lua，输出名称、配置项与版本
+    Info(ModInfoArgs),
     /// 删除本地 mod 与 setup 登记
     Remove(ModRemoveArgs),
     /// 搜索本地 mod（有 key 时再查 Steam）
@@ -307,6 +310,27 @@ struct ModListArgs {
     /// 输出 JSON
     #[arg(long)]
     json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct ModInfoArgs {
+    /// modid 或创意工坊 URL（--all 时省略）
+    modid: Option<String>,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// 输出该目录下所有已下载 mod
+    #[arg(long)]
+    all: bool,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+    /// 执行 modinfo 前设置的全局 locale（缺省 en）
+    #[arg(long)]
+    locale: Option<String>,
+    /// PUC Lua 5.1 参考库路径（缺省 DSTJIT_REF_SO / artifacts）
+    #[arg(long = "ref-so")]
+    ref_so: Option<PathBuf>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -582,6 +606,14 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 dir: args.dir,
                 cluster: args.cluster,
                 json: args.json,
+            }),
+            ModCmd::Info(args) => mod_info::run_info(mod_info::InfoOptions {
+                modid: args.modid,
+                dir: args.dir,
+                all: args.all,
+                json: args.json,
+                locale: args.locale,
+                ref_so: args.ref_so,
             }),
             ModCmd::Remove(args) => mod_cmd::run_remove(mod_cmd::RemoveOptions {
                 modid: args.modid,
