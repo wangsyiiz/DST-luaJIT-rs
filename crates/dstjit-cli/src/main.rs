@@ -272,6 +272,8 @@ enum Cmd {
 enum ModCmd {
     /// 下载/登记 mod，可选写入 modoverrides.lua
     Add(ModAddArgs),
+    /// 更新已下载的 mod（steamcmd 加 validate）
+    Update(ModAddArgs),
     /// 列出本地 mod 与各 shard 启用状态
     List(ModListArgs),
     /// 在沙箱里执行 modinfo.lua，输出名称、配置项与版本
@@ -304,6 +306,9 @@ struct ModAddArgs {
     /// 输出单行 JSON（供控制台等程序调用）
     #[arg(long)]
     json: bool,
+    /// stdout 每行一个 JSON 事件：start / progress / staged / done / error
+    #[arg(long)]
+    json_events: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -589,13 +594,14 @@ fn command_aliases(key: &str) -> &'static [(char, &'static str)] {
         "exports" => &[('b', "--bin")],
         "reset-sentinel" => &[('d', "--dir"), ('c', "--config")],
         "plan" => &[('d', "--db"), ('b', "--base")],
-        "mod add" => &[
+        "mod add" | "mod update" => &[
             ('d', "--dir"),
             ('c', "--cluster"),
             ('e', "--enable"),
             ('s', "--shard"),
             ('t', "--steamcmd"),
             ('j', "--json"),
+            ('J', "--json-events"),
         ],
         "mod list" => &[('d', "--dir"), ('c', "--cluster"), ('j', "--json")],
         "mod remove" => &[
@@ -620,6 +626,19 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 shard: args.shard,
                 steamcmd: args.steamcmd,
                 json: args.json,
+                json_events: args.json_events,
+                validate: false,
+            }),
+            ModCmd::Update(args) => mod_cmd::run_add(mod_cmd::AddOptions {
+                modid: args.modid,
+                dir: args.dir,
+                cluster: args.cluster,
+                enable: args.enable,
+                shard: args.shard,
+                steamcmd: args.steamcmd,
+                json: args.json,
+                json_events: args.json_events,
+                validate: true,
             }),
             ModCmd::List(args) => mod_cmd::run_list(mod_cmd::ListOptions {
                 dir: args.dir,

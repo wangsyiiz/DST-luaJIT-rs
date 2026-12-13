@@ -421,7 +421,7 @@ pub(crate) fn parse_options_json(value: &Value) -> Result<Vec<OptionSpec>, Strin
         let label = option
             .get("label")
             .and_then(Value::as_str)
-            .unwrap_or(&key)
+            .unwrap_or("")
             .to_string();
         let (options, choices) = match option.get("options") {
             Some(Value::Array(items)) => option_values(items),

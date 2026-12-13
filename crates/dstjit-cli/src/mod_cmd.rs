@@ -5,11 +5,13 @@
 //! `<cluster>/<shard>/modoverrides.lua`。
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::cluster;
 use crate::log::CliLog;
@@ -27,6 +29,10 @@ pub struct AddOptions {
     pub steamcmd: Option<PathBuf>,
     /// 输出单行 JSON（`dstjit serve` 等程序调用时使用）。
     pub json: bool,
+    /// stdout 每行一个 JSON 事件（下载/更新队列使用）。
+    pub json_events: bool,
+    /// 下载后让 steamcmd 校验文件（`mod update` 使用）。
+    pub validate: bool,
 }
 
 pub struct ListOptions {
@@ -53,8 +59,56 @@ pub struct SearchOptions {
 }
 
 pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
-    let modid = parse_modid(&opts.modid)?;
-    let dir = default_dir(opts.dir);
+    let raw = opts.modid.clone();
+    let modid = match parse_modid(&raw) {
+        Ok(modid) => modid,
+        Err(error) => {
+            if opts.json_events {
+                emit_event(json!({
+                    "event": "error",
+                    "id": raw,
+                    "error": error.message,
+                }));
+            }
+            return Err(error);
+        }
+    };
+    if opts.json_events {
+        emit_event(json!({ "event": "start", "id": modid }));
+    }
+    match run_add_inner(&modid, &opts) {
+        Ok(report) => {
+            if opts.json_events {
+                emit_event(json!({
+                    "event": "done",
+                    "id": modid,
+                    "files": report.files,
+                    "size_kb": report.size.div_ceil(1024),
+                }));
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if opts.json_events {
+                emit_event(json!({
+                    "event": "error",
+                    "id": modid,
+                    "error": error.message,
+                }));
+            }
+            Err(error)
+        }
+    }
+}
+
+struct AddReport {
+    size: u64,
+    files: u64,
+}
+
+fn run_add_inner(modid: &str, opts: &AddOptions) -> Result<AddReport, CliError> {
+    let quiet = opts.json || opts.json_events;
+    let dir = default_dir(opts.dir.clone());
     let mods = dir.join("mods");
     fs::create_dir_all(&mods)
         .map_err(|e| CliError::install(format!("无法创建 mod 目录 {}: {e}", mods.display())))?;
@@ -79,31 +133,54 @@ pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
         None
     };
 
-    let source = find_local_content(&dir, &modid);
+    let source = find_local_content(&dir, modid);
     let mut download = "none";
     let mut download_staging: Option<PathBuf> = None;
     let installed = if let Some(source) = source {
         download = "local-cache";
-        if !opts.json {
+        if !quiet {
             println!("download=local-cache source={}", source.display());
         }
-        install_content(&source, &mods.join(&modid), &modid)?;
+        if opts.json_events {
+            emit_event(json!({ "event": "staged" }));
+        }
+        install_content(&source, &mods.join(modid), modid)?;
         true
     } else if let Some(steamcmd) = steam::resolve_steamcmd(opts.steamcmd.as_deref()) {
         download = "steamcmd";
-        if !opts.json {
+        if !quiet {
             println!("download=steamcmd path={}", steamcmd.display());
         }
         let staging = mods.join(format!(".download-{modid}-{}", std::process::id()));
-        let source = download_with_steamcmd(&dir, &modid, &steamcmd, &staging, &log)?;
-        install_content(&source, &mods.join(&modid), &modid)?;
+        let source = download_with_steamcmd(
+            &dir,
+            modid,
+            &steamcmd,
+            &staging,
+            &log,
+            opts.validate,
+            opts.json_events,
+        )?;
+        if opts.json_events {
+            emit_event(json!({ "event": "staged" }));
+        }
+        install_content(&source, &mods.join(modid), modid)?;
         download_staging = Some(staging);
         true
     } else {
         if opts.steamcmd.is_some() {
             return Err(CliError::install("指定的 steamcmd 不存在或不可执行"));
         }
-        if !opts.json {
+        if opts.json_events {
+            log.line(
+                "WARN",
+                "mod",
+                "MOD_NO_STEAMCMD",
+                &format!("modid={modid} registered only"),
+            );
+            return Err(CliError::steam("steamcmd 不存在或不可执行，未完成下载"));
+        }
+        if !quiet {
             println!(
                 "WARN steamcmd 不可用：只登记 dedicated_server_mods_setup.lua，由服务端自行下载"
             );
@@ -118,7 +195,7 @@ pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
     };
 
     if installed {
-        let installed_dir = mods.join(&modid);
+        let installed_dir = mods.join(modid);
         if !installed_dir.join("modinfo.lua").is_file() {
             return Err(CliError::install(format!(
                 "下载内容缺 modinfo.lua，保留现场: {}",
@@ -127,22 +204,23 @@ pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
         }
     }
 
-    update_setup(&mods, &modid, true)?;
+    update_setup(&mods, modid, true)?;
     if let Some(staging) = download_staging {
         let _ = fs::remove_dir_all(&staging);
     }
     let mut enabled = Vec::new();
     if let Some(targets) = enable_targets {
         for shard in targets {
-            write_override(&shard.dir, &modid)?;
+            write_override(&shard.dir, modid)?;
             enabled.push(shard.name);
         }
     }
 
-    let installed_dir = mods.join(&modid);
-    let name = load_name(&installed_dir, &modid);
+    let installed_dir = mods.join(modid);
+    let name = load_name(&installed_dir, modid);
     let size = dir_size(&installed_dir);
-    if opts.json {
+    let files = count_files(&installed_dir);
+    if opts.json && !opts.json_events {
         println!(
             "{}",
             json!({
@@ -156,7 +234,7 @@ pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
                 "enabled": enabled,
             })
         );
-    } else {
+    } else if !quiet {
         println!(
             "mod={modid} name={name} size={size} dir={} setup={} installed={installed} enabled={}",
             installed_dir.display(),
@@ -177,7 +255,11 @@ pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
             enabled.join(",")
         ),
     );
-    Ok(())
+    Ok(AddReport { size, files })
+}
+
+fn emit_event(event: Value) {
+    println!("{event}");
 }
 
 pub fn run_list(opts: ListOptions) -> Result<(), CliError> {
@@ -579,30 +661,73 @@ fn download_with_steamcmd(
     steamcmd: &Path,
     staging: &Path,
     log: &CliLog,
+    validate: bool,
+    json_events: bool,
 ) -> Result<PathBuf, CliError> {
     let _ = fs::remove_dir_all(staging);
     fs::create_dir_all(staging).map_err(|e| {
         CliError::install(format!("无法创建下载暂存目录 {}: {e}", staging.display()))
     })?;
-    let output = Command::new(steamcmd)
+    let mut command = Command::new(steamcmd);
+    command
         .arg("+force_install_dir")
         .arg(staging)
         .arg("+login")
         .arg("anonymous")
         .arg("+workshop_download_item")
         .arg("322330")
-        .arg(modid)
+        .arg(modid);
+    if validate {
+        command.arg("validate");
+    }
+    command
         .arg("+quit")
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
         .map_err(|e| CliError::steam(format!("无法启动 steamcmd {}: {e}", steamcmd.display())))?;
-    let mut full = String::from_utf8_lossy(&output.stdout).into_owned();
-    full.push_str(&String::from_utf8_lossy(&output.stderr));
+
+    // steamcmd 的进度行用 `\r` 刷新，必须按 `\r`/`\n` 一起切行。
+    let (tx, rx) = mpsc::channel::<(bool, String)>();
+    let mut readers = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        readers.push(spawn_line_reader(stdout, false, tx.clone()));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        readers.push(spawn_line_reader(stderr, true, tx.clone()));
+    }
+    drop(tx);
+
+    let mut full = String::new();
+    drain_lines(&rx, |is_stderr, line| {
+        if json_events
+            && !is_stderr
+            && let Some(progress) = parse_steam_progress(line)
+        {
+            emit_event(json!({
+                "event": "progress",
+                "id": modid,
+                "percent": progress.percent,
+                "bytes": progress.bytes,
+                "total": progress.total,
+            }));
+        }
+        full.push_str(line);
+        full.push('\n');
+    });
+    for reader in readers {
+        let _ = reader.join();
+    }
+    let status = child
+        .wait()
+        .map_err(|e| CliError::steam(format!("等待 steamcmd 退出失败: {e}")))?;
     log.steam_raw(&full);
-    if !output.status.success() {
+    if !status.success() {
         return Err(CliError::steam(format!(
             "steamcmd workshop_download_item {modid} 失败（exit={:?}）",
-            output.status.code()
+            status.code()
         )));
     }
     // steamcmd 实际布局：正常落在 <force_install_dir>/steamapps/workshop/content/322330/<id>；
@@ -621,6 +746,96 @@ fn download_with_steamcmd(
         "steamcmd 报告成功但找不到 322330/{modid} 的下载内容，staging={}",
         staging.display()
     )))
+}
+
+fn spawn_line_reader<R: Read + Send + 'static>(
+    mut reader: R,
+    is_stderr: bool,
+    tx: mpsc::Sender<(bool, String)>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        let mut pending = Vec::new();
+        loop {
+            let count = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(_) => break,
+            };
+            for byte in &buf[..count] {
+                if *byte == b'\n' || *byte == b'\r' {
+                    if !pending.is_empty() {
+                        let line = String::from_utf8_lossy(&pending).trim().to_string();
+                        pending.clear();
+                        if !line.is_empty() && tx.send((is_stderr, line)).is_err() {
+                            return;
+                        }
+                    }
+                } else {
+                    pending.push(*byte);
+                }
+            }
+        }
+        if !pending.is_empty() {
+            let line = String::from_utf8_lossy(&pending).trim().to_string();
+            if !line.is_empty() {
+                let _ = tx.send((is_stderr, line));
+            }
+        }
+    })
+}
+
+fn drain_lines(rx: &mpsc::Receiver<(bool, String)>, mut handle: impl FnMut(bool, &str)) {
+    while let Ok((is_stderr, line)) = rx.recv() {
+        handle(is_stderr, &line);
+    }
+}
+
+struct SteamProgress {
+    percent: Option<f64>,
+    bytes: Option<u64>,
+    total: Option<u64>,
+}
+
+fn parse_steam_progress(line: &str) -> Option<SteamProgress> {
+    let pos = line.find("progress:")?;
+    let rest = line[pos + "progress:".len()..].trim();
+    let token = rest.split_whitespace().next()?;
+    let raw_percent = token
+        .trim_end_matches('%')
+        .replace(',', "")
+        .parse::<f64>()
+        .ok();
+
+    let mut bytes = None;
+    let mut total = None;
+    if let Some(start) = rest.find('(')
+        && let Some(end) = rest[start + 1..].find(')')
+    {
+        let numbers = &rest[start + 1..start + 1 + end];
+        let mut parts = numbers.split('/').map(str::trim);
+        if let Some(first) = parts.next() {
+            bytes = parse_count(first);
+        }
+        if let Some(second) = parts.next() {
+            total = parse_count(second);
+        }
+    }
+
+    let percent = match total {
+        Some(total) if total > 0 => raw_percent
+            .or_else(|| bytes.and_then(|bytes| Some(bytes as f64 * 100.0 / total as f64))),
+        _ => None,
+    };
+    Some(SteamProgress {
+        percent,
+        bytes,
+        total,
+    })
+}
+
+fn parse_count(text: &str) -> Option<u64> {
+    text.replace(',', "").parse::<u64>().ok()
 }
 
 fn install_content(source: &Path, dest: &Path, modid: &str) -> Result<(), CliError> {
@@ -840,6 +1055,24 @@ pub(crate) fn dir_size(dir: &Path) -> u64 {
                 total += dir_size(&path);
             } else {
                 total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+fn count_files(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_dir() {
+                total += count_files(&path);
+            } else {
+                total += 1;
             }
         }
     }

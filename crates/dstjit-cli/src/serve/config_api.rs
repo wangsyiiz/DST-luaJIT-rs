@@ -4,7 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dstjit_host::config::{
-    UI_FIELDS, UiField, UiKind, resolve_ui_path, ui_default, ui_enum_canonical, ui_schema_options,
+    UI_FIELDS, UiField, UiKind, resolve_ui_path, ui_default, ui_enum_canonical, ui_int_range,
+    ui_schema_options,
 };
 use serde_json::{Map, Value, json};
 
@@ -39,6 +40,12 @@ pub fn schema(state: &AppState) -> Value {
             {
                 object.insert("options".into(), json!(ui_schema_options(field)));
             }
+            if field.kind == UiKind::Int
+                && let Some((min, max)) = ui_int_range(field.key)
+                && let Some(object) = value.as_object_mut()
+            {
+                object.insert("range".into(), json!({ "min": min, "max": max }));
+            }
             value
         })
         .collect();
@@ -56,7 +63,7 @@ pub fn values(state: &AppState) -> Result<Value, ApiError> {
     for field in UI_FIELDS {
         let value = object
             .as_ref()
-            .and_then(|object| object.get(field.key).cloned())
+            .and_then(|object| get_nested(object, field.key))
             .unwrap_or_else(|| default_json(state, field));
         values.insert(field.key.to_string(), value);
     }
@@ -83,7 +90,7 @@ pub fn put(state: &AppState, body: &Value) -> Result<Value, ApiError> {
             .find(|field| field.key.eq_ignore_ascii_case(&key))
             .ok_or_else(|| ApiError::bad_request(format!("未知配置键: {key}")))?;
         let value = validate(field, &value)?;
-        object.insert(field.key.to_string(), value);
+        set_nested(object, field.key, value);
         written.push(field.key.to_string());
     }
     let backup = if written.is_empty() {
@@ -133,6 +140,20 @@ fn validate(field: &UiField, value: &Value) -> Result<Value, ApiError> {
             .as_bool()
             .map(|value| json!(value))
             .ok_or_else(|| ApiError::bad_request(format!("{} 需要 bool", field.key))),
+        UiKind::Int => {
+            let number = value
+                .as_i64()
+                .ok_or_else(|| ApiError::bad_request(format!("{} 需要整数", field.key)))?;
+            if let Some((min, max)) = ui_int_range(field.key)
+                && (number < min || number > max)
+            {
+                return Err(ApiError::bad_request(format!(
+                    "{} 必须在 {min}–{max} 之间",
+                    field.key
+                )));
+            }
+            Ok(json!(number))
+        }
         UiKind::Enum => {
             let text = value
                 .as_str()
@@ -167,6 +188,48 @@ fn validate(field: &UiField, value: &Value) -> Result<Value, ApiError> {
             }
             Ok(Value::Object(out))
         }
+    }
+}
+
+fn get_nested(object: &Map<String, Value>, key: &str) -> Option<Value> {
+    let mut parts = key.split('.');
+    let first = parts.next()?;
+    let mut current = object.get(first)?;
+    for part in parts {
+        current = current.as_object()?.get(part)?;
+    }
+    Some(current.clone())
+}
+
+fn set_nested(object: &mut Map<String, Value>, key: &str, value: Value) {
+    let mut parts = key.split('.');
+    let Some(first) = parts.next() else {
+        return;
+    };
+    let rest: Vec<&str> = parts.collect();
+    if rest.is_empty() {
+        object.insert(first.to_string(), value);
+        return;
+    }
+    let entry = object
+        .entry(first.to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !entry.is_object() {
+        *entry = Value::Object(Map::new());
+    }
+    let mut current = entry.as_object_mut().expect("object inserted");
+    for (index, part) in rest.iter().enumerate() {
+        if index + 1 == rest.len() {
+            current.insert((*part).to_string(), value);
+            return;
+        }
+        let entry = current
+            .entry((*part).to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !entry.is_object() {
+            *entry = Value::Object(Map::new());
+        }
+        current = entry.as_object_mut().expect("object inserted");
     }
 }
 

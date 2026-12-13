@@ -515,6 +515,80 @@ fn append_log(path: &Path, text: &str) {
     file.flush().unwrap();
 }
 
+fn write_queue_config(server: &Path, mods_queue: &str) {
+    let lib = server.join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(
+        lib.join("dstjit.json"),
+        format!("{{\"mods_queue\":{{{mods_queue}}}}}"),
+    )
+    .unwrap();
+}
+
+fn queue_fake_dstjit(root: &Path) -> PathBuf {
+    let path = root.join("queue-fake-dstjit");
+    let body = r#"dir=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--dir" ]; then dir="$arg"; fi
+  prev="$arg"
+done
+sub="$1 $2"
+id="$3"
+if [ "$1" = "mod" ] && [ "$2" = "list" ]; then
+  printf '{"mods":[{"id":"101","name":"One","installed":true,"size_kb":1,"enabled":{},"configuration_options":{}},{"id":"102","name":"Two","installed":true,"size_kb":1,"enabled":{},"configuration_options":{}}],"setup":[]}\n'
+  exit 0
+fi
+echo "$2 $id" >> "$QUEUE_LOG"
+case "$id" in
+  701)
+    printf '{"event":"start","id":"701"}\n'
+    printf '{"event":"progress","id":"701","percent":12.3,"bytes":1234567,"total":9876543}\n'
+    sleep 1
+    printf '{"event":"progress","id":"701","percent":90.0,"bytes":9000000,"total":9876543}\n'
+    mkdir -p "$dir/mods/701"
+    printf 'name = "Queued Mod"\n' > "$dir/mods/701/modinfo.lua"
+    printf '{"event":"staged"}\n'
+    printf '{"event":"done","id":"701","files":1,"size_kb":1}\n'
+    exit 0
+    ;;
+  702)
+    printf '{"event":"start","id":"702"}\n'
+    printf '{"event":"error","id":"702","error":"bad download"}\n'
+    exit 1
+    ;;
+  703)
+    printf '{"event":"start","id":"703"}\n'
+    sleep 30
+    exit 0
+    ;;
+  704)
+    printf '{"event":"start","id":"704"}\n'
+    printf '{"event":"progress","id":"704","percent":5.0,"bytes":5,"total":100}\n'
+    sleep 30
+    exit 0
+    ;;
+  705)
+    printf '{"event":"start","id":"705"}\n'
+    i=0
+    while [ $i -lt 50 ]; do
+      i=$((i+1))
+      printf '{"event":"progress","id":"705","percent":%s,"bytes":%s,"total":100}\n' "$i" "$i"
+      sleep 0.2
+    done
+    exit 0
+    ;;
+  *)
+    printf '{"event":"start","id":"%s"}\n' "$id"
+    printf '{"event":"done","id":"%s","files":1,"size_kb":1}\n' "$id"
+    exit 0
+    ;;
+esac
+"#;
+    write_executable(&path, body);
+    path
+}
+
 fn start_master(serve: &Serve) {
     let (status, body) = serve.http("POST", &format!("/api/saves/{CLUSTER}/apply"), Some("{}"));
     assert_eq!(status, 200, "{body}");
@@ -3449,4 +3523,323 @@ fn schedules_run_now_skipped_disabled_and_triggered() {
         .unwrap();
     assert_eq!(record["last_run"]["status"], "ok");
     assert!(record["next_run"].as_i64().is_some_and(|t| t > 0));
+}
+
+#[test]
+fn mod_queue_progress_dedup_cancel_all_and_schema() {
+    let fixture = Fixture::new("modqueue-flow");
+    let fake = queue_fake_dstjit(&fixture.root);
+    let queue_log = fixture.root.join("queue.log");
+    write_queue_config(
+        &fixture.server(),
+        r#""max_parallel":1,"retry":0,"idle_timeout_s":30,"max_duration_s":600,"order":"fifo","validate_on_update":true,"persist":true,"keep_failed_staging":true"#,
+    );
+    let serve = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[
+            ("DSTJIT_BIN", fake.to_str().unwrap()),
+            ("QUEUE_LOG", queue_log.to_str().unwrap()),
+        ],
+    );
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/mods/queue",
+        Some(r#"{"action":"download","ids":["701","701"]}"#),
+    );
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(json_body(&body)["queued"], 1);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/mods/queue",
+        Some(r#"{"action":"download","ids":["701"]}"#),
+    );
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(json_body(&body)["queued"], 0, "running id must be deduped");
+
+    let progress = wait_for_json(&serve, "/api/mods/queue", Duration::from_secs(5), |value| {
+        value["running"]["percent"].as_f64() == Some(12.3)
+    });
+    assert_eq!(progress["running"]["id"], "701");
+    assert_eq!(progress["running"]["action"], "download");
+    assert!(progress["running"]["started_at"].as_u64().is_some());
+    assert!(progress["running"]["last_progress_at"].as_u64().is_some());
+    assert!(progress["running"]["deadline"].as_u64().is_some());
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/mods/queue",
+        Some(r#"{"action":"download","ids":["702","703"]}"#),
+    );
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(json_body(&body)["queued"], 2);
+    let (status, body) = serve.http("DELETE", "/api/mods/queue/703", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["cancelled"], true);
+    let queue = json_body(&serve.http("GET", "/api/mods/queue", None).1);
+    assert!(
+        queue["pending"]
+            .as_array()
+            .is_some_and(|pending| pending.iter().all(|item| item["id"] != "703")),
+        "{queue}"
+    );
+
+    let completed = wait_for_json(
+        &serve,
+        "/api/mods/queue",
+        Duration::from_secs(10),
+        |value| {
+            value["stats"]["done"].as_u64() == Some(1)
+                && value["stats"]["failed"].as_u64() == Some(1)
+        },
+    );
+    let recent = completed["recent"].as_array().cloned().unwrap_or_default();
+    assert!(
+        recent
+            .iter()
+            .any(|item| item["id"] == "701" && item["state"] == "succeeded"),
+        "{completed}"
+    );
+    let failed = recent
+        .iter()
+        .find(|item| item["id"] == "702")
+        .expect("failed recent");
+    assert_eq!(failed["state"], "failed");
+    assert!(
+        failed["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("bad download")),
+        "{failed}"
+    );
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/mods/queue",
+        Some(r#"{"action":"update","all":true}"#),
+    );
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(json_body(&body)["queued"], 2, "{body}");
+    wait_for_json(
+        &serve,
+        "/api/mods/queue",
+        Duration::from_secs(10),
+        |value| value["stats"]["done"].as_u64() == Some(3),
+    );
+
+    let (status, body) = serve.http("GET", "/api/config/schema", None);
+    assert_eq!(status, 200, "{body}");
+    let schema = json_body(&body);
+    let fields = schema["fields"].as_array().unwrap();
+    let by_key = |key: &str| {
+        fields
+            .iter()
+            .find(|field| field["key"] == key)
+            .unwrap_or_else(|| panic!("missing {key} in schema"))
+    };
+    assert_eq!(by_key("mods_queue.max_parallel")["default"], 1);
+    assert_eq!(by_key("mods_queue.max_parallel")["range"]["min"], 1);
+    assert_eq!(by_key("mods_queue.max_parallel")["range"]["max"], 4);
+    assert_eq!(by_key("mods_queue.retry")["default"], 1);
+    assert_eq!(by_key("mods_queue.idle_timeout_s")["default"], 300);
+    assert_eq!(by_key("mods_queue.max_duration_s")["default"], 3600);
+    assert_eq!(by_key("mods_queue.order")["default"], "fifo");
+    assert_eq!(by_key("mods_queue.validate_on_update")["default"], true);
+    assert_eq!(by_key("mods_queue.persist")["default"], true);
+    assert_eq!(by_key("mods_queue.keep_failed_staging")["default"], true);
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/config",
+        Some(r#"{"values":{"mods_queue.max_parallel":2}}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http("GET", "/api/config", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["values"]["mods_queue.max_parallel"], 2);
+    let raw = fs::read_to_string(fixture.server().join("bin64/lib64/dstjit/dstjit.json")).unwrap();
+    let saved: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(saved["mods_queue"]["max_parallel"], 2, "{raw}");
+
+    let (status, body) = serve.http("DELETE", "/api/mods/queue", None);
+    assert_eq!(status, 200, "{body}");
+    assert!(json_body(&body)["cleared"].as_u64().is_some());
+}
+
+#[test]
+fn mod_queue_idle_timeout_retries_at_tail() {
+    let fixture = Fixture::new("modqueue-retry");
+    let fake = queue_fake_dstjit(&fixture.root);
+    let queue_log = fixture.root.join("queue.log");
+    write_queue_config(
+        &fixture.server(),
+        r#""max_parallel":1,"retry":1,"idle_timeout_s":1,"max_duration_s":600,"order":"fifo","validate_on_update":true,"persist":true,"keep_failed_staging":true"#,
+    );
+    let serve = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[
+            ("DSTJIT_BIN", fake.to_str().unwrap()),
+            ("QUEUE_LOG", queue_log.to_str().unwrap()),
+        ],
+    );
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/mods/queue",
+        Some(r#"{"action":"download","ids":["704","101","102"]}"#),
+    );
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(json_body(&body)["queued"], 3);
+
+    let done = wait_for_json(
+        &serve,
+        "/api/mods/queue",
+        Duration::from_secs(20),
+        |value| {
+            value["stats"]["failed"].as_u64() == Some(1)
+                && value["stats"]["done"].as_u64() == Some(2)
+        },
+    );
+    let recent = done["recent"].as_array().cloned().unwrap_or_default();
+    let failed = recent
+        .iter()
+        .find(|item| item["id"] == "704")
+        .expect("704 failed after retry");
+    assert!(
+        failed["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("没有新进度事件")),
+        "{failed}"
+    );
+
+    let calls: Vec<String> = fs::read_to_string(&queue_log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .filter(|line| line.starts_with("add ") || line.starts_with("update "))
+        .collect();
+    assert_eq!(
+        calls,
+        vec!["add 704", "add 101", "add 102", "add 704"],
+        "retry must go to the queue tail"
+    );
+}
+
+#[test]
+fn mod_queue_max_duration_kills_continuous_progress() {
+    let fixture = Fixture::new("modqueue-maxtime");
+    let fake = queue_fake_dstjit(&fixture.root);
+    let queue_log = fixture.root.join("queue.log");
+    write_queue_config(
+        &fixture.server(),
+        r#""max_parallel":1,"retry":0,"idle_timeout_s":5,"max_duration_s":1,"order":"fifo","validate_on_update":true,"persist":true,"keep_failed_staging":true"#,
+    );
+    let serve = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[
+            ("DSTJIT_BIN", fake.to_str().unwrap()),
+            ("QUEUE_LOG", queue_log.to_str().unwrap()),
+        ],
+    );
+    let (status, body) = serve.http(
+        "POST",
+        "/api/mods/queue",
+        Some(r#"{"action":"download","ids":["705"]}"#),
+    );
+    assert_eq!(status, 202, "{body}");
+    let failed = wait_for_json(
+        &serve,
+        "/api/mods/queue",
+        Duration::from_secs(10),
+        |value| value["stats"]["failed"].as_u64() == Some(1),
+    );
+    let recent = failed["recent"].as_array().cloned().unwrap_or_default();
+    let item = recent
+        .iter()
+        .find(|item| item["id"] == "705")
+        .expect("705 recent");
+    assert!(
+        item["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("总时长超过 1s")),
+        "{item}"
+    );
+}
+
+#[test]
+fn mod_queue_pending_survives_restart() {
+    let fixture = Fixture::new("modqueue-persist");
+    let fake = queue_fake_dstjit(&fixture.root);
+    let queue_log = fixture.root.join("queue.log");
+    write_queue_config(
+        &fixture.server(),
+        r#""max_parallel":1,"retry":0,"idle_timeout_s":30,"max_duration_s":600,"order":"fifo","validate_on_update":true,"persist":true,"keep_failed_staging":true"#,
+    );
+    let serve = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[
+            ("DSTJIT_BIN", fake.to_str().unwrap()),
+            ("QUEUE_LOG", queue_log.to_str().unwrap()),
+        ],
+    );
+    let (status, body) = serve.http(
+        "POST",
+        "/api/mods/queue",
+        Some(r#"{"action":"download","ids":["703","101"]}"#),
+    );
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(json_body(&body)["queued"], 2);
+
+    let persist_path = fixture.server().join("bin64/lib64/dstjit/modqueue.json");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut persisted = Value::Null;
+    while Instant::now() < deadline {
+        if let Ok(text) = fs::read_to_string(&persist_path)
+            && let Ok(value) = serde_json::from_str::<Value>(&text)
+            && value["pending"]
+                .as_array()
+                .is_some_and(|pending| pending.iter().any(|item| item["id"] == "101"))
+        {
+            persisted = value;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        persisted["pending"]
+            .as_array()
+            .is_some_and(|pending| pending.iter().any(|item| item["id"] == "101")),
+        "pending not persisted: {persisted}"
+    );
+    drop(serve);
+
+    let restarted = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[
+            ("DSTJIT_BIN", fake.to_str().unwrap()),
+            ("QUEUE_LOG", queue_log.to_str().unwrap()),
+        ],
+    );
+    let done = wait_for_json(
+        &restarted,
+        "/api/mods/queue",
+        Duration::from_secs(10),
+        |value| value["stats"]["done"].as_u64() == Some(1),
+    );
+    let recent = done["recent"].as_array().cloned().unwrap_or_default();
+    assert!(
+        recent
+            .iter()
+            .any(|item| item["id"] == "101" && item["state"] == "succeeded"),
+        "{done}"
+    );
 }

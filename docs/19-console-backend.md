@@ -42,6 +42,10 @@ dstjit serve --dir /srv/dst \
 | GET | `/api/logs?shard=<name>&lines=200` | - | `{lines:[...]}` |
 | GET | `/api/mods` | - | `{mods:[{id,name,size_kb,enabled,installed}]}` |
 | POST | `/api/mods/add` | `{id, enable?:bool, shard?:...}` | 单条 mod 记录 + `enabled_now` |
+| GET | `/api/mods/queue` | - | `{running,pending,recent,stats}` |
+| POST | `/api/mods/queue` | `{action:"download"\|"update", ids?:[...], all?:true}` | `202 {queued,pending}` |
+| DELETE | `/api/mods/queue/{id}` | - | 取消未开始的项 |
+| DELETE | `/api/mods/queue` | - | 清空待办（不打断运行项） |
 | DELETE | `/api/mods/{id}?purge_overrides=true&shard=...` | - | `{ok,id,removed,purged}` |
 | GET | `/api/players?shard=all` | `shard` 可选 | `{shards, players:[{shard,...}], errors}` |
 | POST | `/api/players/give` | `{userid, prefab, count?, shard?}` | `{result, userid, prefab, count, shard}` |

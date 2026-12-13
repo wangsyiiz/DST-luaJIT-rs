@@ -16,6 +16,7 @@ mod metrics;
 mod mod_icons;
 mod mod_meta;
 mod mod_options;
+mod modqueue;
 mod mods;
 mod players;
 mod plugins;
@@ -108,6 +109,7 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
         tick_history,
     ));
     scheduler.spawn_loop(state.clone());
+    state.queue.spawn_loop();
 
     let mut router = api::router();
     plugins::apply(&mut router);

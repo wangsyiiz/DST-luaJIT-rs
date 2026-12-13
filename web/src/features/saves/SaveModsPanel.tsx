@@ -2,74 +2,18 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../lib/api/endpoints'
 import { describeError } from '../../lib/api/client'
-import { downloadMod } from '../../lib/modDownloads'
-import type {
-  JsonValue,
-  ModOption,
-  ModOptionChoice,
-  SaveMod,
-  SaveModsResponse,
-} from '../../lib/api/types'
+import type { JsonValue, SaveMod, SaveModsResponse } from '../../lib/api/types'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { CardHeader } from '../../components/ui/Card'
-import { Checkbox, NumberInput, Select, TextInput, Toggle } from '../../components/ui/Field'
+import { Toggle } from '../../components/ui/Field'
 import { Dialog } from '../../components/ui/Dialog'
 import { EmptyState, ErrorState, LoadingBlock } from '../../components/ui/State'
 import { toast } from '../../components/ui/toast'
 import { DownloadIcon, PuzzleIcon, SettingsIcon } from '../../components/icons'
-
-type NormalizedOption = ModOption & {
-  key: string
-  kind: 'number' | 'string' | 'boolean' | 'select' | 'multi'
-  choices: Array<{ value: string; label: string }>
-}
-
-function normalizeType(option: ModOption): NormalizedOption['kind'] {
-  const declared = option.type?.toLowerCase()
-  if (declared === 'bool' || declared === 'boolean') return 'boolean'
-  if (declared === 'number' || declared === 'int' || declared === 'float') return 'number'
-  if (declared === 'select' || declared === 'enum') return 'select'
-  if (declared === 'multi' || declared === 'multiselect') return 'multi'
-  if (declared === 'string') return 'string'
-  if ((option.options?.length ?? 0) > 0) return 'select'
-  if (typeof option.default === 'boolean') return 'boolean'
-  if (typeof option.default === 'number') return 'number'
-  return 'string'
-}
-
-function normalizeChoices(choices: ModOptionChoice[] | undefined) {
-  return (choices ?? []).map((choice) => {
-    if (choice !== null && typeof choice === 'object') {
-      return { value: String(choice.value), label: choice.label ?? String(choice.value) }
-    }
-    return { value: String(choice), label: String(choice) }
-  })
-}
-
-function normalizeOptions(mod: SaveMod): NormalizedOption[] {
-  const raw = mod.options
-  if (!raw) return []
-  const entries: ModOption[] = Array.isArray(raw)
-    ? raw
-    : Object.entries(raw).map(([key, option]) => ({ ...option, key }))
-  return entries.map((option, index) => ({
-    ...option,
-    key: String(option.key ?? option.name ?? `option_${index}`),
-    kind: normalizeType(option),
-    choices: normalizeChoices(option.options),
-  }))
-}
-
-function modValues(mod: SaveMod): Record<string, JsonValue> {
-  const values = { ...(mod.values ?? mod.configuration_options ?? {}) }
-  for (const option of normalizeOptions(mod)) {
-    if (!Object.prototype.hasOwnProperty.call(values, option.key) && option.default !== undefined) {
-      values[option.key] = option.default
-    }
-  }
-  return values
-}
+import { queueEntryFor, useModQueue, type ModQueueEntry } from '../../lib/useModQueue'
+import { buildSaveModBody, modOptionValues, normalizeModOptions } from '../../lib/modOptions'
+import { ModOptionsList } from './ModOptionsList'
 
 function normalizeMods(data: SaveModsResponse | undefined): SaveMod[] {
   const raw = data?.mods
@@ -86,6 +30,7 @@ function normalizeMods(data: SaveModsResponse | undefined): SaveMod[] {
 
 export function SaveModsPanel({ cluster }: { cluster: string }) {
   const queryClient = useQueryClient()
+  const queue = useModQueue()
   const mods = useQuery({
     queryKey: ['save-mods', cluster],
     queryFn: ({ signal }) => api.saveMods(cluster, signal),
@@ -130,6 +75,7 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
                 key={`${mod.id}:${mod.installed !== false}`}
                 cluster={cluster}
                 mod={mod}
+                queueEntry={queueEntryFor(queue.data, mod.id)}
                 onSaved={() => void refresh()}
               />
             ))}
@@ -143,16 +89,18 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
 function ModRow({
   cluster,
   mod,
+  queueEntry,
   onSaved,
 }: {
   cluster: string
   mod: SaveMod
+  queueEntry: ModQueueEntry | null
   onSaved: () => void
 }) {
   const installed = mod.installed !== false
-  const options = useMemo(() => normalizeOptions(mod), [mod])
+  const options = useMemo(() => normalizeModOptions(mod), [mod])
   const [enabled, setEnabled] = useState(mod.enabled)
-  const [values, setValues] = useState<Record<string, JsonValue>>(() => modValues(mod))
+  const [values, setValues] = useState<Record<string, JsonValue>>(() => modOptionValues(mod))
   const [dialogOpen, setDialogOpen] = useState(false)
   const [dialogError, setDialogError] = useState<string | null>(null)
   const name = installed ? mod.name || mod.id : mod.id
@@ -165,12 +113,7 @@ function ModRow({
   }
 
   const save = useMutation({
-    mutationFn: () =>
-      api.putSaveMod(
-        cluster,
-        mod.id,
-        options.length > 0 ? { enabled, options: values } : { enabled },
-      ),
+    mutationFn: () => api.putSaveMod(cluster, mod.id, buildSaveModBody(options, values, enabled)),
     onSuccess: (response) => {
       if (response.ok === false) {
         const text = writeErrorText(response)
@@ -207,16 +150,30 @@ function ModRow({
   })
 
   const download = useMutation({
-    mutationFn: () => downloadMod(mod.id, false),
-    onSuccess: () => {
-      toast.success(`已下载 ${name}`)
-      onSaved()
-    },
+    mutationFn: () => api.enqueueMods({ action: 'download', ids: [mod.id] }),
     onError: (downloadError) => toast.error(describeError(downloadError)),
   })
 
+  const update = useMutation({
+    mutationFn: () => api.enqueueMods({ action: 'update', ids: [mod.id] }),
+    onError: (updateError) => toast.error(describeError(updateError)),
+  })
+
+  const running = queueEntry?.state === 'running'
+  const pending = queueEntry?.state === 'pending'
+  const percent = running ? queueEntry.percent : null
+  const progress =
+    percent !== null && percent !== undefined
+      ? `linear-gradient(to right, color-mix(in srgb, var(--accent) 12%, transparent) ${percent}%, transparent ${percent}%)`
+      : undefined
+  const actionLabel = (label: string) => {
+    if (running) return percent === null ? `${label}…` : `${label} ${Math.round(percent)}%`
+    if (pending) return '排队中'
+    return label
+  }
+
   return (
-    <div className="py-2.5">
+    <div className="relative py-2.5" style={{ background: progress }}>
       <div className="flex flex-wrap items-center gap-2">
         <ModIcon url={installed ? mod.icon_url : null} fallback={name} />
         <div className="min-w-0 flex-1">
@@ -242,26 +199,42 @@ function ModRow({
           label={`${name} enabled`}
         />
         {installed ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<SettingsIcon size={13} />}
-            onClick={() => {
-              setDialogError(null)
-              setDialogOpen(true)
-            }}
-          >
-            配置
-          </Button>
+          <>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<SettingsIcon size={13} />}
+              onClick={() => {
+                setDialogError(null)
+                setDialogOpen(true)
+              }}
+            >
+              配置
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<DownloadIcon size={13} />}
+              loading={running && queueEntry?.action === 'update' && percent === null}
+              disabled={pending || (running && queueEntry?.action === 'update')}
+              onClick={() => update.mutate()}
+            >
+              {queueEntry?.action === 'update' ? actionLabel('更新') : '更新'}
+            </Button>
+          </>
         ) : (
           <Button
             size="sm"
             variant="secondary"
             icon={<DownloadIcon size={13} />}
-            loading={download.isPending}
+            loading={
+              download.isPending ||
+              (running && queueEntry?.action === 'download' && percent === null)
+            }
+            disabled={pending || (running && queueEntry?.action === 'download')}
             onClick={() => download.mutate()}
           >
-            下载
+            {queueEntry?.action === 'download' ? actionLabel('下载') : '下载'}
           </Button>
         )}
       </div>
@@ -294,27 +267,25 @@ function ModRow({
           {options.length === 0 ? (
             <EmptyState icon={<PuzzleIcon size={32} />} title="无配置项" />
           ) : (
-            options.map((option) => (
-              <OptionField
-                key={option.key}
-                prefix={mod.id}
-                option={option}
-                value={values[option.key]}
-                disabled={save.isPending}
-                onChange={(next) =>
-                  setValues((current) => ({
-                    ...current,
-                    [option.key]: next,
-                  }))
-                }
-              />
-            ))
+            <ModOptionsList
+              prefix={mod.id}
+              options={options}
+              values={values}
+              disabled={save.isPending}
+              onChange={(key, next) =>
+                setValues((current) => ({
+                  ...current,
+                  [key]: next,
+                }))
+              }
+            />
           )}
         </div>
       </Dialog>
     </div>
   )
 }
+
 
 function ModIcon({ url, fallback }: { url?: string | null; fallback: string }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
@@ -333,120 +304,5 @@ function ModIcon({ url, fallback }: { url?: string | null; fallback: string }) {
         <span aria-hidden="true">{initial}</span>
       )}
     </span>
-  )
-}
-
-function OptionField({
-  prefix,
-  option,
-  value,
-  disabled,
-  onChange,
-}: {
-  prefix: string
-  option: NormalizedOption
-  value: JsonValue | undefined
-  disabled: boolean
-  onChange: (next: JsonValue) => void
-}) {
-  const label = option.label || option.name || option.key
-  const id = `mod-option-${prefix}-${option.key.replace(/[^a-zA-Z0-9_-]/g, '-')}`
-  const range = option.range ?? {
-    min: option.min ?? undefined,
-    max: option.max ?? undefined,
-  }
-
-  let control
-  if (option.kind === 'boolean') {
-    control = (
-      <div className="flex h-8 items-center gap-2">
-        <Toggle
-          id={id}
-          checked={Boolean(value)}
-          onChange={onChange}
-          disabled={disabled}
-          label={label}
-        />
-        <span className="text-sm text-muted">{value ? '开' : '关'}</span>
-      </div>
-    )
-  } else if (option.kind === 'number') {
-    control = (
-      <NumberInput
-        id={id}
-        value={value === null || value === undefined ? '' : String(value)}
-        min={range.min ?? undefined}
-        max={range.max ?? undefined}
-        step="any"
-        disabled={disabled}
-        onChange={(event) => {
-          const text = event.target.value
-          onChange(text === '' ? '' : Number(text))
-        }}
-      />
-    )
-  } else if (option.kind === 'select') {
-    control = (
-      <Select
-        id={id}
-        value={value === null || value === undefined ? '' : String(value)}
-        onChange={(event) => onChange(event.target.value)}
-        disabled={disabled}
-      >
-        {option.choices.map((choice) => (
-          <option key={choice.value} value={choice.value}>
-            {choice.label}
-          </option>
-        ))}
-      </Select>
-    )
-  } else if (option.kind === 'multi') {
-    const selected = Array.isArray(value)
-      ? value.map(String)
-      : typeof value === 'string' && value
-        ? [value]
-        : []
-    control = (
-      <div className="flex flex-wrap items-center gap-3">
-        {option.choices.map((choice) => (
-          <Checkbox
-            key={choice.value}
-            checked={selected.includes(choice.value)}
-            disabled={disabled}
-            onChange={(next) =>
-              onChange(
-                next
-                  ? [...selected, choice.value]
-                  : selected.filter((item) => item !== choice.value),
-              )
-            }
-            label={choice.label}
-          />
-        ))}
-      </div>
-    )
-  } else {
-    control = (
-      <TextInput
-        id={id}
-        value={value === null || value === undefined ? '' : String(value)}
-        onChange={(event) => onChange(event.target.value)}
-        disabled={disabled}
-      />
-    )
-  }
-
-  return (
-    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-4">
-      <div className="min-w-0 sm:w-[38%] sm:shrink-0">
-        <label htmlFor={id} className="text-sm font-medium text-ink">
-          {label}
-        </label>
-        {option.key !== label ? (
-          <code className="ml-1.5 font-mono text-xs text-faint">{option.key}</code>
-        ) : null}
-      </div>
-      <div className="flex min-w-0 flex-1 items-center justify-end">{control}</div>
-    </div>
   )
 }
