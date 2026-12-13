@@ -11,6 +11,7 @@ import type {
   DoctorResponse,
   HealthResponse,
   ItemsResponse,
+  InstallResponse,
   JsonValue,
   LogsResponse,
   MetricsResponse,
@@ -89,6 +90,13 @@ export const api = {
 
   doctor(refresh = false, signal?: AbortSignal) {
     return request<DoctorResponse>('GET', '/api/doctor', {
+      query: { refresh: refresh ? 1 : undefined },
+      signal,
+    })
+  },
+
+  install(refresh = false, signal?: AbortSignal) {
+    return request<InstallResponse>('GET', '/api/install', {
       query: { refresh: refresh ? 1 : undefined },
       signal,
     })

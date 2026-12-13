@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::util::{CliError, ServerPaths, build_id_sha16, is_wrapper};
+use crate::util::{CliError, ServerPaths, build_id_sha16, is_wrapper, sha256_file};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -59,6 +59,23 @@ pub struct StatusReport {
     overall: String,
     first: Option<&'static str>,
     evidence: [String; 6],
+}
+
+/// 安装态：只描述 `dstjit install` 的产物是否在位。
+///
+/// wrapper / 真身判断沿用本文件既有的 [`is_wrapper`] / [`real_binary`]，
+/// 签名判断沿用 [`judge_verify`]，不再另写一套。
+struct InstallState {
+    installed: bool,
+    wrapper: bool,
+    real_elf: bool,
+    injector: bool,
+    host: bool,
+    luajit: bool,
+    signatures: bool,
+    config: bool,
+    binary_sha256: Option<String>,
+    build_id: Option<String>,
 }
 
 pub fn run(opts: StatusOptions) -> Result<(), CliError> {
@@ -151,11 +168,25 @@ pub fn run(opts: StatusOptions) -> Result<(), CliError> {
 
     if opts.json {
         let first = report.first.unwrap_or("n/a");
+        let install = install_state(&paths, &report);
         let value = json!({
+            "dir": paths.root.display().to_string(),
+            "installed": install.installed,
+            "wrapper": install.wrapper,
+            "real_elf": install.real_elf,
+            "libs": {
+                "injector": install.injector,
+                "host": install.host,
+                "luajit": install.luajit,
+            },
+            "signatures": install.signatures,
+            "config": install.config,
+            "binary_sha256": install.binary_sha256,
+            "build_id": install.build_id,
             "boot": report.boot.as_str(),
             "hook": report.hook.as_str(),
             "inject": report.inject.as_str(),
-            "config": report.config.as_str(),
+            "config_level": report.config.as_str(),
             "verify": report.verify.as_str(),
             "vm": report.vm,
             "world": report.world,
@@ -181,6 +212,49 @@ pub fn run(opts: StatusOptions) -> Result<(), CliError> {
     );
     println!("status: {}", report.overall);
     Ok(())
+}
+
+fn install_state(paths: &ServerPaths, report: &StatusReport) -> InstallState {
+    let wrapper = is_wrapper(&paths.entry);
+    let real = real_binary(paths);
+    let real_elf = real.as_deref().is_some_and(Path::is_file);
+    let injector = ["libInjector.so", "libdstjit_shim.so"]
+        .iter()
+        .any(|name| paths.lib.join(name).is_file());
+    let host = paths.lib.join("libdstjit_host.so").is_file();
+    let luajit = luajit_lib_present(&paths.lib);
+    let binary_sha256 = real.as_deref().and_then(|path| sha256_file(path).ok());
+    let build_id = binary_sha256.as_deref().map(|hash| hash[..16].to_string());
+    InstallState {
+        installed: wrapper && injector && host && luajit,
+        wrapper,
+        real_elf,
+        injector,
+        host,
+        luajit,
+        signatures: report.verify == Level::Ok,
+        config: report.config == Level::Ok,
+        binary_sha256,
+        build_id,
+    }
+}
+
+/// `install` 把 libluajit 原样拷贝成发布目录里的文件名（可能是
+/// `libluajit.so` 或 `libluajit-5.1.so.2`），这里按前缀 + `.so` 认定在位。
+fn luajit_lib_present(lib: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(lib) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        if !path.is_file() {
+            return false;
+        }
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        name.starts_with("libluajit") && name.contains(".so")
+    })
 }
 
 fn print_line(name: &str, level: Level, evidence: &str) {

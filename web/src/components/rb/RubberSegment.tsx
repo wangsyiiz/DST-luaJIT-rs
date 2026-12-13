@@ -13,7 +13,7 @@ import { animate, motion, useMotionValue, useReducedMotion, useTransform, type M
 export type RubberSegmentSize = 'sm' | 'md' | 'lg';
 export type RubberSegmentItem =
   | string
-  | { value: string; label: ReactNode; icon?: ReactNode; ariaLabel?: string };
+  | { value: string; label: ReactNode; icon?: ReactNode; ariaLabel?: string; disabled?: boolean };
 
 export interface RubberSegmentProps {
   items: RubberSegmentItem[];
@@ -111,7 +111,8 @@ const RubberSegment: React.FC<RubberSegmentProps> = ({
   className = '',
   'aria-label': ariaLabel = 'Segmented control'
 }) => {
-  const list = items.map(item => (typeof item === 'string' ? { value: item, label: item } : item));
+  const list: { value: string; label: ReactNode; icon?: ReactNode; ariaLabel?: string; disabled?: boolean }[] =
+    items.map(item => (typeof item === 'string' ? { value: item, label: item } : item));
   const [inner, setInner] = useState<string | undefined>(defaultValue ?? list[0]?.value);
   const current = value !== undefined ? value : inner;
   const index = Math.max(
@@ -190,6 +191,7 @@ const RubberSegment: React.FC<RubberSegmentProps> = ({
   );
 
   const commit = (i: number) => {
+    if (list[i]?.disabled) return;
     committed.current = i;
     if (i === index) return;
     if (value === undefined) setInner(list[i].value);
@@ -240,7 +242,7 @@ const RubberSegment: React.FC<RubberSegmentProps> = ({
   const localX = (e: { clientX: number }) => e.clientX - (box.current ? box.current.left : 0) - inset;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>, i: number) => {
-    if (disabled || drag.current || e.button !== 0) return;
+    if (disabled || list[i]?.disabled || drag.current || e.button !== 0) return;
     box.current = trackRef.current?.getBoundingClientRect() ?? null;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -316,6 +318,7 @@ const RubberSegment: React.FC<RubberSegmentProps> = ({
     const flick = Math.abs(v) > FLICK;
     let to = nearestSlot(slots.current, (edgeL.get() + edgeR.get()) / 2 + project(v, glide));
     if (flick && to === committed.current) to = clamp(to + Math.sign(v), 0, list.length - 1);
+    if (list[to]?.disabled) to = committed.current;
     commit(to);
     if (reduce) jumpTo(to);
     else land(to, v, flick, flick);
@@ -333,11 +336,22 @@ const RubberSegment: React.FC<RubberSegmentProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
     const last = list.length - 1;
+    const firstEnabled = () => list.findIndex(item => !item.disabled);
+    const lastEnabled = () => {
+      for (let i = last; i >= 0; i--) if (!list[i].disabled) return i;
+      return -1;
+    };
+    const step = (dir: number) => {
+      for (let i = index + dir; i >= 0 && i <= last; i += dir) {
+        if (!list[i].disabled) return i;
+      }
+      return null;
+    };
     let next: number | null = null;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = Math.min(last, index + 1);
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = Math.max(0, index - 1);
-    else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = last;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = step(1);
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = step(-1);
+    else if (e.key === 'Home') next = firstEnabled();
+    else if (e.key === 'End') next = lastEnabled();
     if (next === null) return;
     e.preventDefault();
     if (next === index) return;
@@ -389,8 +403,8 @@ const RubberSegment: React.FC<RubberSegmentProps> = ({
           aria-label={item.ariaLabel}
           aria-checked={i === index}
           tabIndex={i === index ? 0 : -1}
-          disabled={disabled}
-          className="inline-flex h-[calc(var(--rs-h)-var(--rs-inset)*2)] min-w-[var(--rs-min)] items-center justify-center gap-1.5 m-0 border-0 bg-transparent px-[var(--rs-pad)] py-0 rounded-[var(--rs-thumb-radius)] [font:inherit] text-[length:var(--rs-font)] font-medium leading-none whitespace-nowrap outline-none [transition:opacity_160ms_ease] motion-reduce:[transition:opacity_160ms_ease] cursor-pointer [color:var(--rs-ink)] opacity-70 aria-checked:cursor-default group-data-[draggable]:aria-checked:cursor-grab group-data-[held]:cursor-grabbing focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:[outline-color:var(--rs-thumb)] [@media(hover:hover)_and_(pointer:fine)]:[&[aria-checked=false]:hover]:opacity-90"
+          disabled={disabled || item.disabled}
+          className="inline-flex h-[calc(var(--rs-h)-var(--rs-inset)*2)] min-w-[var(--rs-min)] items-center justify-center gap-1.5 m-0 border-0 bg-transparent px-[var(--rs-pad)] py-0 rounded-[var(--rs-thumb-radius)] [font:inherit] text-[length:var(--rs-font)] font-medium leading-none whitespace-nowrap outline-none [transition:opacity_160ms_ease] motion-reduce:[transition:opacity_160ms_ease] cursor-pointer [color:var(--rs-ink)] opacity-70 aria-checked:cursor-default group-data-[draggable]:aria-checked:cursor-grab group-data-[held]:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:[outline-color:var(--rs-thumb)] [@media(hover:hover)_and_(pointer:fine)]:[&[aria-checked=false]:hover]:opacity-90"
           onPointerDown={e => handlePointerDown(e, i)}
           onKeyDown={handleKeyDown}
         >

@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useConfigQuery, useSavesQuery, useStateQuery } from '../../app/queries'
+import {
+  useConfigQuery,
+  useInstallQuery,
+  useSavesQuery,
+  useStateQuery,
+} from '../../app/queries'
 import {
   ArchiveIcon,
   CheckIcon,
@@ -86,6 +91,7 @@ export function ControlConsole({
   const effects = useEffects()
   const state = useStateQuery()
   const config = useConfigQuery()
+  const install = useInstallQuery()
   const savesQuery = useSavesQuery()
   const { activeCluster, shards, selected, toggle, selectAll, loading } = useShardSelection()
   const connect = useQuery({
@@ -107,6 +113,7 @@ export function ControlConsole({
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<number | undefined>(undefined)
   const vmSaving = useRef(false)
+  const jitMissingNotified = useRef(false)
 
   useEffect(() => () => window.clearTimeout(copyTimer.current), [])
 
@@ -125,8 +132,18 @@ export function ControlConsole({
   const running = state.data?.running ?? false
   const restartPending = running && activeCluster !== null && state.data?.cluster !== activeCluster
   const configuredVm = vmFromConfig(config.data?.values.lua_vm_type ?? state.data?.vm)
-  const vm: Vm = vmSelection ?? configuredVm
+  const jitInstalled = install.data?.installed ?? true
+  const requestedVm: Vm = vmSelection ?? configuredVm
+  // 未安装 JIT：控件停在原生，启动也按原生执行。
+  const vm: Vm = jitInstalled ? requestedVm : 'puc'
   const uptime = formatUptime(state.data?.uptime_s ?? 0)
+
+  useEffect(() => {
+    if (install.isSuccess && !jitInstalled && configuredVm === 'jit' && !jitMissingNotified.current) {
+      jitMissingNotified.current = true
+      toast.warn('JIT 未安装，已切换到原生')
+    }
+  }, [install.isSuccess, jitInstalled, configuredVm])
 
   const filteredSaves = useMemo(() => {
     const query = saveSearch.trim().toLowerCase()
@@ -171,6 +188,7 @@ export function ControlConsole({
   })
 
   function selectVm(next: Vm) {
+    if (next === 'jit' && !jitInstalled) return
     if (next === vm || saveVm.isPending || vmSaving.current) return
     const previous = vm
     vmSaving.current = true
@@ -293,7 +311,11 @@ export function ControlConsole({
           <SegmentedTabs
             ariaLabel="选择启动 VM"
             items={[
-              { value: 'jit', label: 'JIT' },
+              {
+                value: 'jit',
+                label: jitInstalled ? 'JIT' : 'JIT(未安装)',
+                disabled: !jitInstalled,
+              },
               { value: 'puc', label: '原生' },
             ]}
             value={vm}

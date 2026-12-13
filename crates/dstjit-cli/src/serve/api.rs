@@ -13,8 +13,8 @@ use crate::serve::error::ApiError;
 use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
 use crate::serve::{
-    config_api, connect, console, items, mod_icons, mod_options, modqueue, mods, players, plugins,
-    save_config, saves, scheduler, static_files, system, upload,
+    config_api, connect, console, install, items, mod_icons, mod_options, modqueue, mods, players,
+    plugins, save_config, saves, scheduler, static_files, system, upload,
 };
 
 pub fn router() -> StateRouter {
@@ -25,6 +25,7 @@ pub fn router() -> StateRouter {
         .route("/api/tick", get(tick))
         .route("/api/metrics", get(metrics))
         .route("/api/doctor", get(doctor))
+        .route("/api/install", get(install_status))
         .route("/api/server/start", post(start))
         .route("/api/server/stop", post(stop))
         .route("/api/logs", get(logs))
@@ -130,6 +131,21 @@ async fn doctor(
     let result = tokio::task::spawn_blocking(move || crate::serve::doctor::value(&state, refresh))
         .await
         .map_err(|e| ApiError::internal(format!("doctor 任务失败: {e}")))??;
+    Ok(Json(result))
+}
+
+async fn install_status(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let refresh = query
+        .get("refresh")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let state = state.clone();
+    let result = tokio::task::spawn_blocking(move || install::value(&state, refresh))
+        .await
+        .map_err(|e| ApiError::internal(format!("install 任务失败: {e}")))??;
     Ok(Json(result))
 }
 

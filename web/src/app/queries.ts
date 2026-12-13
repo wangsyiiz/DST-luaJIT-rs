@@ -89,6 +89,21 @@ export function useConfigQuery() {
   })
 }
 
+/**
+ * `/api/install`：只在页面加载/进入监控页时读一次。
+ * 不轮询；装/卸后由用户自己刷新页面看到变化。
+ */
+export function useInstallQuery() {
+  return useQuery({
+    queryKey: ['install'],
+    queryFn: ({ signal }) => api.install(false, signal),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+  })
+}
+
 export function activeSaveEntry(saves: SaveEntry[] | undefined): SaveEntry | null {
   if (!saves) return null
   return saves.find((save) => save.active) ?? null
