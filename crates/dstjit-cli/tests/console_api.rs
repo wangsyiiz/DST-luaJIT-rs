@@ -203,6 +203,10 @@ impl Serve {
         http_headers(self.addr, method, path)
     }
 
+    fn bytes(&self, path: &str) -> (u16, HashMap<String, String>, Vec<u8>) {
+        http_bytes(self.addr, path)
+    }
+
     fn upload(&self, path: &str, filename: &str, bytes: &[u8]) -> (u16, String) {
         http_multipart(self.addr, path, filename, bytes)
     }
@@ -283,6 +287,19 @@ fn http_multipart(addr: SocketAddr, path: &str, filename: &str, bytes: &[u8]) ->
 }
 
 fn http_headers(addr: SocketAddr, method: &str, path: &str) -> (u16, HashMap<String, String>) {
+    let (status, headers, _) = http_bytes_with_method(addr, method, path);
+    (status, headers)
+}
+
+fn http_bytes(addr: SocketAddr, path: &str) -> (u16, HashMap<String, String>, Vec<u8>) {
+    http_bytes_with_method(addr, "GET", path)
+}
+
+fn http_bytes_with_method(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+) -> (u16, HashMap<String, String>, Vec<u8>) {
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -293,40 +310,34 @@ fn http_headers(addr: SocketAddr, method: &str, path: &str) -> (u16, HashMap<Str
     stream.write_all(request.as_bytes()).unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
-    let split = response
+    parse_response_bytes(&response)
+}
+
+fn parse_response(bytes: &[u8]) -> (u16, String) {
+    let (status, _, body) = parse_response_bytes(bytes);
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+fn parse_response_bytes(bytes: &[u8]) -> (u16, HashMap<String, String>, Vec<u8>) {
+    let split = bytes
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
         .expect("response header terminator");
-    let headers = String::from_utf8_lossy(&response[..split]).into_owned();
-    let status = headers
+    let header_text = String::from_utf8_lossy(&bytes[..split]).into_owned();
+    let status = header_text
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse().ok())
         .expect("status code");
     let mut map = HashMap::new();
-    for line in headers.lines().skip(1) {
+    for line in header_text.lines().skip(1) {
         if let Some((key, value)) = line.split_once(':') {
             map.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
         }
     }
-    (status, map)
-}
-
-fn parse_response(bytes: &[u8]) -> (u16, String) {
-    let split = bytes
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .expect("response header terminator");
-    let headers = String::from_utf8_lossy(&bytes[..split]).into_owned();
     let body = &bytes[split + 4..];
-    let status = headers
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse().ok())
-        .expect("status code");
-    let chunked = headers.lines().any(|line| {
+    let chunked = header_text.lines().any(|line| {
         let lower = line.to_ascii_lowercase();
         lower.starts_with("transfer-encoding:") && lower.contains("chunked")
     });
@@ -335,7 +346,7 @@ fn parse_response(bytes: &[u8]) -> (u16, String) {
     } else {
         body.to_vec()
     };
-    (status, String::from_utf8_lossy(&body).into_owned())
+    (status, map, body)
 }
 
 fn decode_chunked(mut data: &[u8]) -> Vec<u8> {
@@ -1826,6 +1837,82 @@ configuration_options =
         "{master_text}"
     );
     fs::set_permissions(&caves_dir, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn mod_icons_convert_ktex_cache_and_report_urls() {
+    let fixture = Fixture::new("modicons");
+    let mods_dir = fixture.server().join("mods");
+    for (id, name) in [("5001", "Tex Icon Mod"), ("5002", "No Icon Mod")] {
+        let dir = mods_dir.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("modinfo.lua"), format!("name = \"{name}\"\n")).unwrap();
+    }
+
+    let mut tex = vec![0u8; 128];
+    tex[..4].copy_from_slice(b"KTEX");
+    tex[8..10].copy_from_slice(&4u16.to_le_bytes());
+    tex[10..12].copy_from_slice(&4u16.to_le_bytes());
+    let mut block = [0u8; 16];
+    block[0] = 0xff;
+    block[1] = 0xff;
+    block[8..10].copy_from_slice(&0xf800u16.to_le_bytes());
+    block[10..12].copy_from_slice(&0u16.to_le_bytes());
+    tex.extend_from_slice(&block);
+    fs::write(mods_dir.join("5001/modicon.tex"), tex).unwrap();
+
+    let overrides =
+        "return {\n  [\"5001\"] = { enabled = true },\n  [\"5002\"] = { enabled = false },\n}\n";
+    fs::write(
+        fixture
+            .saves_root()
+            .join("Cluster_Console/Master/modoverrides.lua"),
+        overrides,
+    )
+    .unwrap();
+    fs::write(
+        fixture
+            .saves_root()
+            .join("Cluster_Console/Caves/modoverrides.lua"),
+        overrides,
+    )
+    .unwrap();
+
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = serve.http("GET", "/api/saves/Cluster_Console/mods", None);
+    assert_eq!(status, 200, "{body}");
+    let listing = json_body(&body);
+    let mods = listing["mods"].as_array().unwrap();
+    let with_icon = mods.iter().find(|item| item["id"] == "5001").unwrap();
+    assert_eq!(with_icon["icon_url"], "/api/mods/5001/icon", "{with_icon}");
+    let without_icon = mods.iter().find(|item| item["id"] == "5002").unwrap();
+    assert!(without_icon["icon_url"].is_null(), "{without_icon}");
+
+    let (status, headers, png) = serve.bytes("/api/mods/5001/icon");
+    assert_eq!(status, 200);
+    assert_eq!(
+        headers.get("content-type").map(String::as_str),
+        Some("image/png")
+    );
+    let decoder = png::Decoder::new(std::io::Cursor::new(&png));
+    let mut reader = decoder.read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    let frame = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!((frame.width, frame.height), (4, 4));
+    assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
+
+    let cache = fixture
+        .server()
+        .join("bin64/lib64/dstjit/modicons/5001.png");
+    assert!(cache.is_file(), "缓存文件不存在: {}", cache.display());
+    assert_eq!(fs::read(&cache).unwrap(), png);
+
+    let (status, _, _) = serve.bytes("/api/mods/5002/icon");
+    assert_eq!(status, 404);
+    let (status, _, _) = serve.bytes("/api/mods/9999/icon");
+    assert_eq!(status, 404);
+    let (status, _, _) = serve.bytes("/api/mods/not-a-mod/icon");
+    assert_eq!(status, 400);
 }
 
 #[test]

@@ -145,6 +145,8 @@ export type ModRecord = {
   /** shard 名 → 是否启用。 */
   enabled: Record<string, boolean>
   installed: boolean
+  /** 图标接口 URL；没有图标时为 null。 */
+  icon_url?: string | null
   /** `POST /api/mods/add` 的响应会带本次实际写入的 shard。 */
   enabled_now?: string[]
 }
@@ -278,6 +280,7 @@ export type SaveMod = {
   name?: string
   enabled: boolean
   installed?: boolean
+  icon_url?: string | null
   mismatch?: string[]
   options?: ModOption[] | Record<string, Omit<ModOption, 'key'>>
   values?: Record<string, JsonValue>

@@ -154,7 +154,7 @@ function ModRow({
   const [values, setValues] = useState<Record<string, JsonValue>>(() => modValues(mod))
   const [dialogOpen, setDialogOpen] = useState(false)
   const [dialogError, setDialogError] = useState<string | null>(null)
-  const name = mod.name || mod.id
+  const name = installed ? mod.name || mod.id : mod.id
 
   function writeErrorText(response: { errors?: Array<{ shard: string; error: string }> }) {
     return (
@@ -217,12 +217,13 @@ function ModRow({
   return (
     <div className="py-2.5">
       <div className="flex flex-wrap items-center gap-2">
+        <ModIcon url={installed ? mod.icon_url : null} fallback={name} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span className="truncate text-sm font-semibold text-ink" title={mod.name}>
+            <span className="truncate text-sm font-semibold text-ink" title={name}>
               {name}
             </span>
-            {name !== mod.id ? (
+            {installed ? (
               <code className="font-mono text-xs text-faint">{mod.id}</code>
             ) : null}
             <Badge tone={installed ? 'success' : 'neutral'}>
@@ -311,6 +312,26 @@ function ModRow({
         </div>
       </Dialog>
     </div>
+  )
+}
+
+function ModIcon({ url, fallback }: { url?: string | null; fallback: string }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  const initial = (fallback.trim().slice(0, 1) || '?').toUpperCase()
+  const showImage = Boolean(url) && failedUrl !== url
+  return (
+    <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-line/60 bg-hover/30 text-xs font-semibold text-faint">
+      {showImage ? (
+        <img
+          src={url ?? undefined}
+          alt=""
+          className="h-full w-full object-cover"
+          onError={() => setFailedUrl(url ?? null)}
+        />
+      ) : (
+        <span aria-hidden="true">{initial}</span>
+      )}
+    </span>
   )
 }
 

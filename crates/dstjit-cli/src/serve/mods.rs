@@ -2,12 +2,14 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
 use crate::cluster;
 use crate::mod_cmd;
 use crate::serve::error::ApiError;
+use crate::serve::mod_icons;
 use crate::serve::state::AppState;
 
 pub fn list(state: &AppState) -> Result<Value, ApiError> {
@@ -22,7 +24,13 @@ pub fn list(state: &AppState) -> Result<Value, ApiError> {
     ids.sort();
     let mods: Vec<Value> = ids
         .iter()
-        .map(|id| mod_cmd::mod_record(&mods_dir, id, cluster.as_ref()))
+        .map(|id| {
+            with_icon(
+                mod_cmd::mod_record(&mods_dir, id, cluster.as_ref()),
+                &mods_dir,
+                id,
+            )
+        })
         .collect();
     Ok(json!({ "mods": mods }))
 }
@@ -68,7 +76,15 @@ pub fn add(state: &AppState, body: &Value) -> Result<Value, ApiError> {
     if let Some(object) = result.as_object_mut() {
         object.insert("enabled_now".into(), json!(enabled_now));
     }
+    result = with_icon(result, &mods_dir, &id);
     Ok(result)
+}
+
+fn with_icon(mut record: Value, mods_dir: &Path, id: &str) -> Value {
+    if let Some(object) = record.as_object_mut() {
+        object.insert("icon_url".into(), json!(mod_icons::icon_url(mods_dir, id)));
+    }
+    record
 }
 
 pub fn delete(
