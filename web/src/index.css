@@ -115,6 +115,52 @@ dialog[open] {
   mask-image: radial-gradient(120% 90% at 50% 38%, #000, transparent 74%);
 }
 
+/*
+ * 上传拖放区的网格装饰层。
+ * 1px 网格线取 --border 的 60% 透明度（light/dark 随 color-scheme 自动切换）；
+ * 四边各 20px 完全透明，再向内渐显，避免方格铺到虚线边框上。
+ * 只画背景，不接事件；调用处负责 pointer-events:none 与叠放顺序。
+ */
+.drop-grid {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--border) 60%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--border) 60%, transparent) 1px, transparent 1px);
+  background-size: 20px 20px;
+  background-position: center;
+  mask-image:
+    linear-gradient(
+      to right,
+      transparent 0 20px,
+      #000 64px,
+      #000 calc(100% - 64px),
+      transparent calc(100% - 20px) 100%
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0 20px,
+      #000 32px,
+      #000 calc(100% - 32px),
+      transparent calc(100% - 20px) 100%
+    );
+  mask-composite: intersect;
+  -webkit-mask-image:
+    linear-gradient(
+      to right,
+      transparent 0 20px,
+      #000 64px,
+      #000 calc(100% - 64px),
+      transparent calc(100% - 20px) 100%
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0 20px,
+      #000 32px,
+      #000 calc(100% - 32px),
+      transparent calc(100% - 20px) 100%
+    );
+  -webkit-mask-composite: source-in;
+}
+
 .tnum {
   font-variant-numeric: tabular-nums;
 }

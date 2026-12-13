@@ -10,7 +10,8 @@ function readMode(): ThemeMode {
   } catch {
     // ignore
   }
-  return 'system'
+  // 没有保存过偏好时默认暗色，不跟随系统。
+  return 'dark'
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
@@ -19,8 +20,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.theme = mode
     try {
-      if (mode === 'system') localStorage.removeItem(THEME_KEY)
-      else localStorage.setItem(THEME_KEY, mode)
+      // 显式选「系统」也要落盘，否则下次启动会被当成未保存偏好而回到暗色。
+      localStorage.setItem(THEME_KEY, mode)
     } catch {
       // ignore
     }
