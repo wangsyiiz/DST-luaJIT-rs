@@ -104,11 +104,12 @@ pub fn put(state: &AppState, body: &Value) -> Result<Value, ApiError> {
         files::write_with_backup(&path, text.as_bytes())
             .map_err(|e| ApiError::internal(format!("写入 {} 失败: {e}", path.display())))?
     };
-    Ok(json!({
-        "written": written,
-        "restart_required": !written.is_empty(),
-        "backup": backup.map(|path| path.to_string_lossy().into_owned()),
-    }))
+    let restart_required = !written.is_empty();
+    Ok(crate::serve::save_config::write_response(
+        written,
+        restart_required,
+        vec![backup],
+    ))
 }
 
 fn read_object(path: &Path) -> Result<(Option<Map<String, Value>>, bool), ApiError> {

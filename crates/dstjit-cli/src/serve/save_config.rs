@@ -205,7 +205,11 @@ fn submission(body: &Value) -> Result<(Map<String, Value>, bool), ApiError> {
     Ok((values, confirm))
 }
 
-fn write_response(written: Vec<String>, restart: bool, backups: Vec<Option<PathBuf>>) -> Value {
+pub(crate) fn write_response(
+    written: Vec<String>,
+    restart: bool,
+    backups: Vec<Option<PathBuf>>,
+) -> Value {
     let paths: Vec<String> = backups
         .into_iter()
         .flatten()

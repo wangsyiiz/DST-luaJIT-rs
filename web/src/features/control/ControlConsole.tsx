@@ -9,7 +9,7 @@ import {
   PowerIcon,
   StopIcon,
 } from '../../components/icons'
-import { Badge, StatusDot } from '../../components/ui/Badge'
+import { Badge } from '../../components/ui/Badge'
 import { Button, IconButton } from '../../components/ui/Button'
 import { Card, CardHeader } from '../../components/ui/Card'
 import { Dialog } from '../../components/ui/Dialog'
@@ -290,23 +290,16 @@ export function ControlConsole({
         }
         subtitle="启动使用已应用的存档；同一时刻只允许一个受控实例。"
         aside={
-          <div className="flex items-center gap-2">
-            <SegmentedTabs
-              ariaLabel="选择启动 VM"
-              items={[
-                { value: 'jit', label: 'JIT' },
-                { value: 'puc', label: '原生' },
-              ]}
-              value={vm}
-              disabled={saveVm.isPending || config.isPending}
-              onChange={(next) => selectVm(next as Vm)}
-            />
-            <span className="text-faint">|</span>
-            <Badge tone={running ? 'success' : 'neutral'}>
-              <StatusDot tone={running ? 'success' : 'neutral'} pulse={running} />
-              {running ? 'running' : 'stopped'}
-            </Badge>
-          </div>
+          <SegmentedTabs
+            ariaLabel="选择启动 VM"
+            items={[
+              { value: 'jit', label: 'JIT' },
+              { value: 'puc', label: '原生' },
+            ]}
+            value={vm}
+            disabled={saveVm.isPending || config.isPending}
+            onChange={(next) => selectVm(next as Vm)}
+          />
         }
       />
 

@@ -313,7 +313,8 @@ export type WriteResponse = {
   written: string[]
   restart_required: boolean
   backup: string | null
-  backups: string[]
+  /** 旧版后端可能省略；渲染前按空数组处理。 */
+  backups?: string[]
   ok?: boolean
   shards?: string[]
   errors?: Array<{ shard: string; error: string }>
