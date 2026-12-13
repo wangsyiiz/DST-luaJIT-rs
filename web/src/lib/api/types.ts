@@ -30,8 +30,10 @@ export type ServerState = {
   dir: string
   uptime_s: number
   last_exit: LastExit | null
-  /** serve 启动时是否开启 tick 耗时探针。 */
+  /** 配置有效值：下一次 start 是否注入 tick 耗时探针。 */
   tick_probe: boolean
+  /** 当前这次运行是否真的在采样（运行中且启动时探针开启）。 */
+  tick_active: boolean
   /** 当前/最近一次受控运行的标识；从未启动为 0。 */
   run_id: number
 }

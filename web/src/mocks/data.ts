@@ -301,8 +301,8 @@ export function tickDisabledSample(): TickResponse {
 }
 
 export function tick(shard: string | null): TickResponse {
-  if (!mockTick.enabled) return tickDisabledSample()
-  if (!server.running) return { enabled: true, shards: [] }
+  // `enabled` 与实际采集一致：探针开启且实例运行中。
+  if (!mockTick.enabled || !server.running) return tickDisabledSample()
   return tickEnabledSample(shard)
 }
 

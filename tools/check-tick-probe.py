@@ -7,6 +7,8 @@ then verifies:
     the ring honours --tick-history, and TOTAL is exposed separately;
   * tick_probe=false: no DSTJIT_TICK is produced, and /api/tick is
     {"enabled": false, "shards": []}; /api/state reports false.
+  * tick_active follows the current run: false before start, true while
+    a probe-enabled run is alive, false again after stop.
 """
 
 import json
@@ -113,8 +115,8 @@ def start_serve(dstjit: Path, server: Path, saves: Path, tick_probe: bool):
         "--tick-history",
         "2",
     ]
-    if tick_probe:
-        command.append("--tick-probe")
+    # 默认开启，因此显式传值覆盖（false 也必须能在本次 serve 内关闭）。
+    command.append("--tick-probe=" + ("true" if tick_probe else "false"))
     env = os.environ.copy()
     # Deliberately leak the env var: serve must remove it when tick_probe=false.
     env["DSTJIT_TICK_PROBE"] = "1"
@@ -188,7 +190,10 @@ def check_enabled(dstjit: Path, root: Path):
     try:
         state = json.loads(http(port, "GET", "/api/state")[1])
         assert state["tick_probe"] is True, state
+        assert state["tick_active"] is False, state
         start_master(port)
+        state = json.loads(http(port, "GET", "/api/state")[1])
+        assert state["tick_active"] is True, state
 
         def tick_value():
             return json.loads(http(port, "GET", "/api/tick?shard=Master")[1])
@@ -240,6 +245,16 @@ def check_enabled(dstjit: Path, root: Path):
             tick["shards"][0]["total"], 9999, 0.701, 0.702, 0.703, 0.704, 0.705
         )
         stop_master(port)
+        state = wait_until(
+            "tick_active false after stop",
+            5,
+            lambda: (
+                lambda value: value
+                if value["running"] is False and value["tick_active"] is False
+                else None
+            )(json.loads(http(port, "GET", "/api/state")[1])),
+        )
+        assert state["tick_probe"] is True, state
     finally:
         stop_serve(proc)
     print("PASS enabled: log -> tail -> /api/tick window/series/total")
@@ -251,7 +266,10 @@ def check_disabled(dstjit: Path, root: Path):
     try:
         state = json.loads(http(port, "GET", "/api/state")[1])
         assert state["tick_probe"] is False, state
+        assert state["tick_active"] is False, state
         start_master(port)
+        state = json.loads(http(port, "GET", "/api/state")[1])
+        assert state["tick_active"] is False, state
         time.sleep(0.5)
         text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
         assert "DSTJIT_TICK" not in text, text

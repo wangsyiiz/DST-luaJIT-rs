@@ -111,6 +111,7 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
         .map_err(|e| ApiError::internal(format!("无法创建日志目录: {e}")))?;
 
     state.tick.clear();
+    let tick_probe = state.tick.probe();
     let bin = dstjit_bin();
     let mut runs: Vec<RunChild> = Vec::new();
     let mut vm = request.vm.clone();
@@ -122,6 +123,7 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
             &shard.name,
             request.vm.as_deref(),
             request.skip_sign,
+            tick_probe,
         ) {
             Ok(run) => run,
             Err(err) => {
@@ -137,6 +139,7 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
             state.clone(),
             shard.name.clone(),
             state.log_path(&cluster.name, &shard.name),
+            tick_probe,
         );
         run.tick = handle;
         runs.push(run);
@@ -160,6 +163,8 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
         state.tick.clear();
         return Err(ApiError::conflict("已有受控实例在运行"));
     }
+    // 本次运行是否真的在采样：启动时探针开启才为 true。
+    state.tick.set_active(tick_probe);
     // 清空上一轮缓冲并立即开采样；之后即使无人请求 /api/metrics 也持续 1s 采样。
     let generation = state.start_metrics();
     metrics::spawn_sampler(state.clone(), generation);
@@ -272,6 +277,7 @@ fn spawn_run(
     shard: &str,
     vm: Option<&str>,
     skip_sign: bool,
+    tick_probe: bool,
 ) -> Result<RunChild, ApiError> {
     let mut cmd = Command::new(bin);
     cmd.arg("run")
@@ -291,7 +297,7 @@ fn spawn_run(
     if skip_sign {
         cmd.arg("--skip-sign");
     }
-    if state.tick.enabled() {
+    if tick_probe {
         cmd.env("DSTJIT_TICK_PROBE", "1");
     } else {
         cmd.env_remove("DSTJIT_TICK_PROBE");

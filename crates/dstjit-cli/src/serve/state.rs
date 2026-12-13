@@ -409,6 +409,7 @@ impl ConsoleState {
         if !drained {
             return;
         }
+        self.tick.set_active(false);
         self.stop_metrics();
         if let Some((run, status)) = exited.pop() {
             self.record_run_exit(&run, status, "exited");
@@ -468,7 +469,8 @@ impl ConsoleState {
                     "dir": self.dir.to_string_lossy(),
                     "uptime_s": unix_now_secs().saturating_sub(instance.started_unix),
                     "last_exit": last_exit,
-                    "tick_probe": self.tick.enabled(),
+                    "tick_probe": self.tick.probe(),
+                    "tick_active": self.tick.active(),
                     "metrics_active": self.metrics_active(),
                     "run_id": run_id,
                 })
@@ -481,7 +483,8 @@ impl ConsoleState {
                 "dir": self.dir.to_string_lossy(),
                 "uptime_s": 0,
                 "last_exit": last_exit,
-                "tick_probe": self.tick.enabled(),
+                "tick_probe": self.tick.probe(),
+                "tick_active": self.tick.active(),
                 "metrics_active": self.metrics_active(),
                 "run_id": run_id,
             }),
@@ -530,6 +533,7 @@ impl ConsoleState {
             });
         }
         if all_stopped {
+            self.tick.set_active(false);
             self.stop_metrics();
         }
 

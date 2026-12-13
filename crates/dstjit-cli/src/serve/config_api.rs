@@ -84,12 +84,16 @@ pub fn put(state: &AppState, body: &Value) -> Result<Value, ApiError> {
     let (mut object, _) = read_object(&path)?;
     let object = object.get_or_insert_with(Map::new);
     let mut written = Vec::new();
+    let mut tick_probe_update = None;
     for (key, value) in values {
         let field = UI_FIELDS
             .iter()
             .find(|field| field.key.eq_ignore_ascii_case(&key))
             .ok_or_else(|| ApiError::bad_request(format!("未知配置键: {key}")))?;
         let value = validate(field, &value)?;
+        if field.key == "tick_probe" {
+            tick_probe_update = value.as_bool();
+        }
         set_nested(object, field.key, value);
         written.push(field.key.to_string());
     }
@@ -104,6 +108,11 @@ pub fn put(state: &AppState, body: &Value) -> Result<Value, ApiError> {
         files::write_with_backup(&path, text.as_bytes())
             .map_err(|e| ApiError::internal(format!("写入 {} 失败: {e}", path.display())))?
     };
+    // `tick_probe` 是 serve 自己消费的有效值：写盘成功后立即更新内存，
+    // `/api/state.tick_probe` 无需重启 serve 即可反映，下一次 start 也按新值注入。
+    if let Some(enabled) = tick_probe_update {
+        state.tick.set_probe(enabled);
+    }
     Ok(json!({
         "written": written,
         "restart_required": !written.is_empty(),
