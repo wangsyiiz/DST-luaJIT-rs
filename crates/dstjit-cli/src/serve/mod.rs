@@ -12,6 +12,7 @@ mod doctor;
 mod error;
 mod files;
 mod ini;
+mod install;
 mod items;
 mod metrics;
 mod mod_icons;

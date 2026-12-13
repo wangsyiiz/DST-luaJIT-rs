@@ -148,7 +148,10 @@ status: OK
 | verify | 签名 build_id 等于真身 sha256 前 16 位，或日志 `check=ok` | build_id 不匹配或日志 `check=FAILED` |
 | vm/world | `VM=jit` 且 `world=generated`（运行中允许 pending） | `VM=n/a` 或 world 既非 generated 也非运行中 pending |
 
-`--json` 输出同字段：`boot/hook/inject/config/verify/vm/world/sentinel/result/status/first/evidence`。
+`--json` 在原有诊断字段（`boot/hook/inject/config_level/verify/vm/world/sentinel/result/status/first/evidence`）
+之外输出安装态：`dir/installed/wrapper/real_elf/libs{injector,host,luajit}/signatures/config/binary_sha256/build_id`。
+`installed` = 入口是 dstjit wrapper 且三个 `.so`（injector、host、libluajit）都在
+`<dir>/bin64/lib64/dstjit/`；wrapper / 签名判定沿用 `status` 既有逻辑。
 
 ### 1.5 `dstjit doctor`
 

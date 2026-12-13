@@ -520,3 +520,21 @@ export type DoctorResponse = {
   /** 子进程 stderr 尾部；为普通样例时可能缺省。 */
   stderr_tail?: string
 }
+
+/** `GET /api/install`：`dstjit status --json` 的安装态字段 + `ok`。 */
+export type InstallResponse = {
+  ok: boolean
+  dir: string
+  installed: boolean
+  wrapper: boolean
+  real_elf: boolean
+  libs: {
+    injector: boolean
+    host: boolean
+    luajit: boolean
+  }
+  signatures: boolean
+  config: boolean
+  binary_sha256: string | null
+  build_id: string | null
+}

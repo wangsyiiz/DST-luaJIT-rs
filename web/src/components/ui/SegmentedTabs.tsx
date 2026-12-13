@@ -10,6 +10,7 @@ export type TabItem = {
   badge?: string
   dot?: Extract<Tone, 'success' | 'neutral' | 'warn' | 'danger' | 'info'>
   pulse?: boolean
+  disabled?: boolean
 }
 
 export function SegmentedTabs({
@@ -32,6 +33,7 @@ export function SegmentedTabs({
       items={items.map((item) => ({
         value: item.value,
         ariaLabel: item.ariaLabel,
+        disabled: item.disabled,
         label: (
           <span className="inline-flex items-center gap-1.5">
             {item.dot ? <StatusDot tone={item.dot} pulse={item.pulse} /> : null}

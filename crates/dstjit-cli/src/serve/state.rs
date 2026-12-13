@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::cluster::Cluster;
 use crate::serve::doctor::DoctorCache;
+use crate::serve::install::InstallCache;
 use crate::serve::modqueue::ModQueue;
 use crate::serve::mods::ModJobs;
 use crate::serve::tick::TickStore;
@@ -42,6 +43,8 @@ pub struct ConsoleState {
     pub tick: TickStore,
     /// `/api/doctor` 结果短 TTL 缓存。
     pub doctor_cache: DoctorCache,
+    /// `/api/install` 结果短 TTL 缓存。
+    pub install_cache: InstallCache,
     /// serve 进程启动时刻。
     pub started: Instant,
     /// start/stop 串行化：同一时刻只允许一个受控实例。
@@ -267,6 +270,7 @@ impl ConsoleState {
             history: history.max(1),
             tick: TickStore::new(tick_probe, tick_history),
             doctor_cache: DoctorCache::new(Duration::from_secs(doctor_cache_s)),
+            install_cache: InstallCache::new(),
             started: Instant::now(),
             lifecycle: Mutex::new(()),
             instance: Mutex::new(None),

@@ -398,6 +398,47 @@ fn status_json_is_machine_readable() {
 }
 
 #[test]
+fn status_json_reports_not_installed() {
+    let temp = TempDir::new("status-install-none");
+    let server = temp.path.join("server");
+    fs::create_dir_all(&server).unwrap();
+
+    let out = dstjit(&["status", "--dir", server.to_str().unwrap(), "--json"]);
+    assert_eq!(code(&out), 0, "stderr={}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_str(stdout(&out).as_str()).unwrap();
+    assert_eq!(value["installed"], false);
+    assert_eq!(value["wrapper"], false);
+    assert_eq!(value["libs"]["injector"], false);
+    assert_eq!(value["libs"]["host"], false);
+    assert_eq!(value["libs"]["luajit"], false);
+}
+
+#[test]
+fn status_json_reports_fake_install() {
+    let temp = TempDir::new("status-install-fake");
+    let server = temp.path.join("server");
+    let lib = server.join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(lib.join("libInjector.so"), b"injector").unwrap();
+    fs::write(
+        server.join("bin64").join(ENTRY),
+        "#!/bin/sh\n# dstjit-wrapper v1\n",
+    )
+    .unwrap();
+    fs::write(lib.join("libdstjit_host.so"), b"host").unwrap();
+    fs::write(lib.join("libluajit-5.1.so.2"), b"luajit").unwrap();
+
+    let out = dstjit(&["status", "--dir", server.to_str().unwrap(), "--json"]);
+    assert_eq!(code(&out), 0, "stderr={}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_str(stdout(&out).as_str()).unwrap();
+    assert_eq!(value["installed"], true);
+    assert_eq!(value["wrapper"], true);
+    assert_eq!(value["libs"]["injector"], true);
+    assert_eq!(value["libs"]["host"], true);
+    assert_eq!(value["libs"]["luajit"], true);
+}
+
+#[test]
 fn doctor_missing_steamcmd_fails_5() {
     let temp = TempDir::new("doctor-nosteam");
     let server = temp.path.join("server");
