@@ -438,7 +438,6 @@ export function SavesPage() {
           if (!upload.isPending) setUploadOpen(false)
         }}
         title="上传存档"
-        width="md"
         footer={
           <>
             <Button

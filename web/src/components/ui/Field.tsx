@@ -77,7 +77,7 @@ export function NumberInput({ className, ...props }: InputHTMLAttributes<HTMLInp
 export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return (
     <textarea
-      className={cn(CONTROL, 'min-h-[120px] resize-y py-2 leading-[1.6]', className)}
+      className={cn(CONTROL, 'scroll-slim min-h-[120px] resize-y py-2 leading-[1.6]', className)}
       {...props}
     />
   )

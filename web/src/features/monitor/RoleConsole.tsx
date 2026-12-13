@@ -276,7 +276,6 @@ export function RoleConsole({
             : '发物品'
         }
         description="点物品名即发给该玩家；不会直接发送裸 c_give。"
-        width="lg"
         footer={
           <Button variant="ghost" onClick={() => setItemPlayer(null)}>
             关闭

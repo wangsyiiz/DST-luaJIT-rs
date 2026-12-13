@@ -416,7 +416,6 @@ export function ControlConsole({
         open={saveDialogOpen}
         onClose={() => setSaveDialogOpen(false)}
         title="选择存档"
-        width="lg"
         footer={
           <Button variant="ghost" onClick={() => setSaveDialogOpen(false)}>
             关闭
