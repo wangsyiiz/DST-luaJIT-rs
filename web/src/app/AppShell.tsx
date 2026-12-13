@@ -163,24 +163,22 @@ function Sidebar() {
       </nav>
 
       <div className="mt-auto border-t border-line pt-2">
-        <div className="flex items-center gap-2 px-1">
-          <NavLink
-            to="/settings"
-            className={({ isActive }) =>
-              cn(
-                'relative inline-flex min-h-8 items-center gap-2 rounded-lg border px-2 text-sm transition-colors',
-                isActive &&
-                  "border-line bg-hover/70 font-semibold text-ink before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-[3px] before:rounded-full before:bg-accent before:content-['']",
-                !isActive &&
-                  'border-transparent text-muted hover:bg-hover/25 hover:text-ink',
-              )
-            }
-          >
-            <SettingsIcon size={14} />
-            设置
-          </NavLink>
-          <span className="font-mono text-xs text-faint">v0.1.0</span>
-        </div>
+        <NavLink
+          to="/settings"
+          className={({ isActive }) =>
+            cn(
+              'relative flex w-full min-h-8 items-center gap-2 rounded-lg border px-2 text-sm transition-colors',
+              isActive &&
+                "border-line bg-hover/70 font-semibold text-ink before:absolute before:top-1.5 before:bottom-1.5 before:left-0 before:w-[3px] before:rounded-full before:bg-accent before:content-['']",
+              !isActive &&
+                'border-transparent text-muted hover:bg-hover/25 hover:text-ink',
+            )
+          }
+        >
+          <SettingsIcon size={14} />
+          设置
+          <span className="ml-auto font-mono text-xs text-faint">v0.1.0</span>
+        </NavLink>
       </div>
     </aside>
   )
