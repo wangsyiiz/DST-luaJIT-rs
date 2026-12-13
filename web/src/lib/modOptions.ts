@@ -5,7 +5,7 @@ export type NormalizedOption = ModOption & {
   key: string
   kind: 'number' | 'string' | 'boolean' | 'select' | 'multi'
   choices: Array<{ value: string; label: string }>
-  /** `label` 为空的作者占位项：渲染成标题分割线，不参与提交。 */
+  /** 分组标题/占位项：渲染成（可带标题的）分隔线，不参与提交。 */
   divider: boolean
   title: string
 }
@@ -35,6 +35,15 @@ function normalizeChoices(choices: ModOptionChoice[] | undefined) {
   })
 }
 
+/** 作者用单条空选项 + 空默认值做的分组/留白占位。 */
+function isEmptyPlaceholder(option: ModOption): boolean {
+  const choices = option.options
+  if (!Array.isArray(choices) || choices.length !== 1) return false
+  const only = choices[0]
+  if (only === null || typeof only !== 'object') return false
+  return only.description === '' && only.data === '' && option.default === ''
+}
+
 export function normalizeModOptions(mod: SaveMod): NormalizedOption[] {
   const raw = mod.options
   if (!raw) return []
@@ -49,18 +58,24 @@ export function normalizeModOptions(mod: SaveMod): NormalizedOption[] {
           ? option.key
           : ''
     const label = typeof option.label === 'string' ? option.label : ''
-    if (label.trim() === '' && name.trim() === '') return []
-    const divider = label.trim() === ''
+    const title = label.trim()
+    // 判定顺序：name=="Title" → 单条空选项占位 → 其它空条目 → 普通字段。
+    // Title 条目无论 label 是否为空都是分隔线（空 label 渲染无文字分隔线）；
+    // 通用占位项有 label 才当标题，无 label 直接跳过。
+    const isTitle = name.trim() === 'Title'
+    const divider = isTitle || isEmptyPlaceholder(option)
+    if (!divider && label.trim() === '' && name.trim() === '') return []
+    if (divider && !isTitle && title === '') return []
     return [
       {
         ...option,
         key: divider
-          ? `__divider_${index}_${name}`
+          ? `__divider_${index}_${title || name}`
           : String(option.key ?? option.name ?? `option_${index}`),
         kind: normalizeType(option),
         choices: normalizeChoices(option.options),
         divider,
-        title: name,
+        title: divider ? title : name,
       },
     ]
   })
