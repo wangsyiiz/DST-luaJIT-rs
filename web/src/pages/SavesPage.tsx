@@ -482,7 +482,7 @@ export function SavesPage() {
           >
             <span
               aria-hidden="true"
-              className="drop-grid pointer-events-none absolute inset-0"
+              className="state-grid pointer-events-none absolute inset-0"
             />
             {uploadFile ? (
               <span
