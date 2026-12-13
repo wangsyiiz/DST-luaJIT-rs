@@ -12,6 +12,7 @@ import { cn } from '../../lib/format'
 import { CommandBar } from './CommandBar'
 import { formatLogLine, type ParsedLogLine } from './logFormat'
 import { useShardSelection } from '../control/shard-selection-context'
+import { useEffects } from '../../app/effects'
 
 const LEVEL_TONE: Record<string, string> = {
   ERROR: 'border-danger/30 bg-danger/10 text-danger-text',
@@ -21,6 +22,38 @@ const LEVEL_TONE: Record<string, string> = {
   INFO: 'border-line bg-transparent text-muted',
   DEBUG: 'border-line bg-transparent text-faint',
   TRACE: 'border-line bg-transparent text-faint',
+}
+
+/** 一次刷新最多补间多少条新行；整屏重放（例如日志被截断）时直接跳过。 */
+const MAX_ANIMATED_APPEND = 30
+/** 稳定的空数组：放在模块层，避免未取到数据时每次 render 都生成新引用。 */
+const EMPTY_LINES: string[] = []
+
+/** 上一份日志尾部与本次日志头部的重叠长度，只有其余尾部才是本次新增行。 */
+function appendStart(previous: string[], next: string[]): number {
+  const max = Math.min(previous.length, next.length)
+  for (let overlap = max; overlap > 0; overlap -= 1) {
+    const offset = previous.length - overlap
+    let matched = true
+    for (let index = 0; index < overlap; index += 1) {
+      if (previous[offset + index] !== next[index]) {
+        matched = false
+        break
+      }
+    }
+    if (matched) return overlap
+  }
+  return 0
+}
+
+/** 稳定行 key：内容相同的历史行在窗口滚动时不会被整批重建。 */
+function lineKeys(lines: string[]): string[] {
+  const seen = new Map<string, number>()
+  return lines.map((line) => {
+    const occurrence = (seen.get(line) ?? 0) + 1
+    seen.set(line, occurrence)
+    return `${occurrence}\u0000${line}`
+  })
 }
 
 export function LogsPanel({
@@ -44,6 +77,7 @@ export function LogsPanel({
     ? selectedViewShard
     : (shards[0]?.name ?? null)
   const logs = useLogsQuery(shard, 200)
+  const effects = useEffects()
   const [follow, setFollow] = useState(true)
   const bodyRef = useRef<HTMLDivElement | null>(null)
 
@@ -64,7 +98,27 @@ export function LogsPanel({
       pulse: running,
     }
   })
-  const lines = logs.data?.lines ?? []
+  const lines = logs.data?.lines ?? EMPTY_LINES
+  // 派生「本次新增行」的起点：同 shard 追加时用前后缀重叠计算；首次加载、
+  // 切换 shard、整段替换都不补间，避免历史行或 200 行刷新逐行动画。
+  const [logWindow, setLogWindow] = useState<{
+    shard: string | null
+    lines: string[]
+    appendFrom: number
+  }>(() => ({ shard, lines, appendFrom: lines.length }))
+  if (logWindow.shard !== shard || logWindow.lines !== lines) {
+    const sameShard = logWindow.shard === shard
+    const firstLoad = logWindow.lines.length === 0
+    const tail = sameShard && !firstLoad ? appendStart(logWindow.lines, lines) : lines.length
+    const appended = lines.length - tail
+    const appendFrom =
+      sameShard && !firstLoad && appended > 0 && appended <= MAX_ANIMATED_APPEND
+        ? tail
+        : lines.length
+    setLogWindow({ shard, lines, appendFrom })
+  }
+  const animatedFrom = effects.motionEnabled ? logWindow.appendFrom : lines.length
+  const keys = lineKeys(lines)
 
   return (
     <Card
@@ -146,7 +200,7 @@ export function LogsPanel({
         ) : (
           <div className="min-w-max py-1">
             {lines.map((line, index) => (
-              <LogRow key={`${index}-${line.slice(0, 24)}`} index={index} line={line} />
+              <LogRow key={keys[index]} index={index} line={line} animate={index >= animatedFrom} />
             ))}
           </div>
         )}
@@ -157,10 +211,23 @@ export function LogsPanel({
   )
 }
 
-function LogRow({ index, line }: { index: number; line: string }) {
+function LogRow({
+  index,
+  line,
+  animate,
+}: {
+  index: number
+  line: string
+  animate: boolean
+}) {
   const parsed = formatLogLine(line)
   return (
-    <div className="flex items-start gap-2 px-2.5 py-0.5 hover:bg-hover/25">
+    <div
+      className={cn(
+        'flex items-start gap-2 px-2.5 py-0.5 hover:bg-hover/25',
+        animate && 'log-line-enter',
+      )}
+    >
       <span className="w-9 shrink-0 text-right text-faint select-none">{index + 1}</span>
       {parsed.parsed ? <FormattedLine parsed={parsed} /> : (
         <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-muted">{parsed.raw}</span>
