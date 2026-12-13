@@ -50,6 +50,30 @@ const CHART_COLORS = [
 ]
 
 /**
+ * 折线数据更新补间：200ms ease-out。Recharts 的 Line 补间只插值折线顶点
+ * （x/y）与入场长度，X 轴刻度、图例 DOM 与 tooltip 都不参与补间。
+ * 点数或顶点数超过阈值时降级为瞬时更新，避免每秒刷新掉帧。
+ */
+const LINE_ANIMATION_MS = 200
+const LINE_ANIMATION_EASING = 'ease-out'
+const LINE_ANIMATION_MAX_POINTS = 400
+const LINE_ANIMATION_MAX_VERTICES = 2400
+
+function useLineAnimation(pointCount: number, lineCount: number) {
+  const { motionEnabled } = useEffects()
+  const active =
+    motionEnabled &&
+    pointCount > 1 &&
+    pointCount <= LINE_ANIMATION_MAX_POINTS &&
+    pointCount * Math.max(1, lineCount) <= LINE_ANIMATION_MAX_VERTICES
+  return {
+    isAnimationActive: active,
+    animationDuration: LINE_ANIMATION_MS,
+    animationEasing: LINE_ANIMATION_EASING,
+  } as const
+}
+
+/**
  * 图表区两行（CPU/RSS / Tick）以 1080 高为设计基准：
  * 左栏高 872px，去掉 2×12px 行距后为 848px，前两行 322 / 198，控制卡行 328。
  * 用 fr 比例让大屏等比放大、矮屏按最小高度收缩，避免固定 px 行高把内容顶出栏外。
@@ -459,6 +483,7 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
   const { domain, ticks } = useMemo(() => timeTicks(points), [points])
   const [hidden, setHidden] = useState<Set<string>>(() => new Set())
   const visibleSeries = TICK_SERIES.filter((item) => !hidden.has(item.key))
+  const lineAnimation = useLineAnimation(points.length, visibleSeries.length)
   const toggleSeries = (key: string) =>
     setHidden((current) => {
       const next = new Set(current)
@@ -613,7 +638,7 @@ function TickCard({ enterIndex }: { enterIndex: number }) {
                         strokeWidth={1.7}
                         dot={points.length === 1 ? { r: 3, strokeWidth: 0, fill: item.color } : false}
                         connectNulls={false}
-                        isAnimationActive={false}
+                        {...lineAnimation}
                         activeDot={{ r: 3, stroke: 'var(--surface)', strokeWidth: 2 }}
                       />
                     ))}
@@ -682,6 +707,7 @@ function ChartCard({
   }, [points, series, dataKey, memTotalKb])
   const [hidden, setHidden] = useState<Set<string>>(() => new Set())
   const visibleSeries = series.filter((item) => !hidden.has(item.key))
+  const lineAnimation = useLineAnimation(points.length, visibleSeries.length)
   const toggleSeries = (key: string) =>
     setHidden((current) => {
       const next = new Set(current)
@@ -839,7 +865,7 @@ function ChartCard({
                     strokeWidth={1.7}
                     dot={false}
                     connectNulls={false}
-                    isAnimationActive={false}
+                    {...lineAnimation}
                     activeDot={{ r: 3, stroke: 'var(--surface)', strokeWidth: 2 }}
                   />
                 ))}

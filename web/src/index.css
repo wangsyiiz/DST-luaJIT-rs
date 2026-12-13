@@ -94,6 +94,18 @@ dialog[open] {
   }
 }
 
+/* 日志新行入场：只由新挂载的行使用，历史行与切换 shard 不播放。 */
+@keyframes log-line-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .animate-fade-in {
   animation: fade-in 220ms var(--ease-out) both;
 }
@@ -104,6 +116,16 @@ dialog[open] {
 
 .animate-pulse-soft {
   animation: pulse-soft 1.8s ease-in-out infinite;
+}
+
+.log-line-enter {
+  animation: log-line-in 160ms var(--ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .log-line-enter {
+    animation: none;
+  }
 }
 
 /* 空态与拖放区的极细网格装饰：径向淡出，不抢内容。 */

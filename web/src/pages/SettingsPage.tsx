@@ -18,6 +18,7 @@ import { PageHeader } from '../components/ui/PageHeader'
 import { Toggle } from '../components/ui/Field'
 import Stepper, { Step } from '../components/rb/Stepper/Stepper'
 import { ErrorState, LoadingBlock } from '../components/ui/State'
+import { Spinner } from '../components/ui/Spinner'
 import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { api } from '../lib/api/endpoints'
@@ -308,11 +309,11 @@ export function SettingsPage() {
                     </>
                   ) : null}
                   <IconButton
-                    label="重新运行 doctor"
+                    label="重新检测"
                     onClick={() => doctorRefresh.mutate()}
                     disabled={doctorRefresh.isPending}
                   >
-                    <RefreshIcon size={14} />
+                    {doctorRefresh.isPending ? <Spinner size={14} /> : <RefreshIcon size={14} />}
                   </IconButton>
                 </div>
               }
