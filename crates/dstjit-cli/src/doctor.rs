@@ -23,6 +23,14 @@ impl Level {
             Self::Fail => "FAIL",
         }
     }
+
+    fn json_str(self) -> &'static str {
+        match self {
+            Self::Pass => "ok",
+            Self::Warn => "warn",
+            Self::Fail => "fail",
+        }
+    }
 }
 
 struct Check {
@@ -34,6 +42,7 @@ struct Check {
 pub struct DoctorOptions {
     pub dir: PathBuf,
     pub steamcmd: Option<PathBuf>,
+    pub json: bool,
 }
 
 pub fn run(opts: DoctorOptions) -> Result<(), CliError> {
@@ -55,6 +64,10 @@ pub fn run(opts: DoctorOptions) -> Result<(), CliError> {
         check_disk(&paths.root),
     ];
 
+    if opts.json {
+        return run_json(&checks);
+    }
+
     let mut failed = false;
     for check in &checks {
         println!(
@@ -69,6 +82,47 @@ pub fn run(opts: DoctorOptions) -> Result<(), CliError> {
     }
     if failed {
         Err(CliError::install("doctor 存在 FAIL 项"))
+    } else {
+        Ok(())
+    }
+}
+
+fn run_json(checks: &[Check]) -> Result<(), CliError> {
+    let mut ok_count = 0usize;
+    let mut warn_count = 0usize;
+    let mut fail_count = 0usize;
+    let checks_json: Vec<serde_json::Value> = checks
+        .iter()
+        .map(|check| {
+            match check.level {
+                Level::Pass => ok_count += 1,
+                Level::Warn => warn_count += 1,
+                Level::Fail => fail_count += 1,
+            }
+            serde_json::json!({
+                "name": check.name,
+                "level": check.level.json_str(),
+                "evidence": check.detail,
+            })
+        })
+        .collect();
+    let value = serde_json::json!({
+        "ok": fail_count == 0,
+        "checks": checks_json,
+        "summary": {
+            "ok": ok_count,
+            "warn": warn_count,
+            "fail": fail_count,
+        },
+    });
+    println!(
+        "{}",
+        serde_json::to_string(&value)
+            .map_err(|e| CliError::install(format!("doctor JSON 序列化失败: {e}")))?
+    );
+    if fail_count > 0 {
+        // 保持退出码 5；空 message 让 main 不打印人类文本。
+        Err(CliError::new(5, String::new()))
     } else {
         Ok(())
     }

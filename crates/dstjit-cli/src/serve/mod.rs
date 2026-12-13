@@ -8,6 +8,7 @@ mod cli;
 mod config_api;
 mod connect;
 mod console;
+mod doctor;
 mod error;
 mod files;
 mod ini;
@@ -56,6 +57,8 @@ pub struct ServeOptions {
     /// `None` = 读取 `dstjit.json` 的 `tick_probe`；`Some` = CLI 覆盖。
     pub tick_probe: Option<bool>,
     pub tick_history: usize,
+    /// `/api/doctor` 缓存秒数；`None` = 读取 `dstjit.json` 的 `doctor_cache_s`。
+    pub doctor_cache_s: Option<u64>,
 }
 
 pub fn run(opts: ServeOptions) -> Result<(), CliError> {
@@ -82,12 +85,12 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
     };
     let saves_root = opts.saves_root.clone().unwrap_or_else(saves::default_root);
     let dir = absolutize(&opts.dir);
-    let config_tick_probe = dstjit_host::config::load_path(
+    let config = dstjit_host::config::load_path(
         &crate::util::ServerPaths::new(&dir).lib.join("dstjit.json"),
     )
-    .config
-    .tick_probe;
-    let tick_probe = opts.tick_probe.unwrap_or(config_tick_probe);
+    .config;
+    let tick_probe = opts.tick_probe.unwrap_or(config.tick_probe);
+    let doctor_cache_s = opts.doctor_cache_s.unwrap_or(config.doctor_cache_s);
     let tick_history = if opts.tick_history == 0 {
         DEFAULT_HISTORY
     } else {
@@ -107,6 +110,7 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
         history,
         tick_probe,
         tick_history,
+        doctor_cache_s,
     ));
     scheduler.spawn_loop(state.clone());
     state.queue.spawn_loop();

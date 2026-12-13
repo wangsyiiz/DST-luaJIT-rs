@@ -116,6 +116,20 @@ export async function mockRequest(
     return ok(stateJson())
   }
 
+  if (group === 'doctor' && method === 'GET') {
+    const summary = {
+      ok: DOCTOR.filter((check) => check.level === 'ok').length,
+      warn: DOCTOR.filter((check) => check.level === 'warn').length,
+      fail: DOCTOR.filter((check) => check.level === 'fail').length,
+    }
+    return ok({
+      ok: summary.fail === 0,
+      checks: DOCTOR,
+      summary,
+      raw_exit: summary.fail === 0 ? 0 : 5,
+    })
+  }
+
   if (group === 'metrics' && method === 'GET') {
     const window = Number(url.searchParams.get('window') ?? 600)
     return ok(metrics(window))
@@ -354,7 +368,7 @@ export async function mockRequest(
       return ok({ kind: 'dstjit', path: CONFIG_PATH, fields: CONFIG_SCHEMA })
     }
     if (rest.length === 0 && method === 'GET') {
-      return ok({ path: CONFIG_PATH, exists: true, values: configValues, doctor: DOCTOR })
+      return ok({ path: CONFIG_PATH, exists: true, values: configValues })
     }
     if (rest.length === 0 && method === 'PUT') {
       const { values } = asValues(body)

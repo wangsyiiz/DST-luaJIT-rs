@@ -1,7 +1,7 @@
 import type {
   ConsoleCmdResponse,
   ConsoleShardsResponse,
-  DoctorItem,
+  DoctorCheck,
   FieldSchema,
   Item,
   JsonValue,
@@ -681,14 +681,14 @@ export const configValues: Record<string, JsonValue> = initialConfigValues()
 
 export const CONFIG_PATH = '/srv/dst/bin64/lib64/dstjit/dstjit.json'
 
-export const DOCTOR: DoctorItem[] = [
-  { name: 'steamcmd', status: 'PASS', detail: '/usr/bin/steamcmd' },
-  { name: 'platform', status: 'PASS', detail: 'x86_64 glibc (Fedora 44)' },
-  { name: 'ports', status: 'WARN', detail: '10999 可能被运行中的服务器占用' },
-  { name: 'writable', status: 'PASS', detail: '/srv/dst 与 dstjit 目录可写' },
-  { name: 'signature', status: 'FAIL', detail: 'build_id 不匹配：db=7f3a… vs bin=91c2…；先跑 dstjit update 重签' },
-  { name: 'wrapper', status: 'PASS', detail: '入口是 wrapper，_1 备份存在' },
-  { name: 'disk', status: 'PASS', detail: '可用 18.4 GiB' },
+export const DOCTOR: DoctorCheck[] = [
+  { name: 'steamcmd', level: 'ok', evidence: '/usr/bin/steamcmd' },
+  { name: 'platform', level: 'ok', evidence: 'x86_64 glibc (Fedora 44)' },
+  { name: 'ports', level: 'warn', evidence: '10999 可能被运行中的服务器占用' },
+  { name: 'writable', level: 'ok', evidence: '/srv/dst 与 dstjit 目录可写' },
+  { name: 'signature', level: 'fail', evidence: 'build_id 不匹配：db=7f3a… vs bin=91c2…；先跑 dstjit update 重签' },
+  { name: 'wrapper', level: 'ok', evidence: '入口是 wrapper，_1 备份存在' },
+  { name: 'disk', level: 'ok', evidence: '可用 18.4 GiB' },
 ]
 
 /* ── 角色控制台（17h） ─────────────────────────────────────────────── */

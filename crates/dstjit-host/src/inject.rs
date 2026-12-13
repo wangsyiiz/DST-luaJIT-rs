@@ -651,6 +651,7 @@ mod tests {
             disable_jit_when_server,
             disable_game_scripts_zip: false,
             tick_probe: false,
+            doctor_cache_s: 10,
             relocations: Default::default(),
             fail_safe: FailSafePolicy::RunGameAndLogError,
             log_level: "info".into(),

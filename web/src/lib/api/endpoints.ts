@@ -8,6 +8,7 @@ import type {
   ConsoleShardsResponse,
   ConnectResponse,
   DeleteModResponse,
+  DoctorResponse,
   HealthResponse,
   ItemsResponse,
   JsonValue,
@@ -84,6 +85,13 @@ export const api = {
 
   system(signal?: AbortSignal) {
     return request<SystemResponse>('GET', '/api/system', { signal })
+  },
+
+  doctor(refresh = false, signal?: AbortSignal) {
+    return request<DoctorResponse>('GET', '/api/doctor', {
+      query: { refresh: refresh ? 1 : undefined },
+      signal,
+    })
   },
 
   consoleCmd(body: ConsoleCmdRequest) {

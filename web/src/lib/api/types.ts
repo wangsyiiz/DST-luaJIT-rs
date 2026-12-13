@@ -302,11 +302,6 @@ export type ConfigValuesResponse = {
   path: string
   exists: boolean
   values: Record<string, JsonValue>
-  /**
-   * 17c 的 HTTP API 未定义 doctor 端点；若部署版本在 config 响应里附带
-   * doctor 结果，Settings 会按 PASS/WARN/FAIL 渲染。Mock 提供这份数据。
-   */
-  doctor?: DoctorItem[]
 }
 
 export type WriteResponse = {
@@ -498,15 +493,27 @@ export type DeleteModResponse = {
   purged: string[]
 }
 
-/**
- * doctor 结果：17c 的 HTTP API 没有单独的 doctor 端点。
- * 若 `GET /api/config` 响应里带 `doctor`，Settings 会按 PASS/WARN/FAIL 渲染；
- * 否则明确显示「后端未提供 doctor 结果」。Mock 会带上这份数据用于验收。
- */
-export type DoctorStatus = 'PASS' | 'WARN' | 'FAIL'
+/** `dstjit doctor --json` 的单项结果（`level` 与 PASS/WARN/FAIL 一一对应）。 */
+export type DoctorLevel = 'ok' | 'warn' | 'fail'
 
-export type DoctorItem = {
+export type DoctorCheck = {
   name: string
-  status: DoctorStatus
-  detail: string
+  level: DoctorLevel
+  evidence: string
+}
+
+export type DoctorSummary = {
+  ok: number
+  warn: number
+  fail: number
+}
+
+/** `GET /api/doctor`。 */
+export type DoctorResponse = {
+  ok: boolean
+  checks: DoctorCheck[]
+  summary: DoctorSummary
+  raw_exit: number
+  /** 子进程 stderr 尾部；为普通样例时可能缺省。 */
+  stderr_tail?: string
 }
