@@ -9,7 +9,6 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
-import { useMediaQuery } from '../lib/useMediaQuery'
 import {
   CartesianGrid,
   DefaultTooltipContent,
@@ -53,12 +52,11 @@ const CHART_COLORS = [
 ]
 
 /**
- * 监控左栏三行（图表 / Tick / 启停控制台）以 1080 高为设计基准：
- * 左栏高 872px，去掉 2×12px 行距后为 848px，即 322 / 198 / 328。
+ * 图表区两行（CPU/RSS / Tick）以 1080 高为设计基准：
+ * 左栏高 872px，去掉 2×12px 行距后为 848px，前两行 322 / 198，控制卡行 328。
  * 用 fr 比例让大屏等比放大、矮屏按最小高度收缩，避免固定 px 行高把内容顶出栏外。
  */
-const BENTO_ROWS =
-  'minmax(240px, 0.3797fr) minmax(180px, 0.2335fr) minmax(248px, 0.3868fr)'
+const BENTO_ROWS = 'minmax(240px, 0.3797fr) minmax(180px, 0.2335fr)'
 
 type ChartPointer = { x: number; y: number }
 
@@ -164,7 +162,6 @@ export function MonitorPage() {
     refetchOnWindowFocus: false,
     retry: false,
   })
-  const wide = useMediaQuery('(min-width: 1400px)')
   const theme = useTheme()
   const effects = useEffects()
   const running = state.data?.running ?? false
@@ -215,113 +212,94 @@ export function MonitorPage() {
       />
 
       <div className="min-h-0 flex-1 p-4">
-        <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_minmax(0,1fr)] gap-3 min-[1200px]:grid-cols-[minmax(0,1.4fr)_minmax(430px,0.75fr)] min-[1200px]:grid-rows-1 min-[1400px]:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)_minmax(430px,0.45fr)]">
-          <div
-            className="scroll-slim flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto pr-0.5"
-          >
-            <ToastOnChange
-              message={state.error ? describeError(state.error) : null}
-              onceKey="state"
-            />
+        <div className="monitor-grid scroll-slim grid h-full min-h-0 grid-cols-1 grid-rows-[minmax(240px,0.3797fr)_minmax(180px,0.2335fr)_172px_260px_minmax(240px,1fr)_minmax(200px,0.8fr)] gap-3 overflow-y-auto min-[1200px]:grid-cols-[minmax(120px,0.39fr)_minmax(0,0.91fr)_minmax(430px,0.75fr)] min-[1200px]:grid-rows-[minmax(240px,0.3797fr)_minmax(180px,0.2335fr)_minmax(248px,0.3868fr)] min-[1200px]:overflow-visible min-[1400px]:grid-cols-[minmax(120px,0.39fr)_minmax(0,0.91fr)_minmax(320px,0.7fr)_minmax(430px,0.45fr)]">
+          <ToastOnChange
+            message={state.error ? describeError(state.error) : null}
+            onceKey="state"
+          />
 
-            <MagicBento
-              items={[
-                {
-                  id: 'cpu',
-                  content: (
-                    <ChartCard
-                      id="chart-cpu"
-                      enterIndex={0}
-                      title="CPU"
-                      icon={<CpuIcon size={15} />}
-                      samples={metrics.data?.samples}
-                      cpuCount={system.data?.cpu_count}
-                      dataKey="cpu"
-                      unit="%"
-                      pending={metrics.isPending}
-                      error={metrics.error ? describeError(metrics.error) : null}
-                    />
-                  ),
-                  colSpan: 1,
-                  rowSpan: 1,
-                },
-                {
-                  id: 'rss',
-                  content: (
-                    <ChartCard
-                      id="chart-rss"
-                      enterIndex={1}
-                      title="RSS"
-                      icon={<MemoryIcon size={15} />}
-                      samples={metrics.data?.samples}
-                      memTotalKb={system.data?.mem_total_kb}
-                      dataKey="rss"
-                      unit="MB"
-                      pending={metrics.isPending}
-                      error={metrics.error ? describeError(metrics.error) : null}
-                    />
-                  ),
-                  colSpan: 1,
-                  rowSpan: 1,
-                },
-                {
-                  id: 'tick',
-                  content: <TickCard enterIndex={2} />,
-                  colSpan: 2,
-                  rowSpan: 1,
-                },
-                {
-                  id: 'control',
-                  content: <ControlConsole enterIndex={3} />,
-                  colSpan: 2,
-                  rowSpan: 1,
-                },
-              ]}
-              columns={2}
-              rowHeight={0}
-              gap={12}
-              radius={12}
-              theme={dark ? 'dark' : 'light'}
-              glowColor={dark ? '#dedede' : '#8f8f8f'}
-              enableBorderGlow={effects.motionEnabled}
-              enableSpotlight={effects.motionEnabled}
-              spotlightRadius={260}
-              enableStars={effects.motionEnabled}
-              particleCount={18}
-              enableTilt={false}
-              enableMagnetism={false}
-              clickEffect={false}
-              intro={false}
-              disableAnimations={!effects.motionEnabled}
-              className="rb-magic-bento min-h-0 flex-1"
-              style={
-                {
-                  gridTemplateRows: BENTO_ROWS,
-                  // 图表卡自己带边框：去掉 MagicBento 内容层的内边距与外圈描边。
-                  '--mb-pad': '0px',
-                  '--mb-edge': 'transparent',
-                  '--mb-highlight': 'transparent',
-                } as CSSProperties
-              }
-            />
-          </div>
+          <MagicBento
+            items={[
+              {
+                id: 'cpu',
+                content: (
+                  <ChartCard
+                    id="chart-cpu"
+                    enterIndex={0}
+                    title="CPU"
+                    icon={<CpuIcon size={15} />}
+                    samples={metrics.data?.samples}
+                    cpuCount={system.data?.cpu_count}
+                    dataKey="cpu"
+                    unit="%"
+                    pending={metrics.isPending}
+                    error={metrics.error ? describeError(metrics.error) : null}
+                  />
+                ),
+                colSpan: 1,
+                rowSpan: 1,
+              },
+              {
+                id: 'rss',
+                content: (
+                  <ChartCard
+                    id="chart-rss"
+                    enterIndex={1}
+                    title="RSS"
+                    icon={<MemoryIcon size={15} />}
+                    samples={metrics.data?.samples}
+                    memTotalKb={system.data?.mem_total_kb}
+                    dataKey="rss"
+                    unit="MB"
+                    pending={metrics.isPending}
+                    error={metrics.error ? describeError(metrics.error) : null}
+                  />
+                ),
+                colSpan: 1,
+                rowSpan: 1,
+              },
+              {
+                id: 'tick',
+                content: <TickCard enterIndex={2} />,
+                colSpan: 2,
+                rowSpan: 1,
+              },
+            ]}
+            columns={2}
+            rowHeight={0}
+            gap={12}
+            radius={12}
+            theme={dark ? 'dark' : 'light'}
+            glowColor={dark ? '#dedede' : '#8f8f8f'}
+            enableBorderGlow={effects.motionEnabled}
+            enableSpotlight={effects.motionEnabled}
+            spotlightRadius={260}
+            enableStars={effects.motionEnabled}
+            particleCount={18}
+            enableTilt={false}
+            enableMagnetism={false}
+            clickEffect={false}
+            intro={false}
+            disableAnimations={!effects.motionEnabled}
+            className="rb-magic-bento h-full min-h-0 min-w-0 [grid-area:charts]"
+            style={
+              {
+                gridTemplateRows: BENTO_ROWS,
+                // 图表卡自己带边框：去掉 MagicBento 内容层的内边距与外圈描边。
+                '--mb-pad': '0px',
+                '--mb-edge': 'transparent',
+                '--mb-highlight': 'transparent',
+              } as CSSProperties
+            }
+          />
 
-          <div className="scroll-slim flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto">
-            <div className="min-h-[240px] min-w-0 flex-1">
-              <LogsPanel enterIndex={3} />
-            </div>
-            {wide ? null : (
-              <div className="h-[200px] min-w-0 shrink-0">
-                <RoleConsole enterIndex={4} />
-              </div>
-            )}
-          </div>
-
-          {wide ? (
-            <div className="min-h-0 min-w-0">
-              <RoleConsole enterIndex={4} />
-            </div>
-          ) : null}
+          <LogsPanel enterIndex={3} className="[grid-area:logs]" />
+          <RoleConsole enterIndex={4} className="[grid-area:roles]" />
+          <ControlConsole
+            enterIndex={5}
+            saveCardClassName="[grid-area:save]"
+            panelCardClassName="[grid-area:control]"
+          />
         </div>
       </div>
       </div>

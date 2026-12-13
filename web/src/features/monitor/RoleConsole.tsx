@@ -29,7 +29,13 @@ function statusMessage(error: unknown): string {
   return error instanceof ApiError ? `${error.status} · ${message}` : message
 }
 
-export function RoleConsole({ enterIndex = 0 }: { enterIndex?: number }) {
+export function RoleConsole({
+  enterIndex = 0,
+  className,
+}: {
+  enterIndex?: number
+  className?: string
+}) {
   const queryClient = useQueryClient()
   const theme = useTheme()
   const desktop = useMediaQuery('(min-width: 901px)')
@@ -119,7 +125,10 @@ export function RoleConsole({ enterIndex = 0 }: { enterIndex?: number }) {
   const danger = '#c0242c'
 
   return (
-    <Card enterIndex={enterIndex} className="flex h-full min-h-0 flex-col overflow-hidden">
+    <Card
+      enterIndex={enterIndex}
+      className={cn('flex h-full min-h-0 min-w-0 flex-col overflow-hidden', className)}
+    >
       <div className="border-b border-line px-2.5 py-2">
         <div className="flex items-center gap-1.5">
           <UsersIcon size={14} className="shrink-0 text-faint" />

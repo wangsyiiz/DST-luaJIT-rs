@@ -23,7 +23,13 @@ const LEVEL_TONE: Record<string, string> = {
   TRACE: 'border-line bg-transparent text-faint',
 }
 
-export function LogsPanel({ enterIndex = 0 }: { enterIndex?: number }) {
+export function LogsPanel({
+  enterIndex = 0,
+  className,
+}: {
+  enterIndex?: number
+  className?: string
+}) {
   const {
     shards: allShards,
     selected: selectedShards,
@@ -61,7 +67,10 @@ export function LogsPanel({ enterIndex = 0 }: { enterIndex?: number }) {
   const lines = logs.data?.lines ?? []
 
   return (
-    <Card enterIndex={enterIndex} className="flex h-full min-h-0 flex-col overflow-hidden">
+    <Card
+      enterIndex={enterIndex}
+      className={cn('flex h-full min-h-0 min-w-0 flex-col overflow-hidden', className)}
+    >
       <ToastOnChange
         message={logs.error ? describeError(logs.error) : null}
         onceKey={`logs:${shard ?? 'none'}`}

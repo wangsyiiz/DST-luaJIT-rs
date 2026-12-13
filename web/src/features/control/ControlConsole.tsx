@@ -73,7 +73,15 @@ function StartGlow({ active, children }: { active: boolean; children: ReactNode 
   )
 }
 
-export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
+export function ControlConsole({
+  enterIndex = 0,
+  saveCardClassName,
+  panelCardClassName,
+}: {
+  enterIndex?: number
+  saveCardClassName?: string
+  panelCardClassName?: string
+}) {
   const queryClient = useQueryClient()
   const effects = useEffects()
   const state = useStateQuery()
@@ -115,7 +123,6 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
   }
 
   const running = state.data?.running ?? false
-  const activeEntry = savesQuery.data?.find((save) => save.cluster === activeCluster) ?? null
   const restartPending = running && activeCluster !== null && state.data?.cluster !== activeCluster
   const configuredVm = vmFromConfig(config.data?.values.lua_vm_type ?? state.data?.vm)
   const vm: Vm = vmSelection ?? configuredVm
@@ -212,55 +219,67 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
   }
 
   return (
-    <div
-      className={cn(
-        'grid h-full min-h-0 items-start gap-3',
-        connectInfo
-          ? 'grid-rows-[auto_auto] content-start overflow-y-auto min-[1200px]:grid-cols-[minmax(120px,0.6fr)_minmax(0,1.4fr)] min-[1200px]:grid-rows-1 min-[1200px]:content-normal min-[1200px]:overflow-visible'
-          : 'grid-rows-1',
-      )}
-    >
-      {connectInfo ? (
-        <Card
-          glow={false}
-          enterIndex={enterIndex}
-          className="flex self-start flex-col overflow-hidden"
-        >
-          <CardHeader title="当前存档" subtitle={connectInfo.cluster} />
-          <div className="scroll-slim flex flex-none flex-col gap-2.5 overflow-y-auto p-3">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="shrink-0 text-xs text-faint">世界名</span>
-              <span className="min-w-0 truncate text-sm text-ink" title={connectInfo.world_name}>
-                {connectInfo.world_name}
-              </span>
-            </div>
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="shrink-0 text-xs text-faint">连接命令</span>
-              <code
-                className="min-w-0 flex-1 truncate font-mono text-sm text-ink"
-                title={connectInfo.command}
-              >
-                {connectInfo.command}
-              </code>
-              <IconButton
-                label={copied ? '已复制' : '复制连接命令'}
-                onClick={() => void copyConnectCommand()}
-              >
-                {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
-              </IconButton>
-            </div>
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="shrink-0 text-xs text-faint">最大玩家数</span>
-              <span className="text-sm text-ink">{connectInfo.max_players}</span>
-            </div>
-          </div>
-        </Card>
-      ) : null}
+    <>
+      <Card
+        glow={false}
+        enterIndex={enterIndex}
+        className={cn(
+          'flex h-full min-h-0 min-w-0 flex-col overflow-hidden',
+          saveCardClassName,
+        )}
+      >
+        <CardHeader
+          title="当前存档"
+          subtitle={connectInfo?.cluster ?? activeCluster ?? undefined}
+        />
+        <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
+          {connectInfo ? (
+            <>
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 text-xs text-faint">世界名</span>
+                <span className="min-w-0 truncate text-sm text-ink" title={connectInfo.world_name}>
+                  {connectInfo.world_name}
+                </span>
+              </div>
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 text-xs text-faint">连接命令</span>
+                <code
+                  className="min-w-0 flex-1 truncate font-mono text-sm text-ink"
+                  title={connectInfo.command}
+                >
+                  {connectInfo.command}
+                </code>
+                <IconButton
+                  label={copied ? '已复制' : '复制连接命令'}
+                  onClick={() => void copyConnectCommand()}
+                >
+                  {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+                </IconButton>
+              </div>
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 text-xs text-faint">最大玩家数</span>
+                <span className="text-sm text-ink">{connectInfo.max_players}</span>
+              </div>
+            </>
+          ) : null}
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<ArchiveIcon size={13} />}
+            onClick={openSaveDialog}
+          >
+            选择存档
+          </Button>
+        </div>
+      </Card>
 
       <Card
         glow={false}
         enterIndex={enterIndex}
-        className="flex self-start flex-col overflow-hidden"
+        className={cn(
+          'flex h-full min-h-0 min-w-0 flex-col overflow-hidden',
+          panelCardClassName,
+        )}
       >
       <CardHeader
         title={
@@ -291,7 +310,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
         }
       />
 
-      <div className="scroll-slim flex flex-none flex-col gap-2.5 overflow-y-auto px-3 pt-3 pb-0">
+      <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3 pt-3 pb-0">
         <ToastOnChange message={actionError} />
         {applyNotice ? (
           <div
@@ -310,42 +329,6 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
             <span className="font-mono">{state.data?.cluster}</span> 上运行；需先停止再启动。
           </div>
         ) : null}
-
-        <Card padded radius={8} className="flex flex-wrap items-center gap-3 !rounded-lg !px-3 !py-2.5">
-          <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line text-ink">
-            <PowerIcon size={17} />
-          </span>
-          <div className="min-w-0">
-            <p className="text-sm text-muted">
-              将以{' '}
-              <span className="font-mono text-md font-semibold text-ink">
-                {loading && !activeCluster ? '读取中…' : (activeCluster ?? '（未选择存档）')}
-              </span>{' '}
-              启动
-            </p>
-            <p className="mt-0.5 truncate text-xs text-faint">
-              {activeEntry
-                ? `${activeEntry.shards.map((shard) => shard.name).join(' + ')} · ${formatMB(activeEntry.size_mb)}`
-                : '启动不带 cluster 参数时，后端只使用 active_cluster'}
-            </p>
-          </div>
-
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            {activeCluster ? (
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-sm text-ink">
-                <ArchiveIcon size={13} className="text-faint" />
-                <span className="font-mono">{activeCluster}</span>
-              </span>
-            ) : (
-              <span className="text-xs text-warn-text">
-                {loading ? '读取中…' : '未选择存档'}
-              </span>
-            )}
-            <Button size="sm" variant="secondary" icon={<ArchiveIcon size={13} />} onClick={openSaveDialog}>
-              选择存档
-            </Button>
-          </div>
-        </Card>
 
         <Card padded radius={8} className="flex flex-wrap items-center gap-x-4 gap-y-2 !rounded-lg !px-3 !py-2">
           <span className="text-xs font-medium tracking-wide text-faint uppercase">Shards</span>
@@ -382,7 +365,7 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
         {state.isPending ? <LoadingBlock label="读取实例状态…" /> : null}
       </div>
 
-      <div className="mt-2.5 flex shrink-0 flex-wrap items-center gap-2.5 px-3 pt-0 pb-3">
+      <div className="mt-2.5 flex shrink-0 flex-wrap items-center gap-2.5 overflow-hidden px-3 pt-0 pb-3">
         <span
           className="truncate text-xs text-faint"
           title={Object.entries(state.data?.pids ?? {})
@@ -515,6 +498,6 @@ export function ControlConsole({ enterIndex = 0 }: { enterIndex?: number }) {
         </p>
       </Dialog>
       </Card>
-    </div>
+    </>
   )
 }
