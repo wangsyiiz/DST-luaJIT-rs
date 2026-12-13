@@ -138,6 +138,35 @@ dialog[open] {
   background: transparent;
 }
 
+/* 监控页：所有卡片都是这同一个 grid 的直接 item，按命名区域定位。 */
+.monitor-grid {
+  grid-template-areas:
+    'charts'
+    'charts'
+    'save'
+    'control'
+    'logs'
+    'roles';
+}
+
+@media (min-width: 1200px) {
+  .monitor-grid {
+    grid-template-areas:
+      'charts charts logs'
+      'charts charts logs'
+      'save control roles';
+  }
+}
+
+@media (min-width: 1400px) {
+  .monitor-grid {
+    grid-template-areas:
+      'charts charts logs roles'
+      'charts charts logs roles'
+      'save control logs roles';
+  }
+}
+
 /* Recharts 默认给 svg 一个 focus 轮廓，容易与卡片边框打架。 */
 .recharts-wrapper:focus,
 .recharts-surface:focus {
