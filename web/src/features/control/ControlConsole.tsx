@@ -295,7 +295,7 @@ export function ControlConsole({
               ariaLabel="选择启动 VM"
               items={[
                 { value: 'jit', label: 'JIT' },
-                { value: 'puc', label: 'PUC' },
+                { value: 'puc', label: '原生' },
               ]}
               value={vm}
               disabled={saveVm.isPending || config.isPending}
