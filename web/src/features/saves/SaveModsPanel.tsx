@@ -11,7 +11,7 @@ import type {
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { CardHeader } from '../../components/ui/Card'
-import { Toggle } from '../../components/ui/Field'
+import { TextInput, Toggle } from '../../components/ui/Field'
 import { Dialog } from '../../components/ui/Dialog'
 import { EmptyState, ErrorState, LoadingBlock } from '../../components/ui/State'
 import { toast } from '../../components/ui/toast'
@@ -19,10 +19,17 @@ import {
   ChevronDownIcon,
   DownloadIcon,
   PuzzleIcon,
+  SearchIcon,
   SettingsIcon,
+  XIcon,
 } from '../../components/icons'
 import { queueEntryFor, useModQueue, type ModQueueEntry } from '../../lib/useModQueue'
-import { buildSaveModBody, modOptionValues, normalizeModOptions } from '../../lib/modOptions'
+import {
+  buildSaveModBody,
+  filterModOptions,
+  modOptionValues,
+  normalizeModOptions,
+} from '../../lib/modOptions'
 import { ModOptionsList } from './ModOptionsList'
 
 function normalizeMods(data: SaveModsResponse | undefined): SaveMod[] {
@@ -234,7 +241,14 @@ function ModRow({
   const [values, setValues] = useState<Record<string, JsonValue>>(() => modOptionValues(mod))
   const [dialogOpen, setDialogOpen] = useState(false)
   const [dialogError, setDialogError] = useState<string | null>(null)
+  const [search, setSearch] = useState('')
+  const visibleOptions = useMemo(() => filterModOptions(options, search), [options, search])
   const name = installed ? mod.name || mod.id : mod.id
+
+  function closeDialog() {
+    setDialogOpen(false)
+    setSearch('')
+  }
 
   function writeErrorText(response: { errors?: Array<{ shard: string; error: string }> }) {
     return (
@@ -253,7 +267,7 @@ function ModRow({
         return
       }
       setDialogError(null)
-      setDialogOpen(false)
+      closeDialog()
       toast.success(`已保存 ${name}`)
       onSaved()
     },
@@ -337,6 +351,7 @@ function ModRow({
               icon={<SettingsIcon size={13} />}
               onClick={() => {
                 setDialogError(null)
+                setSearch('')
                 setDialogOpen(true)
               }}
             >
@@ -372,14 +387,45 @@ function ModRow({
 
       <Dialog
         open={dialogOpen}
-        onClose={() => setDialogOpen(false)}
+        onClose={closeDialog}
         title={name}
         size="wide"
+        toolbar={
+          options.length > 0 ? (
+            <div className="relative">
+              <SearchIcon
+                size={14}
+                className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-faint"
+              />
+              <TextInput
+                value={search}
+                placeholder="搜索配置项…"
+                aria-label="搜索配置项"
+                className="pr-8 pl-8"
+                onChange={(event) => setSearch(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') setSearch('')
+                }}
+              />
+              {search ? (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  title="清空搜索"
+                  onClick={() => setSearch('')}
+                  className="absolute top-1/2 right-1.5 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-faint hover:bg-hover/30 hover:text-ink"
+                >
+                  <XIcon size={13} />
+                </button>
+              ) : null}
+            </div>
+          ) : undefined
+        }
         footer={
           <>
             <Button
               variant="ghost"
-              onClick={() => setDialogOpen(false)}
+              onClick={closeDialog}
               disabled={save.isPending}
             >
               取消
@@ -398,10 +444,12 @@ function ModRow({
           ) : null}
           {options.length === 0 ? (
             <EmptyState icon={<PuzzleIcon size={32} />} title="无配置项" />
+          ) : visibleOptions.length === 0 ? (
+            <EmptyState icon={<SearchIcon size={32} />} title="没有匹配的配置项" />
           ) : (
             <ModOptionsList
               prefix={mod.id}
-              options={options}
+              options={visibleOptions}
               values={values}
               disabled={save.isPending}
               onChange={(key, next) =>
