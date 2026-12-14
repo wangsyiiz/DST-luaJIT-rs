@@ -65,6 +65,25 @@
   /* ── 动效 ─────────────────────────────────────────────────────────── */
   --ease-out: cubic-bezier(0.22, 0.61, 0.36, 1);
   --ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
+
+  /* ── 控件材质（参考 sincecloud-web 的 .icon-button / .button） ──────────
+     深色档：白 4% 玻璃面 + 7% 白内高光、无边框；浅色档：纯白面 + 1px 边框、
+     无内高光。两档都没有外投影，静态平面上的 blur 用 12px。 */
+  --action-control-bg: light-dark(#ffffff, #ffffff0a);
+  --action-control-hover: light-dark(#f8f8f9, #ffffff1f);
+  --action-control-border: light-dark(var(--border), transparent);
+  --action-control-inset-color: light-dark(transparent, #ffffff12);
+  --action-control-inset: inset 0 1px 0 var(--action-control-inset-color);
+  --action-control-bg-accent: light-dark(
+    color-mix(in srgb, var(--accent) 78%, transparent),
+    color-mix(in srgb, var(--accent) 52%, transparent)
+  );
+  --action-control-bg-accent-hover: light-dark(
+    color-mix(in srgb, var(--accent) 88%, transparent),
+    color-mix(in srgb, var(--accent) 68%, transparent)
+  );
+  --action-control-blur: blur(12px) saturate(1.3);
+  --press-scale: 0.97;
 }
 
 [data-theme='light'] {
@@ -77,6 +96,12 @@
 
 [data-theme='system'] {
   color-scheme: light dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --press-scale: 1;
+  }
 }
 
 /*
