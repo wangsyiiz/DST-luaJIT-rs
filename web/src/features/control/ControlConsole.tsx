@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   useConfigQuery,
   useInstallQuery,
+  useMetricsQuery,
   useSavesQuery,
   useStateQuery,
 } from '../../app/queries'
@@ -18,7 +19,7 @@ import { Badge } from '../../components/ui/Badge'
 import { Button, IconButton } from '../../components/ui/Button'
 import { Card, CardHeader } from '../../components/ui/Card'
 import { Dialog } from '../../components/ui/Dialog'
-import { Checkbox, TextInput } from '../../components/ui/Field'
+import { TextInput } from '../../components/ui/Field'
 import { SegmentedTabs } from '../../components/ui/SegmentedTabs'
 import { EmptyState, LoadingBlock, SkeletonRows } from '../../components/ui/State'
 import { ToastOnChange } from '../../components/ui/ToastOnChange'
@@ -93,7 +94,7 @@ export function ControlConsole({
   const config = useConfigQuery()
   const install = useInstallQuery()
   const savesQuery = useSavesQuery()
-  const { activeCluster, shards, selected, toggle, selectAll, loading } = useShardSelection()
+  const { activeCluster, shards, loading } = useShardSelection()
   const connect = useQuery({
     queryKey: ['connect', activeCluster],
     queryFn: ({ signal }) => api.connect(signal),
@@ -137,6 +138,31 @@ export function ControlConsole({
   // 未安装 JIT：控件停在原生，启动也按原生执行。
   const vm: Vm = jitInstalled ? requestedVm : 'puc'
   const uptime = formatUptime(state.data?.uptime_s ?? 0)
+  const runId = state.data?.run_id ?? 0
+  const metrics = useMetricsQuery(600, runId, running)
+  const system = useQuery({
+    queryKey: ['system'],
+    queryFn: ({ signal }) => api.system(signal),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+  const samples = metrics.data?.samples
+  const latestSample = samples && samples.length > 0 ? samples[samples.length - 1] : null
+  const memTotalKb = system.data?.mem_total_kb ?? 0
+  const runningShards = Object.keys(state.data?.pids ?? {})
+
+  /** 运行中 shard 取最新一条指标样本；未运行 / 无样本按 0 处理。 */
+  function shardMemory(name: string) {
+    if (!running || !state.data?.pids?.[name]) return { kb: 0, mb: 0, percent: 0 }
+    const sample = latestSample?.shards?.find((item) => item.name === name)
+    const kb = sample?.rss_kb ?? 0
+    return {
+      kb,
+      mb: kb / 1024,
+      percent: memTotalKb > 0 ? (kb / memTotalKb) * 100 : 0,
+    }
+  }
 
   useEffect(() => {
     if (install.isSuccess && !jitInstalled && configuredVm === 'jit' && !jitMissingNotified.current) {
@@ -156,8 +182,9 @@ export function ControlConsole({
     await queryClient.invalidateQueries()
   }
 
+  type StartVars = { vm: Vm; shards: string[] }
   const start = useMutation({
-    mutationFn: (selectedVm: Vm) => api.start({ vm: selectedVm, shards: selected }),
+    mutationFn: (vars: StartVars) => api.start({ vm: vars.vm, shards: vars.shards }),
     onSuccess: async (result) => {
       setActionError(null)
       toast.success(`已启动 ${result.cluster}（vm=${result.vm}）`)
@@ -197,11 +224,16 @@ export function ControlConsole({
   }
 
   const stop = useMutation({
-    mutationFn: () => api.stop({ shards: selected, graceful: true, timeout_s: 10 }),
+    mutationFn: () =>
+      api.stop({
+        shards: Object.keys(state.data?.pids ?? {}),
+        graceful: true,
+        timeout_s: 10,
+      }),
     onSuccess: async () => {
       setActionError(null)
       setConfirmStop(false)
-      toast.success('已请求停止选中 shard')
+      toast.success('已请求停止实例')
       await refreshAll()
     },
     onError: (error) => {
@@ -345,36 +377,65 @@ export function ControlConsole({
           </div>
         ) : null}
 
-        <Card padded radius={8} className="flex flex-wrap items-center gap-x-4 gap-y-2 !rounded-lg !px-3 !py-2">
-          <span className="text-xs font-medium tracking-wide text-faint uppercase">Shards</span>
-          {shards.length === 0 ? (
-            <span className="text-xs text-faint">先选择一个存档，才会出现 shard 选项。</span>
-          ) : (
-            <>
-              {shards.map((shard) => (
-                <Checkbox
-                  key={shard.name}
-                  checked={selected.includes(shard.name)}
-                  disabled={shard.is_master || loading}
-                  onChange={() => toggle(shard.name)}
-                  label={
-                    <span className="whitespace-nowrap">
-                      {shard.name}
-                      {shard.is_master ? (
-                        <span className="ml-1 text-xs text-faint">master 必选</span>
-                      ) : null}
-                    </span>
-                  }
-                />
-              ))}
-              <Button size="sm" variant="ghost" disabled={loading} onClick={selectAll} className="ml-auto">
-                全选
-              </Button>
-              <span className="text-xs text-faint">
-                {selected.length}/{shards.length}
-              </span>
-            </>
-          )}
+        <Card padded radius={8} className="!rounded-lg !px-3 !py-2">
+          <div className="flex flex-col gap-2">
+            <span className="text-xs font-medium tracking-wide text-faint uppercase">Shards</span>
+            {shards.length === 0 ? (
+              <span className="text-xs text-faint">先选择一个存档，才会出现 shard 列表。</span>
+            ) : (
+              shards.map((shard) => {
+                const shardRunning = runningShards.includes(shard.name)
+                const memory = shardMemory(shard.name)
+                const percent = Number.isFinite(memory.percent) ? memory.percent : 0
+                const width = Math.min(100, Math.max(0, percent))
+                const inlineDisabled =
+                  !activeCluster || loading || start.isPending || running || shardRunning
+                return (
+                  <div
+                    key={shard.name}
+                    className="flex min-w-0 items-center gap-3 rounded-lg border border-line/70 px-2.5 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate font-mono text-sm text-ink" title={shard.name}>
+                          {shard.name}
+                        </span>
+                        {shard.is_master ? <Badge tone="neutral">master</Badge> : null}
+                      </div>
+                      <div className="mt-1.5 flex min-w-0 items-center gap-2">
+                        <div
+                          className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-hover/70"
+                          role="progressbar"
+                          aria-label={`${shard.name} 内存使用`}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(percent)}
+                        >
+                          <div
+                            className="h-full rounded-full bg-accent"
+                            style={{ width: `${width}%` }}
+                          />
+                        </div>
+                        <span className="tnum shrink-0 text-xs text-faint">
+                          {memory.kb > 0 ? memory.mb.toFixed(1) : '0'} MB ·{' '}
+                          {memory.kb > 0 ? percent.toFixed(1) : '0'}%
+                        </span>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={inlineDisabled}
+                      onClick={() => start.mutate({ vm, shards: [shard.name] })}
+                      className="min-w-[60px]"
+                    >
+                      {shardRunning ? '运行中' : '启动'}
+                    </Button>
+                  </div>
+                )
+              })
+            )}
+          </div>
         </Card>
 
         {state.isPending ? <LoadingBlock label="读取实例状态…" /> : null}
@@ -397,19 +458,16 @@ export function ControlConsole({
         {!activeCluster && !loading ? (
           <span className="text-xs text-faint">启动按钮已禁用：先选择存档。</span>
         ) : null}
-        {activeCluster && selected.length === 0 ? (
-          <span className="text-xs text-faint">至少选择一个 shard。</span>
-        ) : null}
         <div className="ml-auto shrink-0">
           <StartGlow active={running && effects.motionEnabled}>
             <Button
               variant={running ? 'danger' : 'primary'}
               icon={running ? <StopIcon size={13} /> : <PlayIcon size={13} />}
               loading={running ? stop.isPending : start.isPending}
-              disabled={!running && (!activeCluster || selected.length === 0 || loading)}
+              disabled={!running && (!activeCluster || shards.length === 0 || loading)}
               onClick={() => {
                 if (running) setConfirmStop(true)
-                else start.mutate(vm)
+                else start.mutate({ vm, shards: shards.map((shard) => shard.name) })
               }}
               className="min-w-[190px]"
             >
@@ -420,7 +478,7 @@ export function ControlConsole({
                   <span>停止</span>
                 </span>
               ) : (
-                '启动'
+                '一键启动全部'
               )}
             </Button>
           </StartGlow>
@@ -508,7 +566,7 @@ export function ControlConsole({
           当前实例：<span className="font-mono text-ink">{state.data?.cluster ?? '—'}</span>
         </p>
         <p className="mt-1 text-sm text-muted">
-          将停止：<span className="font-mono text-ink">{selected.join(', ') || '—'}</span>
+          将停止：<span className="font-mono text-ink">{runningShards.join(', ') || '—'}</span>
         </p>
       </Dialog>
       </Card>
