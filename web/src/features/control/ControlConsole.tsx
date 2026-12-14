@@ -151,6 +151,10 @@ export function ControlConsole({
   const latestSample = samples && samples.length > 0 ? samples[samples.length - 1] : null
   const memTotalKb = system.data?.mem_total_kb ?? 0
   const runningShards = Object.keys(state.data?.pids ?? {})
+  // master 未运行时其它 shard 不能单独启动；master 运行中时可向当前实例追加。
+  const masterRunning = shards.some(
+    (shard) => shard.is_master && runningShards.includes(shard.name),
+  )
 
   /** 运行中 shard 取最新一条指标样本；未运行 / 无样本按 0 处理。 */
   function shardMemory(name: string) {
@@ -241,6 +245,18 @@ export function ControlConsole({
       setConfirmStop(false)
     },
   })
+
+  const stopShard = useMutation({
+    mutationFn: (shard: string) =>
+      api.stop({ shards: [shard], graceful: true, timeout_s: 10 }),
+    onSuccess: async (_result, shard) => {
+      setActionError(null)
+      toast.success(`已请求停止 ${shard}`)
+      await refreshAll()
+    },
+    onError: (error) => setActionError(describeError(error)),
+  })
+  const busy = start.isPending || stop.isPending || stopShard.isPending
 
   const apply = useMutation({
     mutationFn: (cluster: string) => api.applySave(cluster),
@@ -388,8 +404,12 @@ export function ControlConsole({
                 const memory = shardMemory(shard.name)
                 const percent = Number.isFinite(memory.percent) ? memory.percent : 0
                 const width = Math.min(100, Math.max(0, percent))
-                const inlineDisabled =
-                  !activeCluster || loading || start.isPending || running || shardRunning
+                const baseDisabled = !activeCluster || loading || busy
+                const inlineDisabled = shardRunning
+                  ? baseDisabled
+                  : shard.is_master
+                    ? baseDisabled || running
+                    : baseDisabled || !masterRunning
                 return (
                   <div
                     key={shard.name}
@@ -426,10 +446,17 @@ export function ControlConsole({
                       size="sm"
                       variant="secondary"
                       disabled={inlineDisabled}
-                      onClick={() => start.mutate({ vm, shards: [shard.name] })}
+                      onClick={() => {
+                        if (shardRunning) {
+                          if (shard.is_master) setConfirmStop(true)
+                          else stopShard.mutate(shard.name)
+                        } else {
+                          start.mutate({ vm, shards: [shard.name] })
+                        }
+                      }}
                       className="min-w-[60px]"
                     >
-                      {shardRunning ? '运行中' : '启动'}
+                      {shardRunning ? '停止' : '启动'}
                     </Button>
                   </div>
                 )
@@ -464,7 +491,7 @@ export function ControlConsole({
               variant={running ? 'danger' : 'primary'}
               icon={running ? <StopIcon size={13} /> : <PlayIcon size={13} />}
               loading={running ? stop.isPending : start.isPending}
-              disabled={!running && (!activeCluster || shards.length === 0 || loading)}
+              disabled={busy || (!running && (!activeCluster || shards.length === 0 || loading))}
               onClick={() => {
                 if (running) setConfirmStop(true)
                 else start.mutate({ vm, shards: shards.map((shard) => shard.name) })
@@ -478,7 +505,7 @@ export function ControlConsole({
                   <span>停止</span>
                 </span>
               ) : (
-                '一键启动全部'
+                '启动全部世界'
               )}
             </Button>
           </StartGlow>
