@@ -5,6 +5,7 @@ import { describeError } from '../../lib/api/client'
 import type {
   JsonValue,
   ModQueueAction,
+  ModQueueResponse,
   SaveMod,
   SaveModsResponse,
 } from '../../lib/api/types'
@@ -23,7 +24,12 @@ import {
   SettingsIcon,
   XIcon,
 } from '../../components/icons'
-import { queueEntryFor, useModQueue, type ModQueueEntry } from '../../lib/useModQueue'
+import {
+  queueEntryFor,
+  useModQueue,
+  withOptimisticEnqueue,
+  type ModQueueEntry,
+} from '../../lib/useModQueue'
 import {
   buildSaveModBody,
   filterModOptions,
@@ -58,20 +64,35 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
     queryFn: ({ signal }) => api.saveMods(cluster, signal),
   })
   const list = normalizeMods(mods.data)
+  const downloadIds = list.filter((mod) => mod.installed === false).map((mod) => mod.id)
+  const updateIds = list.filter((mod) => mod.installed !== false).map((mod) => mod.id)
   const inconsistent = mods.data?.inconsistent === true
   const enqueue = useMutation({
-    mutationFn: (action: ModQueueAction) => api.enqueueMods({ action, all: true }),
-    onSuccess: (response, action) => {
+    mutationFn: ({ action, ids }: { action: ModQueueAction; ids: string[] }) =>
+      api.enqueueMods({ action, ids }),
+    onSuccess: (response, { action, ids }) => {
       setMenuOpen(false)
       toast.success(
         action === 'download'
           ? `已开始下载 ${response.queued} 个模组`
           : `已开始更新 ${response.queued} 个模组`,
       )
+      queryClient.setQueryData<ModQueueResponse>(['mod-queue'], (old) =>
+        withOptimisticEnqueue(old, action, ids, response.queued),
+      )
       void queryClient.invalidateQueries({ queryKey: ['mod-queue'] })
     },
     onError: (error) => toast.error(describeError(error)),
   })
+  const queueActiveAction: ModQueueAction | null =
+    (enqueue.isPending && enqueue.variables ? enqueue.variables.action : null) ??
+    (queue.data?.running?.action === 'download' ||
+    queue.data?.pending.some((task) => task.action === 'download')
+      ? 'download'
+      : queue.data?.running?.action === 'update' ||
+          queue.data?.pending.some((task) => task.action === 'update')
+        ? 'update'
+        : null)
 
   useEffect(() => {
     if (!menuOpen) return undefined
@@ -132,7 +153,7 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
                 size="sm"
                 variant="secondary"
                 icon={<DownloadIcon size={13} />}
-                loading={enqueue.isPending}
+                loading={queueActiveAction !== null}
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
                 onClick={() => {
@@ -153,8 +174,14 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
                   }
                 }}
               >
-                批量操作
-                <ChevronDownIcon size={12} className="text-faint" />
+                {queueActiveAction === 'download'
+                  ? '下载中'
+                  : queueActiveAction === 'update'
+                    ? '更新中'
+                    : '批量操作'}
+                {queueActiveAction === null ? (
+                  <ChevronDownIcon size={12} className="text-faint" />
+                ) : null}
               </Button>
               {menuOpen ? (
                 <div
@@ -168,9 +195,12 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
                     }}
                     type="button"
                     role="menuitem"
-                    disabled={enqueue.isPending}
+                    disabled={queueActiveAction !== null || downloadIds.length === 0}
                     className="block w-full rounded-md px-3 py-1.5 text-left text-sm text-ink transition-colors hover:enabled:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
-                    onClick={() => enqueue.mutate('download')}
+                    onClick={() => {
+                      if (queueActiveAction !== null || downloadIds.length === 0) return
+                      enqueue.mutate({ action: 'download', ids: downloadIds })
+                    }}
                   >
                     下载全部
                   </button>
@@ -180,9 +210,12 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
                     }}
                     type="button"
                     role="menuitem"
-                    disabled={enqueue.isPending}
+                    disabled={queueActiveAction !== null || updateIds.length === 0}
                     className="block w-full rounded-md px-3 py-1.5 text-left text-sm text-ink transition-colors hover:enabled:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
-                    onClick={() => enqueue.mutate('update')}
+                    onClick={() => {
+                      if (queueActiveAction !== null || updateIds.length === 0) return
+                      enqueue.mutate({ action: 'update', ids: updateIds })
+                    }}
                   >
                     更新全部
                   </button>
@@ -235,6 +268,7 @@ function ModRow({
   queueEntry: ModQueueEntry | null
   onSaved: () => void
 }) {
+  const queryClient = useQueryClient()
   const installed = mod.installed !== false
   const options = useMemo(() => normalizeModOptions(mod), [mod])
   const [enabled, setEnabled] = useState(mod.enabled)
@@ -296,17 +330,30 @@ function ModRow({
 
   const download = useMutation({
     mutationFn: () => api.enqueueMods({ action: 'download', ids: [mod.id] }),
+    onSuccess: (response) => {
+      queryClient.setQueryData<ModQueueResponse>(['mod-queue'], (old) =>
+        withOptimisticEnqueue(old, 'download', [mod.id], response.queued),
+      )
+      void queryClient.invalidateQueries({ queryKey: ['mod-queue'] })
+    },
     onError: (downloadError) => toast.error(describeError(downloadError)),
   })
 
   const update = useMutation({
     mutationFn: () => api.enqueueMods({ action: 'update', ids: [mod.id] }),
+    onSuccess: (response) => {
+      queryClient.setQueryData<ModQueueResponse>(['mod-queue'], (old) =>
+        withOptimisticEnqueue(old, 'update', [mod.id], response.queued),
+      )
+      void queryClient.invalidateQueries({ queryKey: ['mod-queue'] })
+    },
     onError: (updateError) => toast.error(describeError(updateError)),
   })
 
   const running = queueEntry?.state === 'running'
   const pending = queueEntry?.state === 'pending'
   const percent = running ? queueEntry.percent : null
+  const queuedAction = queueEntry?.action
   const progress =
     percent !== null && percent !== undefined
       ? `linear-gradient(to right, color-mix(in srgb, var(--accent) 12%, transparent) ${percent}%, transparent ${percent}%)`
@@ -361,11 +408,19 @@ function ModRow({
               size="sm"
               variant="secondary"
               icon={<DownloadIcon size={13} />}
-              loading={running && queueEntry?.action === 'update' && percent === null}
-              disabled={pending || (running && queueEntry?.action === 'update')}
+              loading={
+                update.isPending ||
+                (pending && queuedAction === 'update') ||
+                (running && queuedAction === 'update' && percent === null)
+              }
+              disabled={
+                update.isPending ||
+                pending ||
+                (running && queuedAction === 'update')
+              }
               onClick={() => update.mutate()}
             >
-              {queueEntry?.action === 'update' ? actionLabel('更新') : '更新'}
+              {queuedAction === 'update' ? actionLabel('更新') : '更新'}
             </Button>
           </>
         ) : (
@@ -375,12 +430,17 @@ function ModRow({
             icon={<DownloadIcon size={13} />}
             loading={
               download.isPending ||
-              (running && queueEntry?.action === 'download' && percent === null)
+              (pending && queuedAction === 'download') ||
+              (running && queuedAction === 'download' && percent === null)
             }
-            disabled={pending || (running && queueEntry?.action === 'download')}
+            disabled={
+              download.isPending ||
+              pending ||
+              (running && queuedAction === 'download')
+            }
             onClick={() => download.mutate()}
           >
-            {queueEntry?.action === 'download' ? actionLabel('下载') : '下载'}
+            {queuedAction === 'download' ? actionLabel('下载') : '下载'}
           </Button>
         )}
       </div>

@@ -23,9 +23,9 @@ import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { api } from '../lib/api/endpoints'
 import { describeError } from '../lib/api/client'
-import type { ModRecord } from '../lib/api/types'
+import type { ModQueueResponse, ModRecord } from '../lib/api/types'
 import { downloadMod } from '../lib/modDownloads'
-import { queueEntryFor, useModQueue } from '../lib/useModQueue'
+import { queueEntryFor, useModQueue, withOptimisticEnqueue } from '../lib/useModQueue'
 import { useDebouncedValue } from '../lib/useDebouncedValue'
 import { cn, formatKB } from '../lib/format'
 import SwipeRow from '../components/rb/SwipeRow/SwipeRow'
@@ -105,8 +105,21 @@ export function ModsPage() {
 
   const enqueue = useMutation({
     mutationFn: (body: Parameters<typeof api.enqueueMods>[0]) => api.enqueueMods(body),
+    onSuccess: (response, body) => {
+      if ('ids' in body) {
+        queryClient.setQueryData<ModQueueResponse>(['mod-queue'], (old) =>
+          withOptimisticEnqueue(old, body.action, body.ids, response.queued),
+        )
+      }
+      void queryClient.invalidateQueries({ queryKey: ['mod-queue'] })
+    },
     onError: (error) => toast.error(`操作失败：${describeError(error)}`),
   })
+
+  function isDownloadInFlight(id: string) {
+    if (!enqueue.isPending || !enqueue.variables) return false
+    return 'ids' in enqueue.variables && enqueue.variables.ids.includes(id)
+  }
 
   function submitAdd() {
     setAddError(null)
@@ -255,6 +268,9 @@ export function ModsPage() {
                       const entry = queueEntryFor(queue.data, mod.id)
                       const percent = entry?.state === 'running' ? entry.percent : null
                       const running = entry?.state === 'running'
+                      const pending = entry?.state === 'pending'
+                      const downloading = entry?.action === 'download'
+                      const inFlight = isDownloadInFlight(mod.id)
                       return (
                       <tr
                         key={mod.id}
@@ -283,11 +299,17 @@ export function ModsPage() {
                               size="sm"
                               variant="secondary"
                               icon={<DownloadIcon size={13} />}
-                              loading={running && entry?.action === 'download' && percent === null}
+                              loading={
+                                !mod.installed &&
+                                (inFlight ||
+                                  (pending && downloading) ||
+                                  (running && downloading && percent === null))
+                              }
                               disabled={
                                 mod.installed ||
-                                (entry !== null && entry.state === 'pending') ||
-                                (running && entry?.action === 'download')
+                                inFlight ||
+                                pending ||
+                                (running && downloading)
                               }
                               onClick={() =>
                                 enqueue.mutate({ action: 'download', ids: [mod.id] })
@@ -295,11 +317,11 @@ export function ModsPage() {
                             >
                               {mod.installed
                                 ? '已下载'
-                                : running && entry?.action === 'download'
+                                : running && downloading
                                   ? percent === null
                                     ? '下载…'
                                     : `下载 ${Math.round(percent)}%`
-                                  : entry?.state === 'pending'
+                                  : pending
                                     ? '等待中'
                                     : '下载'}
                             </Button>

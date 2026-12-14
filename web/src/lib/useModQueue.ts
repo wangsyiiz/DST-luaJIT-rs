@@ -48,16 +48,42 @@ export function queueEntryFor(
   id: string,
 ): ModQueueEntry | null {
   if (!queue) return null
-  if (queue.running?.id === id) {
+  const target = normalizeQueueId(id)
+  if (queue.running && normalizeQueueId(queue.running.id) === target) {
     return {
       action: queue.running.action,
       state: 'running',
       percent: queue.running.percent,
     }
   }
-  const pending = queue.pending.find((item) => item.id === id)
+  const pending = queue.pending.find((item) => normalizeQueueId(item.id) === target)
   if (pending) {
     return { action: pending.action, state: 'pending', percent: null }
   }
   return null
+}
+
+/** 入队成功后立刻把任务并入本地队列快照，等待 `/api/mods/queue` 刷新确认。 */
+export function withOptimisticEnqueue(
+  queue: ModQueueResponse | undefined,
+  action: ModQueueAction,
+  ids: string[],
+  queued: number,
+): ModQueueResponse | undefined {
+  if (!queue || queued <= 0) return queue
+  const active = new Set<string>()
+  if (queue.running) active.add(normalizeQueueId(queue.running.id))
+  for (const item of queue.pending) active.add(normalizeQueueId(item.id))
+  const added = ids
+    .map(normalizeQueueId)
+    .filter((id) => !active.has(id))
+    .slice(0, queued)
+    .map((id) => ({ id, action }))
+  if (added.length === 0) return queue
+  return { ...queue, pending: [...queue.pending, ...added] }
+}
+
+/** 存档 modoverrides 用 `workshop-<id>`，服务端队列统一存归一化后的数字 id。 */
+function normalizeQueueId(id: string): string {
+  return id.startsWith('workshop-') ? id.slice('workshop-'.length) : id
 }
