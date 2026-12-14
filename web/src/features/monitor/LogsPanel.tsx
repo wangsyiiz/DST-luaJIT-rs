@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useLogsQuery, useStateQuery } from '../../app/queries'
 import { RefreshIcon, TerminalIcon } from '../../components/icons'
 import { IconButton } from '../../components/ui/Button'
@@ -12,6 +12,7 @@ import { describeError } from '../../lib/api/client'
 import { cn } from '../../lib/format'
 import { CommandBar } from './CommandBar'
 import { formatLogLine, type ParsedLogLine } from './logFormat'
+import { useVirtualLogRows } from './useVirtualLog'
 import { useShardSelection } from '../control/shard-selection-context'
 import { useEffects } from '../../app/effects'
 
@@ -135,7 +136,8 @@ export function LogsPanel({
     setLogWindow({ shard, lines, appendFrom })
   }
   const animatedFrom = effects.motionEnabled ? logWindow.appendFrom : lines.length
-  const keys = lineKeys(lines)
+  const keys = useMemo(() => lineKeys(lines), [lines])
+  const virtual = useVirtualLogRows({ keys, lines, follow, scrollRef: bodyRef })
 
   return (
     <Card
@@ -229,10 +231,31 @@ export function LogsPanel({
             </div>
           </div>
         ) : (
-          <div className="min-w-max py-1">
-            {lines.map((line, index) => (
-              <LogRow key={keys[index]} index={index} line={line} animate={index >= animatedFrom} />
-            ))}
+          <div
+            ref={virtual.contentRef}
+            className="relative py-1"
+            style={{
+              height: virtual.totalHeight + 8,
+              width: virtual.contentWidth > 0 ? virtual.contentWidth : undefined,
+              minWidth: '100%',
+            }}
+          >
+            {Array.from({ length: Math.max(0, virtual.end - virtual.start) }, (_, offset) => {
+              const index = virtual.start + offset
+              return (
+                <div
+                  key={keys[index]}
+                  data-log-key={keys[index]}
+                  style={{ position: 'absolute', left: 0, right: 0, top: virtual.offsets[index] + 4 }}
+                >
+                  <LogRow
+                    index={index}
+                    line={lines[index]}
+                    animate={index >= animatedFrom}
+                  />
+                </div>
+              )
+            })}
           </div>
         )}
       </div>
@@ -242,7 +265,7 @@ export function LogsPanel({
   )
 }
 
-function LogRow({
+const LogRow = memo(function LogRow({
   index,
   line,
   animate,
@@ -265,7 +288,7 @@ function LogRow({
       )}
     </div>
   )
-}
+})
 
 function FormattedLine({ parsed }: { parsed: ParsedLogLine }) {
   return (
