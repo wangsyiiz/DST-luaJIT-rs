@@ -3966,3 +3966,129 @@ fn mod_queue_pending_survives_restart() {
         "{done}"
     );
 }
+
+fn mod_updates_fake_dstjit(root: &Path) -> PathBuf {
+    let path = root.join("mod-updates-fake-dstjit");
+    let body = r#"if [ "$1" = "mod" ] && [ "$2" = "check-updates" ]; then
+  echo "check" >> "$CHECK_LOG"
+  state="$(cat "$UPDATES_STATE" 2>/dev/null || echo true)"
+  if [ "$state" = "fail" ]; then
+    echo "dstjit: Steam API 请求失败（exit=28: timeout）" >&2
+    exit 3
+  fi
+  printf '{"mods":[{"id":"12345","installed_manifest":"111","latest_manifest":"222","latest_time_updated":200,"update_available":%s}],"checked_at":1}\n' "$state"
+  exit 0
+fi
+if [ "$1" = "mod" ] && { [ "$2" = "update" ] || [ "$2" = "add" ]; }; then
+  id="$3"
+  echo "false" > "$UPDATES_STATE"
+  printf '{"event":"start","id":"%s"}\n' "$id"
+  printf '{"event":"done","id":"%s","files":1,"size_kb":1}\n' "$id"
+  exit 0
+fi
+if [ "$1" = "mod" ] && [ "$2" = "list" ]; then
+  printf '{"mods":[],"setup":[]}\n'
+  exit 0
+fi
+exit 0
+"#;
+    write_executable(&path, body);
+    path
+}
+
+fn check_count(path: &Path) -> usize {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count()
+}
+
+#[test]
+fn mod_updates_endpoint_caches_refreshes_and_reports_cli_failures() {
+    let fixture = Fixture::new("mod-updates-cache");
+    let fake = mod_updates_fake_dstjit(&fixture.root);
+    let check_log = fixture.root.join("check.log");
+    let state = fixture.root.join("updates-state");
+    fs::write(&state, "true").unwrap();
+    let serve = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[
+            ("DSTJIT_BIN", fake.to_str().unwrap()),
+            ("CHECK_LOG", check_log.to_str().unwrap()),
+            ("UPDATES_STATE", state.to_str().unwrap()),
+        ],
+    );
+
+    let path = format!("/api/saves/{CLUSTER}/mod-updates");
+    let (status, body) = serve.http("GET", &path, None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["mods"][0]["id"], "12345");
+    assert_eq!(value["mods"][0]["update_available"], true);
+    assert_eq!(check_count(&check_log), 1);
+
+    let (status, _) = serve.http("GET", &path, None);
+    assert_eq!(status, 200);
+    assert_eq!(check_count(&check_log), 1, "second call should hit cache");
+
+    let (status, _) = serve.http("GET", &format!("{path}?refresh=1"), None);
+    assert_eq!(status, 200);
+    assert_eq!(check_count(&check_log), 2, "refresh=1 should re-run CLI");
+
+    fs::write(&state, "fail").unwrap();
+    let (status, body) = serve.http("GET", &format!("{path}?refresh=1"), None);
+    assert_eq!(status, 500, "{body}");
+    let value = json_body(&body);
+    assert!(
+        value["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("Steam API 请求失败")),
+        "{value}"
+    );
+}
+
+#[test]
+fn mod_updates_cache_is_invalidated_after_queue_update_success() {
+    let fixture = Fixture::new("mod-updates-invalidate");
+    let fake = mod_updates_fake_dstjit(&fixture.root);
+    let check_log = fixture.root.join("check.log");
+    let state = fixture.root.join("updates-state");
+    fs::write(&state, "true").unwrap();
+    let serve = Serve::spawn_env(
+        &fixture.server(),
+        &fixture.saves_root(),
+        &[],
+        &[
+            ("DSTJIT_BIN", fake.to_str().unwrap()),
+            ("CHECK_LOG", check_log.to_str().unwrap()),
+            ("UPDATES_STATE", state.to_str().unwrap()),
+        ],
+    );
+
+    let path = format!("/api/saves/{CLUSTER}/mod-updates");
+    let (status, body) = serve.http("GET", &path, None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["mods"][0]["update_available"], true);
+    assert_eq!(check_count(&check_log), 1);
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/mods/queue",
+        Some(r#"{"action":"update","ids":["12345"]}"#),
+    );
+    assert_eq!(status, 202, "{body}");
+    wait_for_json(
+        &serve,
+        "/api/mods/queue",
+        Duration::from_secs(10),
+        |value| value["stats"]["done"].as_u64() == Some(1),
+    );
+
+    let (status, body) = serve.http("GET", &path, None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(check_count(&check_log), 2, "cache must be invalidated");
+    assert_eq!(json_body(&body)["mods"][0]["update_available"], false);
+}

@@ -133,7 +133,12 @@ fn run_add_inner(modid: &str, opts: &AddOptions) -> Result<AddReport, CliError> 
         None
     };
 
-    let source = find_local_content(&dir, modid);
+    // `mod update` 必须重新问 steamcmd 拿最新版本，不能回落到旧本地缓存。
+    let source = if opts.validate {
+        None
+    } else {
+        find_local_content(&dir, modid)
+    };
     let mut download = "none";
     let mut download_staging: Option<PathBuf> = None;
     let installed = if let Some(source) = source {
@@ -165,6 +170,7 @@ fn run_add_inner(modid: &str, opts: &AddOptions) -> Result<AddReport, CliError> 
             emit_event(json!({ "event": "staged" }));
         }
         install_content(&source, &mods.join(modid), modid)?;
+        sync_downloaded_acf(&dir, &staging, modid, &log);
         download_staging = Some(staging);
         true
     } else {
@@ -260,6 +266,73 @@ fn run_add_inner(modid: &str, opts: &AddOptions) -> Result<AddReport, CliError> 
 
 fn emit_event(event: Value) {
     println!("{event}");
+}
+
+/// 把 steamcmd 在暂存目录写下的 `appworkshop_322330.acf` 条目同步回服务器：
+/// 始终写入 `<dir>/steamapps/workshop/appworkshop_322330.acf`，并镜像到
+/// `<dir>/ugc_mods/*/*/appworkshop_322330.acf` 中已经登记该 mod 的清单。
+fn sync_downloaded_acf(dir: &Path, staging: &Path, modid: &str, log: &CliLog) {
+    let source = staging.join("steamapps/workshop/appworkshop_322330.acf");
+    if !source.is_file() {
+        log.line(
+            "WARN",
+            "mod",
+            "MOD_ACF_MISSING",
+            &format!("staging={} modid={modid}", source.display()),
+        );
+        return;
+    }
+    let central = dir.join("steamapps/workshop/appworkshop_322330.acf");
+    match crate::acf::merge_workshop_item(&source, &central, modid) {
+        Ok(true) => log.line(
+            "INFO",
+            "mod",
+            "MOD_ACF_SYNC",
+            &format!("path={} modid={modid}", central.display()),
+        ),
+        Ok(false) => log.line(
+            "WARN",
+            "mod",
+            "MOD_ACF_MISS",
+            &format!("source={} modid={modid}", source.display()),
+        ),
+        Err(error) => log.line(
+            "WARN",
+            "mod",
+            "MOD_ACF_SYNC_FAIL",
+            &format!("path={} modid={modid} err={error}", central.display()),
+        ),
+    }
+    let ugc_root = dir.join("ugc_mods");
+    let Ok(clusters) = fs::read_dir(&ugc_root) else {
+        return;
+    };
+    for cluster in clusters.flatten() {
+        let Ok(shards) = fs::read_dir(cluster.path()) else {
+            continue;
+        };
+        for shard in shards.flatten() {
+            let dest = shard.path().join("appworkshop_322330.acf");
+            if !dest.is_file() || !crate::acf::has_workshop_item(&dest, modid) {
+                continue;
+            }
+            match crate::acf::merge_workshop_item(&source, &dest, modid) {
+                Ok(true) => log.line(
+                    "INFO",
+                    "mod",
+                    "MOD_ACF_SYNC",
+                    &format!("path={} modid={modid}", dest.display()),
+                ),
+                Ok(false) => {}
+                Err(error) => log.line(
+                    "WARN",
+                    "mod",
+                    "MOD_ACF_SYNC_FAIL",
+                    &format!("path={} modid={modid} err={error}", dest.display()),
+                ),
+            }
+        }
+    }
 }
 
 pub fn run_list(opts: ListOptions) -> Result<(), CliError> {

@@ -1,10 +1,13 @@
 //! 15c：mod add/list/remove/search。
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const CLUSTER: &str = "MyCluster";
 const SHARDS: [(&str, bool); 3] = [("Master", true), ("Caves", false), ("CustomWorld", false)];
@@ -834,4 +837,236 @@ printf 'name = "No Total"\n' > "$dir/steamapps/workshop/content/322330/$id/modin
     assert_eq!(progress["percent"], serde_json::Value::Null);
     assert_eq!(progress["bytes"], 1234);
     assert_eq!(progress["total"], serde_json::Value::Null);
+}
+
+fn write_workshop_acf(path: &Path, entries: &[(&str, &str, u64)]) {
+    let mut body = String::from("\"AppWorkshop\"\n{\n\t\"appid\"\t\t\"322330\"\n\t\"WorkshopItemsInstalled\"\n\t{\n");
+    for (id, manifest, timeupdated) in entries {
+        body.push_str(&format!(
+            "\t\t\"{id}\"\n\t\t{{\n\t\t\t\"size\"\t\t\"1\"\n\t\t\t\"timeupdated\"\t\t\"{timeupdated}\"\n\t\t\t\"manifest\"\t\t\"{manifest}\"\n\t\t}}\n"
+        ));
+    }
+    body.push_str("\t}\n}\n");
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, body).unwrap();
+}
+
+fn steam_server(responses: Vec<String>, delay_ms: u64) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        for body in responses {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut request = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        request.extend_from_slice(&buf[..count]);
+                        if let Some(pos) = request.windows(4).position(|window| window == b"\r\n\r\n")
+                        {
+                            let head = String::from_utf8_lossy(&request[..pos]).to_ascii_lowercase();
+                            let length = head
+                                .lines()
+                                .find_map(|line| line.strip_prefix("content-length:"))
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            if request.len() >= pos + 4 + length {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            if delay_ms > 0 {
+                thread::sleep(Duration::from_millis(delay_ms));
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (format!("http://{addr}/"), handle)
+}
+
+fn steam_details(id: &str, manifest: &str, time_updated: u64) -> String {
+    format!(
+        r#"{{"response":{{"result":1,"resultcount":1,"publishedfiledetails":[{{"publishedfileid":"{id}","result":1,"hcontent_file":"{manifest}","time_updated":{time_updated}}}]}}}}"#
+    )
+}
+
+#[test]
+fn check_updates_compares_local_manifest_and_falls_back_to_timestamp() {
+    let temp = TempDir::new("checkupdates");
+    let server = fixture(&temp);
+    let master_acf = server.join("ugc_mods/MyCluster/Master/appworkshop_322330.acf");
+    let caves_acf = server.join("ugc_mods/MyCluster/Caves/appworkshop_322330.acf");
+    write_workshop_acf(&master_acf, &[(MODID, "111", 100)]);
+    write_workshop_acf(&caves_acf, &[(MODID, "000", 50)]);
+    write_workshop_acf(
+        &server.join("steamapps/workshop/appworkshop_322330.acf"),
+        &[(MODID, "111", 100)],
+    );
+
+    let (url, handle) = steam_server(
+        vec![
+            steam_details(MODID, "222", 200),
+            steam_details(MODID, "222", 200),
+            steam_details(MODID, "", 300),
+        ],
+        0,
+    );
+    let run_check = |cluster: &str| {
+        dstjit_env(
+            &[
+                "mod",
+                "check-updates",
+                "--dir",
+                server.to_str().unwrap(),
+                "--cluster",
+                cluster,
+                "--json",
+            ],
+            &[("DSTJIT_STEAM_DETAILS_URL", &url)],
+        )
+    };
+
+    let out = run_check("MyCluster");
+    assert_eq!(code(&out), 0, "stdout={}\nstderr={}", stdout(&out), stderr(&out));
+    let value: serde_json::Value = serde_json::from_str(stdout(&out).trim()).unwrap();
+    assert!(value["checked_at"].as_u64().is_some(), "value={value}");
+    let mods = value["mods"].as_array().unwrap();
+    assert_eq!(mods.len(), 1, "value={value}");
+    assert_eq!(mods[0]["id"], MODID);
+    assert_eq!(mods[0]["installed_manifest"], "111");
+    assert_eq!(mods[0]["latest_manifest"], "222");
+    assert_eq!(mods[0]["latest_time_updated"], 200);
+    assert_eq!(mods[0]["update_available"], true);
+
+    write_workshop_acf(&master_acf, &[(MODID, "222", 200)]);
+    let out = run_check("MyCluster");
+    assert_eq!(code(&out), 0, "stderr={}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_str(stdout(&out).trim()).unwrap();
+    assert_eq!(value["mods"][0]["update_available"], false, "value={value}");
+
+    // 远端没有 hcontent_file（legacy）时退回 time_updated > timeupdated。
+    write_workshop_acf(&master_acf, &[(MODID, "-1", 200)]);
+    let out = run_check("MyCluster");
+    assert_eq!(code(&out), 0, "stderr={}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_str(stdout(&out).trim()).unwrap();
+    assert_eq!(value["mods"][0]["update_available"], true, "value={value}");
+    let _ = handle.join();
+}
+
+#[test]
+fn check_updates_reports_network_errors_and_missing_dir() {
+    let temp = TempDir::new("checkerr");
+    let server = fixture(&temp);
+    write_workshop_acf(
+        &server.join("ugc_mods/MyCluster/Master/appworkshop_322330.acf"),
+        &[(MODID, "111", 100)],
+    );
+    let (url, handle) = steam_server(vec![steam_details(MODID, "222", 200)], 800);
+    let out = dstjit_env(
+        &[
+            "mod",
+            "check-updates",
+            "--dir",
+            server.to_str().unwrap(),
+            "--cluster",
+            "MyCluster",
+            "--json",
+        ],
+        &[
+            ("DSTJIT_STEAM_DETAILS_URL", &url),
+            ("DSTJIT_STEAM_TIMEOUT_MS", "200"),
+        ],
+    );
+    assert_eq!(code(&out), 3, "stdout={}\nstderr={}", stdout(&out), stderr(&out));
+    assert!(
+        stderr(&out).contains("Steam API"),
+        "stderr={}",
+        stderr(&out)
+    );
+    let _ = handle.join();
+
+    let missing = temp.0.join("no-such-dir");
+    let out = dstjit(&[
+        "mod",
+        "check-updates",
+        "--dir",
+        missing.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code(&out), 5, "stderr={}", stderr(&out));
+    assert!(!stderr(&out).is_empty(), "stderr should explain failure");
+}
+
+#[test]
+fn update_syncs_downloaded_appworkshop_acf() {
+    let temp = TempDir::new("acfsync");
+    let server = fixture(&temp);
+    let master_acf = server.join("ugc_mods/MyCluster/Master/appworkshop_322330.acf");
+    write_workshop_acf(&master_acf, &[(MODID, "111", 100), ("999", "555", 50)]);
+
+    let fake = temp.0.join("acf-steamcmd");
+    let body = r#"dir=""
+id=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    +force_install_dir) dir="$2"; shift 2 ;;
+    +workshop_download_item) id="$3"; shift 3 ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$dir/steamapps/workshop/content/322330/$id" "$dir/steamapps/workshop"
+printf 'name = "ACF Mod"\n' > "$dir/steamapps/workshop/content/322330/$id/modinfo.lua"
+cat > "$dir/steamapps/workshop/appworkshop_322330.acf" <<EOF
+"AppWorkshop"
+{
+	"appid"		"322330"
+	"WorkshopItemsInstalled"
+	{
+		"$id"
+		{
+			"size"		"42"
+			"timeupdated"		"200"
+			"manifest"		"222"
+		}
+	}
+}
+EOF
+"#;
+    fs::write(&fake, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = dstjit(&[
+        "mod",
+        "update",
+        MODID,
+        "--dir",
+        server.to_str().unwrap(),
+        "--steamcmd",
+        fake.to_str().unwrap(),
+        "--json-events",
+    ]);
+    assert_eq!(code(&out), 0, "stdout={}\nstderr={}", stdout(&out), stderr(&out));
+
+    let central = fs::read_to_string(server.join("steamapps/workshop/appworkshop_322330.acf"))
+        .expect("central acf");
+    assert!(central.contains("\"222\""), "central={central}");
+    assert!(central.contains(&format!("\"{MODID}\"")), "central={central}");
+    let cluster = fs::read_to_string(&master_acf).unwrap();
+    assert!(cluster.contains("\"222\""), "cluster={cluster}");
+    assert!(cluster.contains("\"555\""), "other entries must be kept: {cluster}");
 }

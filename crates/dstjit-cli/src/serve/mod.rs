@@ -20,6 +20,7 @@ mod mod_meta;
 mod mod_options;
 mod modqueue;
 mod mods;
+mod mod_updates;
 mod players;
 mod plugins;
 mod process;

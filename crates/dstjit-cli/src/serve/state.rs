@@ -16,6 +16,7 @@ use crate::serve::doctor::DoctorCache;
 use crate::serve::install::InstallCache;
 use crate::serve::modqueue::ModQueue;
 use crate::serve::mods::ModJobs;
+use crate::serve::mod_updates::ModUpdatesCache;
 use crate::serve::tick::TickStore;
 
 /// `axum` 状态类型。插件 `register` 收到的 Router 也使用它。
@@ -31,6 +32,8 @@ pub struct ConsoleState {
     pub mod_jobs: ModJobs,
     /// 模组下载/更新队列。
     pub queue: Arc<ModQueue>,
+    /// `/api/saves/{cluster}/mod-updates` 的 3600s 缓存。
+    pub mod_updates: Arc<ModUpdatesCache>,
     /// 存档根目录（`Cluster_*` 所在目录）。
     pub saves_root: PathBuf,
     /// 对外公布的连接 IP（可空，空则自动探测）。
@@ -259,8 +262,10 @@ impl ConsoleState {
         tick_history: usize,
         doctor_cache_s: u64,
     ) -> Self {
+        let mod_updates = Arc::new(ModUpdatesCache::new());
         Self {
-            queue: Arc::new(ModQueue::new(&dir)),
+            queue: Arc::new(ModQueue::new(&dir, mod_updates.clone())),
+            mod_updates,
             dir,
             scheduler,
             mod_jobs: ModJobs::new(),

@@ -362,6 +362,19 @@ export type SaveModsResponse = {
   mods?: SaveMod[] | Record<string, Omit<SaveMod, 'id'>>
 }
 
+export type ModUpdateInfo = {
+  id: string
+  installed_manifest: string | null
+  latest_manifest: string | null
+  latest_time_updated: number | null
+  update_available: boolean
+}
+
+export type ModUpdatesResponse = {
+  mods: ModUpdateInfo[]
+  checked_at: number
+}
+
 export type SaveModWriteRequest = {
   enabled?: boolean
   options?: Record<string, JsonValue>
