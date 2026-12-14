@@ -494,7 +494,7 @@ function useChartData(samples: MetricSample[] | undefined, dataKey: 'cpu' | 'rss
           point[item.key] = Math.round((shard.rss_kb / 1024) * 10) / 10
         } else if (item.core !== undefined) {
           const core = shard.cores?.find((entry) => entry.core === item.core)
-          point[item.key] = core ? Math.round(core.cpu_pct * 10) / 10 : null
+          point[item.key] = core ? Math.round(core.cpu_pct * 10) / 10 : 0
         } else {
           point[item.key] = Math.round(shard.cpu_pct * 10) / 10
         }

@@ -23,6 +23,7 @@ pub fn spawn_sampler(state: AppState, generation: u64) {
 fn sampler_loop(state: &AppState, generation: u64) {
     let proc_root = proc_root();
     let mut previous: HashMap<(u32, u32), u64> = HashMap::new();
+    let mut known_cores: HashMap<u32, HashSet<u32>> = HashMap::new();
     let mut last = Instant::now();
     loop {
         thread::sleep(SAMPLE_INTERVAL);
@@ -37,6 +38,7 @@ fn sampler_loop(state: &AppState, generation: u64) {
         pids.sort_by(|left, right| left.0.cmp(&right.0));
         if pids.is_empty() {
             previous.clear();
+            known_cores.clear();
             last = Instant::now();
             continue;
         }
@@ -50,7 +52,14 @@ fn sampler_loop(state: &AppState, generation: u64) {
         let mut seen_pids = HashSet::new();
         for (name, pid) in &pids {
             seen_pids.insert(*pid);
-            let cores = sample_thread_cores(&proc_root, *pid, &mut previous, hz, elapsed);
+            let cores = sample_thread_cores(
+                &proc_root,
+                *pid,
+                &mut previous,
+                &mut known_cores,
+                hz,
+                elapsed,
+            );
             let Some(rss_kb) = read_rss_kb(&proc_root, *pid) else {
                 continue;
             };
@@ -67,6 +76,7 @@ fn sampler_loop(state: &AppState, generation: u64) {
             });
         }
         previous.retain(|(pid, _), _| seen_pids.contains(pid));
+        known_cores.retain(|pid, _| seen_pids.contains(pid));
 
         let cpu_pct = round2(shards.iter().map(|shard| shard.cpu_pct).sum());
         let rss_kb = shards.iter().map(|shard| shard.rss_kb).sum();
@@ -86,6 +96,7 @@ fn sample_thread_cores(
     proc_root: &Path,
     pid: u32,
     previous: &mut HashMap<(u32, u32), u64>,
+    known_cores: &mut HashMap<u32, HashSet<u32>>,
     hz: f64,
     elapsed: f64,
 ) -> Vec<CoreSample> {
@@ -103,10 +114,18 @@ fn sample_thread_cores(
             observed = true;
         }
         previous.insert((pid, tid), ticks);
+        known_cores.entry(pid).or_default().insert(processor);
     }
     previous.retain(|(other, tid), _| *other != pid || seen.contains(tid));
     if !observed {
         return Vec::new();
+    }
+    // 本间隔某个核零 tick 时 by_core 里可能完全没有它；把该 pid 见过的核
+    // 全部补进结果，缺席的核以 0.0 输出，保证前端折线连续。
+    if let Some(known) = known_cores.get(&pid) {
+        for core in known {
+            by_core.entry(*core).or_insert(0);
+        }
     }
     let mut cores: Vec<CoreSample> = by_core
         .into_iter()
@@ -268,11 +287,22 @@ mod tests {
         .unwrap();
 
         let mut previous = HashMap::new();
-        assert!(sample_thread_cores(&temp.0, pid, &mut previous, 100.0, 1.0).is_empty());
+        let mut known_cores = HashMap::new();
+        assert!(
+            sample_thread_cores(&temp.0, pid, &mut previous, &mut known_cores, 100.0, 1.0)
+                .is_empty()
+        );
 
         write_task(&temp.0, pid, 11, 150, 1);
         write_task(&temp.0, pid, 12, 130, 0);
-        let cores = sample_thread_cores(&temp.0, pid, &mut previous, 100.0, 1.0);
+        let cores = sample_thread_cores(
+            &temp.0,
+            pid,
+            &mut previous,
+            &mut known_cores,
+            100.0,
+            1.0,
+        );
         assert_eq!(cores.len(), 2);
         assert_eq!(cores[0].core, 0);
         assert!((cores[0].cpu_pct - 30.0).abs() < 0.01);
@@ -281,6 +311,67 @@ mod tests {
         assert_eq!(read_rss_kb(&temp.0, pid), Some(2048));
         assert_eq!(read_mem_total_kb(&temp.0), 16_384_000);
         assert_eq!(read_cpu_count(&temp.0), 2);
+    }
+
+    #[test]
+    fn idle_core_stays_in_cores_with_zero_pct() {
+        let temp = temp();
+        let pid = 4343;
+        write_task(&temp.0, pid, 21, 100, 1);
+        write_task(&temp.0, pid, 22, 100, 0);
+
+        let mut previous = HashMap::new();
+        let mut known_cores = HashMap::new();
+        assert!(
+            sample_thread_cores(&temp.0, pid, &mut previous, &mut known_cores, 100.0, 1.0)
+                .is_empty()
+        );
+
+        // 核 1 本间隔有 50 tick，核 0 有 30 tick。
+        write_task(&temp.0, pid, 21, 150, 1);
+        write_task(&temp.0, pid, 22, 130, 0);
+        let cores = sample_thread_cores(
+            &temp.0,
+            pid,
+            &mut previous,
+            &mut known_cores,
+            100.0,
+            1.0,
+        );
+        assert_eq!(cores.len(), 2);
+        assert!((cores[1].cpu_pct - 50.0).abs() < 0.01);
+
+        // 线程 21 迁到核 0 且本间隔零 tick：核 1 不在 by_core 里，
+        // 但作为见过的核仍须以 0.0 输出。
+        write_task(&temp.0, pid, 21, 150, 0);
+        let cores = sample_thread_cores(
+            &temp.0,
+            pid,
+            &mut previous,
+            &mut known_cores,
+            100.0,
+            1.0,
+        );
+        assert_eq!(cores.len(), 2);
+        assert_eq!(cores[0].core, 0);
+        assert!((cores[0].cpu_pct - 0.0).abs() < 0.01);
+        assert_eq!(cores[1].core, 1);
+        assert!((cores[1].cpu_pct - 0.0).abs() < 0.01);
+
+        // 再过一帧，核 1 仍以 0.0 连续出现；核 0 恢复有 tick。
+        write_task(&temp.0, pid, 21, 160, 0);
+        let cores = sample_thread_cores(
+            &temp.0,
+            pid,
+            &mut previous,
+            &mut known_cores,
+            100.0,
+            1.0,
+        );
+        assert_eq!(cores.len(), 2);
+        assert!((cores[0].cpu_pct - 10.0).abs() < 0.01);
+        assert_eq!(cores[1].core, 1);
+        assert!((cores[1].cpu_pct - 0.0).abs() < 0.01);
     }
 
     #[test]
