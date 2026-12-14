@@ -393,95 +393,95 @@ export function ControlConsole({
           </div>
         ) : null}
 
-        <Card padded radius={8} className="!rounded-lg !px-3 !py-2">
-          <div className="flex flex-col gap-2">
-            <span className="text-xs font-medium tracking-wide text-faint uppercase">Shards</span>
-            {shards.length === 0 ? (
-              <span className="text-xs text-faint">先选择一个存档，才会出现 shard 列表。</span>
-            ) : (
-              shards.map((shard) => {
-                const shardRunning = runningShards.includes(shard.name)
-                const memory = shardMemory(shard.name)
-                const percent = Number.isFinite(memory.percent) ? memory.percent : 0
-                const width = Math.min(100, Math.max(0, percent))
-                const baseDisabled = !activeCluster || loading || busy
-                const inlineDisabled = shardRunning
-                  ? baseDisabled
-                  : shard.is_master
-                    ? baseDisabled || running
-                    : baseDisabled || !masterRunning
-                return (
-                  <div
-                    key={shard.name}
-                    className="flex min-w-0 items-center gap-3 rounded-lg border border-line/70 px-2.5 py-2"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate font-mono text-sm text-ink" title={shard.name}>
-                          {shard.name}
-                        </span>
-                        {shard.is_master ? <Badge tone="neutral">master</Badge> : null}
-                      </div>
-                      <div className="mt-1.5 flex min-w-0 items-center gap-2">
-                        <div
-                          className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-hover/70"
-                          role="progressbar"
-                          aria-label={`${shard.name} 内存使用`}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={Math.round(percent)}
-                        >
-                          <div
-                            className="h-full rounded-full bg-accent"
-                            style={{ width: `${width}%` }}
-                          />
-                        </div>
-                        <span className="tnum shrink-0 text-xs text-faint">
-                          {memory.kb > 0 ? memory.mb.toFixed(1) : '0'} MB ·{' '}
-                          {memory.kb > 0 ? percent.toFixed(1) : '0'}%
-                        </span>
-                      </div>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={inlineDisabled}
-                      onClick={() => {
-                        if (shardRunning) {
-                          if (shard.is_master) setConfirmStop(true)
-                          else stopShard.mutate(shard.name)
-                        } else {
-                          start.mutate({ vm, shards: [shard.name] })
-                        }
-                      }}
-                      className="min-w-[60px]"
+        <div className="scroll-slim max-h-24 w-full shrink-0 divide-y divide-line/70 overflow-y-auto">
+          {shards.length === 0 ? (
+            <span className="text-xs text-faint">先选择一个存档，才会出现 shard 列表。</span>
+          ) : (
+            shards.map((shard) => {
+              const shardRunning = runningShards.includes(shard.name)
+              const memory = shardMemory(shard.name)
+              const percent = Number.isFinite(memory.percent) ? memory.percent : 0
+              const width = Math.min(100, Math.max(0, percent))
+              const baseDisabled = !activeCluster || loading || busy
+              const inlineDisabled = shardRunning
+                ? baseDisabled
+                : shard.is_master
+                  ? baseDisabled || running
+                  : baseDisabled || !masterRunning
+              return (
+                <div key={shard.name} className="flex min-w-0 items-center gap-3 py-1">
+                  <div className="flex min-w-0 max-w-[45%] shrink items-center gap-1.5">
+                    <span
+                      className="truncate font-mono text-sm leading-7 text-ink"
+                      title={shard.name}
                     >
-                      {shardRunning ? '停止' : '启动'}
-                    </Button>
+                      {shard.name}
+                    </span>
+                    {shard.is_master ? <Badge tone="neutral">master</Badge> : null}
                   </div>
-                )
-              })
-            )}
-          </div>
-        </Card>
+                  <div
+                    className="flex h-7 min-w-0 flex-1 items-center"
+                    role="progressbar"
+                    aria-label={`${shard.name} 内存使用`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(percent)}
+                  >
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-hover/70">
+                      <div
+                        className="h-full rounded-full bg-accent"
+                        style={{ width: `${width}%` }}
+                      />
+                    </div>
+                  </div>
+                  <span className="tnum shrink-0 text-xs leading-7 text-faint">
+                    {memory.kb > 0 ? memory.mb.toFixed(1) : '0'} MB ·{' '}
+                    {memory.kb > 0 ? percent.toFixed(1) : '0'}%
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={inlineDisabled}
+                    onClick={() => {
+                      if (shardRunning) {
+                        if (shard.is_master) setConfirmStop(true)
+                        else stopShard.mutate(shard.name)
+                      } else {
+                        start.mutate({ vm, shards: [shard.name] })
+                      }
+                    }}
+                    className="min-w-[60px]"
+                  >
+                    {shardRunning ? '停止' : '启动'}
+                  </Button>
+                </div>
+              )
+            })
+          )}
+        </div>
 
         {state.isPending ? <LoadingBlock label="读取实例状态…" /> : null}
       </div>
 
       <div className="mt-2.5 flex shrink-0 flex-wrap items-center gap-2.5 overflow-hidden px-3 pt-0 pb-3">
-        <span
-          className="truncate text-xs text-faint"
-          title={Object.entries(state.data?.pids ?? {})
-            .map(([name, pid]) => `${name}:${pid}`)
-            .join('  ')}
-        >
-          PIDs：
-          {Object.keys(state.data?.pids ?? {}).length > 0
-            ? Object.entries(state.data?.pids ?? {})
-                .map(([name, pid]) => `${name}:${pid}`)
-                .join('  ')
-            : '—'}
-        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span
+            className="truncate text-xs text-faint"
+            title={Object.entries(state.data?.pids ?? {})
+              .map(([name, pid]) => `${name}:${pid}`)
+              .join('  ')}
+          >
+            PIDs：
+            {Object.keys(state.data?.pids ?? {}).length > 0
+              ? Object.entries(state.data?.pids ?? {})
+                  .map(([name, pid]) => `${name}:${pid}`)
+                  .join('  ')
+              : '—'}
+          </span>
+          <span className="tnum text-xs text-faint">
+            shard {runningShards.length}/{shards.length}
+          </span>
+        </div>
         {!activeCluster && !loading ? (
           <span className="text-xs text-faint">启动按钮已禁用：先选择存档。</span>
         ) : null}
