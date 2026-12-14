@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useStateQuery } from '../../app/queries'
+import { useEffects } from '../../app/effects'
 import { AlertIcon, PlayIcon, RefreshIcon, StopIcon, UsersIcon } from '../../components/icons'
 import { useTheme } from '../../app/theme-context'
 import { useMediaQuery } from '../../lib/useMediaQuery'
@@ -9,7 +10,8 @@ import { Button, IconButton } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
 import { Dialog } from '../../components/ui/Dialog'
 import { TextInput, Toggle } from '../../components/ui/Field'
-import { EmptyState, LoadingBlock } from '../../components/ui/State'
+import { EmptyState, LoadingBlock, SkeletonRows } from '../../components/ui/State'
+import { Spinner } from '../../components/ui/Spinner'
 import { ToastOnChange } from '../../components/ui/ToastOnChange'
 import { toast } from '../../components/ui/toast'
 import { ApiError, describeError } from '../../lib/api/client'
@@ -38,6 +40,7 @@ export function RoleConsole({
 }) {
   const queryClient = useQueryClient()
   const theme = useTheme()
+  const effects = useEffects()
   const desktop = useMediaQuery('(min-width: 901px)')
   const state = useStateQuery()
   const running = state.data?.running ?? false
@@ -47,6 +50,8 @@ export function RoleConsole({
   const [itemSearch, setItemSearch] = useState('')
   const [giveError, setGiveError] = useState<string | null>(null)
   const [kickError, setKickError] = useState<string | null>(null)
+  const playersRefreshRef = useRef(false)
+  const [playersRefreshing, setPlayersRefreshing] = useState(false)
 
   const playersQuery = useQuery({
     queryKey: ['players'],
@@ -63,6 +68,20 @@ export function RoleConsole({
     gcTime: Infinity,
     retry: false,
   })
+
+  async function requestPlayersRefresh() {
+    if (!running || playersRefreshRef.current) return
+    playersRefreshRef.current = true
+    setPlayersRefreshing(true)
+    try {
+      await playersQuery.refetch()
+    } catch {
+      // 查询错误由玩家列表的空态展示。
+    } finally {
+      playersRefreshRef.current = false
+      setPlayersRefreshing(false)
+    }
+  }
 
   const give = useMutation({
     mutationFn: (input: { player: Player; prefab: string }) =>
@@ -144,10 +163,10 @@ export function RoleConsole({
           <IconButton
             label="刷新玩家列表"
             className="size-7"
-            onClick={() => void playersQuery.refetch()}
-            disabled={!running}
+            onClick={() => void requestPlayersRefresh()}
+            disabled={!running || playersRefreshing}
           >
-            <RefreshIcon size={12} />
+            {playersRefreshing ? <Spinner size={12} /> : <RefreshIcon size={12} />}
           </IconButton>
         </div>
         <p className="mt-1 truncate text-[10px] text-faint" title={covered.join(', ')}>
@@ -162,12 +181,21 @@ export function RoleConsole({
       ) : null}
 
       <div className="scroll-slim min-h-0 flex-1 overflow-y-auto">
+        <div aria-live="polite" aria-busy={playersRefreshing}>
         {!running ? (
           <EmptyState
             icon={<UsersIcon size={30} />}
             title="服务未运行"
             description="启动实例后每 5s 自动刷新玩家列表。"
           />
+        ) : playersRefreshing ? (
+          <div
+            key="players-refresh-loading"
+            data-players-refresh-loading="1"
+            className={cn(effects.motionEnabled && 'animate-fade-in')}
+          >
+            <SkeletonRows rows={5} animated={effects.motionEnabled} />
+          </div>
         ) : playersQuery.isPending ? (
           <LoadingBlock label="读取玩家…" />
         ) : playerError ? (
@@ -265,6 +293,7 @@ export function RoleConsole({
             ))}
           </div>
         )}
+        </div>
       </div>
 
       <Dialog

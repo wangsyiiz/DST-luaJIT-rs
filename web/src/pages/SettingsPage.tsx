@@ -18,6 +18,7 @@ import { PageHeader } from '../components/ui/PageHeader'
 import { Toggle } from '../components/ui/Field'
 import Stepper, { Step } from '../components/rb/Stepper/Stepper'
 import { ErrorState, LoadingBlock, SkeletonRows } from '../components/ui/State'
+import { Spinner } from '../components/ui/Spinner'
 import { cn } from '../lib/format'
 import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
@@ -67,6 +68,22 @@ export function SettingsPage() {
     if (doctorRefreshRef.current) return
     doctorRefreshRef.current = true
     doctorRefresh.mutate()
+  }
+  const configRefreshRef = useRef(false)
+  const [configRefreshing, setConfigRefreshing] = useState(false)
+  async function requestConfigRefresh() {
+    if (configRefreshRef.current) return
+    configRefreshRef.current = true
+    setConfigRefreshing(true)
+    try {
+      await config.refetch()
+      if (!schema.data) await schema.refetch()
+    } catch {
+      // 查询错误由 config.error 与 ToastOnChange 呈现。
+    } finally {
+      configRefreshRef.current = false
+      setConfigRefreshing(false)
+    }
   }
   useEffect(() => {
     if (doctor.error) toast.error(describeError(doctor.error))
@@ -126,12 +143,10 @@ export function SettingsPage() {
             </Badge>
             <IconButton
               label="刷新配置"
-              onClick={() => {
-                void config.refetch()
-                void schema.refetch()
-              }}
+              onClick={() => void requestConfigRefresh()}
+              disabled={configRefreshing}
             >
-              <RefreshIcon size={14} />
+              {configRefreshing ? <Spinner size={14} /> : <RefreshIcon size={14} />}
             </IconButton>
           </>
         }
@@ -191,8 +206,16 @@ export function SettingsPage() {
                 ) : null
               }
             />
-            <div className="p-3.5">
-              {config.error ? (
+            <div className="p-3.5" aria-live="polite" aria-busy={configRefreshing}>
+              {configRefreshing ? (
+                <div
+                  key="config-refresh-loading"
+                  data-config-refresh-loading="1"
+                  className={cn(effects.motionEnabled && 'animate-fade-in')}
+                >
+                  <SkeletonRows rows={5} animated={effects.motionEnabled} />
+                </div>
+              ) : config.error ? (
                 <ErrorState
                   message={describeError(config.error)}
                   onRetry={() => void config.refetch()}

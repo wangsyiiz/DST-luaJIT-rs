@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'r
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { useActiveSaveQuery, useSavesQuery } from '../app/queries'
+import { useEffects } from '../app/effects'
 import { ArchiveIcon, RefreshIcon, SearchIcon, UploadIcon, XIcon } from '../components/icons'
 import { Badge, StatusDot } from '../components/ui/Badge'
 import { Button, IconButton } from '../components/ui/Button'
@@ -24,6 +25,7 @@ import { cn, formatKB, formatMB, formatTimeAgo, formatUnixTime } from '../lib/fo
 
 export function SavesPage() {
   const queryClient = useQueryClient()
+  const effects = useEffects()
   const saves = useSavesQuery()
   const active = useActiveSaveQuery()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -42,6 +44,8 @@ export function SavesPage() {
   const [uploadProgress, setUploadProgress] = useState(0)
   const [dragActive, setDragActive] = useState(false)
   const uploadInput = useRef<HTMLInputElement | null>(null)
+  const savesRefreshRef = useRef(false)
+  const [savesRefreshing, setSavesRefreshing] = useState<'list' | 'current' | null>(null)
 
   const list = saves.data ?? []
   const debouncedSearch = useDebouncedValue(search, 250).trim().toLowerCase()
@@ -115,8 +119,22 @@ export function SavesPage() {
     rows[Math.max(0, Math.min(rows.length - 1, index))]?.focus()
   }
 
-  async function refreshSaves() {
-    await Promise.all([saves.refetch(), active.refetch()])
+  async function refreshSaves(target: 'list' | 'current') {
+    if (savesRefreshRef.current) return
+    savesRefreshRef.current = true
+    setSavesRefreshing(target)
+    try {
+      const result = await saves.refetch()
+      if (result.data) {
+        const cluster = result.data.find((save) => save.active)?.cluster ?? null
+        queryClient.setQueryData(['saves', 'active'], cluster)
+      }
+    } catch {
+      // 查询错误由 ToastOnChange 呈现。
+    } finally {
+      savesRefreshRef.current = false
+      setSavesRefreshing(null)
+    }
   }
 
   const apply = useMutation({
@@ -242,10 +260,10 @@ export function SavesPage() {
                       <Badge tone="neutral">{list.length} clusters</Badge>
                       <IconButton
                         label="刷新存档列表"
-                        disabled={saves.isFetching || active.isFetching}
-                        onClick={() => void refreshSaves()}
+                        disabled={savesRefreshing !== null}
+                        onClick={() => void refreshSaves('list')}
                       >
-                        {saves.isFetching || active.isFetching ? (
+                        {savesRefreshing === 'list' ? (
                           <Spinner size={14} />
                         ) : (
                           <RefreshIcon size={14} />
@@ -312,7 +330,16 @@ export function SavesPage() {
                   </p>
                 </div>
                 <div ref={listRef} className="scroll-slim min-h-0 flex-1 overflow-y-auto p-2">
-                  {saves.isPending ? (
+                  <div aria-live="polite" aria-busy={savesRefreshing === 'list'}>
+                  {savesRefreshing === 'list' ? (
+                    <div
+                      key="saves-list-refresh-loading"
+                      data-saves-list-refresh-loading="1"
+                      className={cn(effects.motionEnabled && 'animate-fade-in')}
+                    >
+                      <SkeletonRows rows={5} animated={effects.motionEnabled} />
+                    </div>
+                  ) : saves.isPending ? (
                     <SkeletonRows rows={5} />
                   ) : list.length === 0 ? (
                     <EmptyState
@@ -347,6 +374,7 @@ export function SavesPage() {
                       ))}
                     </div>
                   )}
+                  </div>
                 </div>
               </Card>
 
@@ -365,10 +393,19 @@ export function SavesPage() {
                         running
                       </Badge>
                     ) : null}
-                    <span className="min-w-0 truncate text-sm text-faint">
-                      {selectedSave.shards.length} shards · {formatMB(selectedSave.size_mb)} ·{' '}
-                      {formatTimeAgo(selectedSave.mtime)}
-                    </span>
+                    {savesRefreshing === 'current' ? (
+                      <div
+                        data-saves-current-refresh-loading="1"
+                        className={cn('min-w-0 flex-1', effects.motionEnabled && 'animate-fade-in')}
+                      >
+                        <SkeletonRows rows={1} animated={effects.motionEnabled} />
+                      </div>
+                    ) : (
+                      <span className="min-w-0 truncate text-sm text-faint">
+                        {selectedSave.shards.length} shards · {formatMB(selectedSave.size_mb)} ·{' '}
+                        {formatTimeAgo(selectedSave.mtime)}
+                      </span>
+                    )}
                     <div className="ml-auto flex shrink-0 items-center gap-2">
                       {selectedSave.active ? (
                         <Badge tone="success">已应用</Badge>
@@ -384,12 +421,14 @@ export function SavesPage() {
                       )}
                       <IconButton
                         label="刷新当前存档"
-                        onClick={() => {
-                          void saves.refetch()
-                          void active.refetch()
-                        }}
+                        onClick={() => void refreshSaves('current')}
+                        disabled={savesRefreshing !== null}
                       >
-                        <RefreshIcon size={14} />
+                        {savesRefreshing === 'current' ? (
+                          <Spinner size={14} />
+                        ) : (
+                          <RefreshIcon size={14} />
+                        )}
                       </IconButton>
                     </div>
                   </div>

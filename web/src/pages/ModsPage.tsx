@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTheme } from '../app/theme-context'
+import { useEffects } from '../app/effects'
 import { useMediaQuery } from '../lib/useMediaQuery'
 import {
   DownloadIcon,
@@ -17,6 +18,7 @@ import { Dialog } from '../components/ui/Dialog'
 import { Checkbox, Field, TextInput } from '../components/ui/Field'
 import { PageHeader } from '../components/ui/PageHeader'
 import { EmptyState, ErrorState, SkeletonRows } from '../components/ui/State'
+import { Spinner } from '../components/ui/Spinner'
 import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { api } from '../lib/api/endpoints'
@@ -25,12 +27,13 @@ import type { ModRecord } from '../lib/api/types'
 import { downloadMod } from '../lib/modDownloads'
 import { queueEntryFor, useModQueue } from '../lib/useModQueue'
 import { useDebouncedValue } from '../lib/useDebouncedValue'
-import { formatKB } from '../lib/format'
+import { cn, formatKB } from '../lib/format'
 import SwipeRow from '../components/rb/SwipeRow/SwipeRow'
 
 export function ModsPage() {
   const queryClient = useQueryClient()
   const theme = useTheme()
+  const effects = useEffects()
   const desktop = useMediaQuery('(min-width: 901px)')
   const mods = useQuery({
     queryKey: ['mods'],
@@ -43,7 +46,23 @@ export function ModsPage() {
   const [deleting, setDeleting] = useState<ModRecord | null>(null)
   const [purge, setPurge] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const modsRefreshRef = useRef(false)
+  const [modsRefreshing, setModsRefreshing] = useState(false)
   const queue = useModQueue()
+
+  async function requestModsRefresh() {
+    if (modsRefreshRef.current) return
+    modsRefreshRef.current = true
+    setModsRefreshing(true)
+    try {
+      await mods.refetch()
+    } catch {
+      // 查询错误由 ToastOnChange 呈现。
+    } finally {
+      modsRefreshRef.current = false
+      setModsRefreshing(false)
+    }
+  }
 
   const accent = theme.mode === 'dark' ? '#dedede' : '#171717'
   const debouncedSearch = useDebouncedValue(search, 250).trim().toLowerCase()
@@ -105,8 +124,12 @@ export function ModsPage() {
         title="模组"
         description="mods/ 目录、dedicated_server_mods_setup.lua 与各 shard 的 modoverrides.lua。"
         actions={
-          <IconButton label="刷新模组列表" onClick={() => void mods.refetch()}>
-            <RefreshIcon size={14} />
+          <IconButton
+            label="刷新模组列表"
+            onClick={() => void requestModsRefresh()}
+            disabled={modsRefreshing}
+          >
+            {modsRefreshing ? <Spinner size={14} /> : <RefreshIcon size={14} />}
           </IconButton>
         }
       />
@@ -186,7 +209,16 @@ export function ModsPage() {
                 ) : null}
               </div>
             </div>
-            {mods.isPending ? (
+            <div aria-live="polite" aria-busy={modsRefreshing}>
+            {modsRefreshing ? (
+              <div
+                key="mods-refresh-loading"
+                data-mods-refresh-loading="1"
+                className={cn('py-1', effects.motionEnabled && 'animate-fade-in')}
+              >
+                <SkeletonRows rows={5} animated={effects.motionEnabled} />
+              </div>
+            ) : mods.isPending ? (
               <SkeletonRows rows={5} />
             ) : mods.error && !mods.data ? (
               <ErrorState message={describeError(mods.error)} onRetry={() => void mods.refetch()} />
@@ -369,6 +401,7 @@ export function ModsPage() {
                 })}
               </div>
             )}
+            </div>
           </Card>
 
         </div>
