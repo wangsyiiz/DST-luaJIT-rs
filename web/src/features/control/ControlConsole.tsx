@@ -418,7 +418,7 @@ export function ControlConsole({
               return (
                 <div
                   key={shard.name}
-                  className="grid min-w-0 grid-cols-[7rem_minmax(0,1fr)_7.5rem_4.5rem] items-center gap-3 py-1"
+                  className="grid min-w-0 grid-cols-[7rem_minmax(0,1fr)_4.5rem] items-center gap-3 py-1"
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span
@@ -429,25 +429,27 @@ export function ControlConsole({
                     </span>
                     {shard.is_master ? <Badge tone="neutral">master</Badge> : null}
                   </div>
-                  <div
-                    className="flex h-7 min-w-0 flex-1 items-center"
-                    role="progressbar"
-                    aria-label={`${shard.name} 内存使用`}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={Math.round(percent)}
-                  >
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-hover/70">
-                      <div
-                        className="h-full rounded-full bg-accent"
-                        style={{ width: `${width}%` }}
-                      />
+                  <div className="flex min-w-0 items-center gap-2">
+                    <div
+                      className="flex h-7 min-w-0 flex-1 items-center"
+                      role="progressbar"
+                      aria-label={`${shard.name} 内存使用`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(percent)}
+                    >
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-hover/70">
+                        <div
+                          className="h-full rounded-full bg-accent"
+                          style={{ width: `${width}%` }}
+                        />
+                      </div>
                     </div>
+                    <span className="tnum w-[7.5rem] shrink-0 text-xs leading-7 whitespace-nowrap text-faint">
+                      {memory.kb > 0 ? memory.mb.toFixed(1) : '0'} MB ·{' '}
+                      {memory.kb > 0 ? percent.toFixed(1) : '0'}%
+                    </span>
                   </div>
-                  <span className="tnum text-right text-xs leading-7 whitespace-nowrap text-faint">
-                    {memory.kb > 0 ? memory.mb.toFixed(1) : '0'} MB ·{' '}
-                    {memory.kb > 0 ? percent.toFixed(1) : '0'}%
-                  </span>
                   <Button
                     size="sm"
                     variant="secondary"
