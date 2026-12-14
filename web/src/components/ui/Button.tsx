@@ -11,15 +11,17 @@ const GLASS =
 const MOTION =
   '[transition:background-color_150ms_var(--ease-out),border-color_150ms_var(--ease-out),color_150ms_var(--ease-out),box-shadow_150ms_var(--ease-out),opacity_150ms_var(--ease-out),transform_150ms_var(--ease-spring)] active:[transform:scale(var(--press-scale))]'
 
+const PRIMARY_MOTION = 'transition-[background-color,border-color,opacity] duration-150'
+
 const SURFACE =
   'border-[color:var(--action-control-border)] bg-[var(--action-control-bg)]'
 
 const VARIANTS: Record<Variant, string> = {
   primary:
-    'border-transparent bg-[var(--action-control-bg-accent)] text-on-accent hover:bg-[var(--action-control-bg-accent-hover)]',
-  secondary: `${SURFACE} text-ink hover:bg-[var(--action-control-hover)]`,
-  ghost: `${SURFACE} text-muted hover:bg-[var(--action-control-hover)] hover:text-ink`,
-  danger: `${SURFACE} text-danger-text hover:bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]`,
+    'border-transparent bg-[var(--accent)] text-on-accent hover:opacity-90 active:opacity-80',
+  secondary: `${SURFACE} ${GLASS} text-ink hover:bg-[var(--action-control-hover)]`,
+  ghost: `${SURFACE} ${GLASS} text-muted hover:bg-[var(--action-control-hover)] hover:text-ink`,
+  danger: `${SURFACE} ${GLASS} text-danger-text hover:bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]`,
 }
 
 const SIZES: Record<Size, string> = {
@@ -54,8 +56,7 @@ export function Button({
       disabled={disabled || loading}
       className={cn(
         'inline-flex shrink-0 items-center justify-center rounded-lg border font-medium whitespace-nowrap select-none',
-        GLASS,
-        MOTION,
+        variant === 'primary' ? PRIMARY_MOTION : MOTION,
         'disabled:cursor-not-allowed disabled:opacity-50',
         VARIANTS[variant],
         SIZES[size],
