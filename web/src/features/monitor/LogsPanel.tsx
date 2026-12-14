@@ -6,6 +6,7 @@ import { Card, CardHeader } from '../../components/ui/Card'
 import { Toggle } from '../../components/ui/Field'
 import { SegmentedTabs } from '../../components/ui/SegmentedTabs'
 import { EmptyState, SkeletonRows } from '../../components/ui/State'
+import { Spinner } from '../../components/ui/Spinner'
 import { ToastOnChange } from '../../components/ui/ToastOnChange'
 import { describeError } from '../../lib/api/client'
 import { cn } from '../../lib/format'
@@ -80,6 +81,22 @@ export function LogsPanel({
   const effects = useEffects()
   const [follow, setFollow] = useState(true)
   const bodyRef = useRef<HTMLDivElement | null>(null)
+  const logsRefreshRef = useRef(false)
+  const [logsRefreshing, setLogsRefreshing] = useState(false)
+
+  async function requestLogsRefresh() {
+    if (logsRefreshRef.current || shard === null) return
+    logsRefreshRef.current = true
+    setLogsRefreshing(true)
+    try {
+      await logs.refetch()
+    } catch {
+      // 查询错误由 ToastOnChange 呈现。
+    } finally {
+      logsRefreshRef.current = false
+      setLogsRefreshing(false)
+    }
+  }
 
   useEffect(() => {
     if (!follow) return
@@ -160,8 +177,12 @@ export function LogsPanel({
               <Toggle checked={follow} onChange={setFollow} label="自动跟随最新日志" />
               跟随
             </label>
-            <IconButton label="刷新日志" onClick={() => void logs.refetch()}>
-              <RefreshIcon size={14} />
+            <IconButton
+              label="刷新日志"
+              onClick={() => void requestLogsRefresh()}
+              disabled={logsRefreshing || shard === null}
+            >
+              {logsRefreshing ? <Spinner size={14} /> : <RefreshIcon size={14} />}
             </IconButton>
           </div>
         }
@@ -170,8 +191,18 @@ export function LogsPanel({
       <div
         ref={bodyRef}
         className="scroll-slim min-h-0 flex-1 overflow-auto bg-transparent font-mono text-xs leading-[1.7]"
+        aria-live="polite"
+        aria-busy={logsRefreshing}
       >
-        {loading && shards.length === 0 ? (
+        {logsRefreshing ? (
+          <div
+            key="logs-refresh-loading"
+            data-logs-refresh-loading="1"
+            className={cn(effects.motionEnabled && 'animate-fade-in')}
+          >
+            <SkeletonRows rows={8} animated={effects.motionEnabled} />
+          </div>
+        ) : loading && shards.length === 0 ? (
           <SkeletonRows rows={8} />
         ) : shards.length === 0 ? (
           <EmptyState

@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useActiveSaveQuery, useSavesQuery } from '../app/queries'
+import { useEffects } from '../app/effects'
 import {
   ClockIcon,
   EditIcon,
@@ -16,13 +17,14 @@ import { Dialog } from '../components/ui/Dialog'
 import { Field, Select, Textarea, TextInput, Toggle } from '../components/ui/Field'
 import { PageHeader } from '../components/ui/PageHeader'
 import { EmptyState, ErrorState, SkeletonRows } from '../components/ui/State'
+import { Spinner } from '../components/ui/Spinner'
 import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { ApiError, describeError } from '../lib/api/client'
 import { api } from '../lib/api/endpoints'
 import type { Schedule, ScheduleStatus, ScheduleWriteBody } from '../lib/api/types'
 import { describeCron } from '../lib/cron'
-import { formatRelativeFuture, formatUnixTime } from '../lib/format'
+import { cn, formatRelativeFuture, formatUnixTime } from '../lib/format'
 import { useDebouncedValue } from '../lib/useDebouncedValue'
 import { useMediaQuery } from '../lib/useMediaQuery'
 
@@ -34,12 +36,15 @@ const STATUS_TONE: Record<ScheduleStatus, Tone> = {
 
 export function SchedulesPage() {
   const queryClient = useQueryClient()
+  const effects = useEffects()
   const desktop = useMediaQuery('(min-width: 901px)')
   const active = useActiveSaveQuery()
   const saves = useSavesQuery()
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [editing, setEditing] = useState<{ mode: 'create' | 'edit'; schedule?: Schedule } | null>(null)
   const [deleting, setDeleting] = useState<Schedule | null>(null)
+  const schedulesRefreshRef = useRef(false)
+  const [schedulesRefreshing, setSchedulesRefreshing] = useState(false)
 
   const schedules = useQuery({
     queryKey: ['schedules'],
@@ -47,6 +52,19 @@ export function SchedulesPage() {
     refetchInterval: autoRefresh ? 5000 : false,
   })
   const items = schedules.data?.schedules ?? []
+  async function requestSchedulesRefresh() {
+    if (schedulesRefreshRef.current) return
+    schedulesRefreshRef.current = true
+    setSchedulesRefreshing(true)
+    try {
+      await schedules.refetch()
+    } catch {
+      // 查询错误由 ToastOnChange 呈现。
+    } finally {
+      schedulesRefreshRef.current = false
+      setSchedulesRefreshing(false)
+    }
+  }
   const activeEntry = saves.data?.find((save) => save.cluster === active.data) ?? null
   const targetOptions = useMemo(() => {
     const names = ['master']
@@ -110,9 +128,10 @@ export function SchedulesPage() {
             </Button>
             <IconButton
               label="刷新定时任务"
-              onClick={() => void schedules.refetch()}
+              onClick={() => void requestSchedulesRefresh()}
+              disabled={schedulesRefreshing}
             >
-              <RefreshIcon size={14} />
+              {schedulesRefreshing ? <Spinner size={14} /> : <RefreshIcon size={14} />}
             </IconButton>
             <label className="flex items-center gap-1.5 text-xs text-muted">
               <Toggle checked={autoRefresh} onChange={setAutoRefresh} label="5 秒自动刷新" />
@@ -145,7 +164,16 @@ export function SchedulesPage() {
               subtitle="名称 / cron / 下次执行 / 目标 shard / 上次结果 / 启停"
               aside={<Badge tone="neutral">{items.length} 条</Badge>}
             />
-            {schedules.isPending ? (
+            <div aria-live="polite" aria-busy={schedulesRefreshing}>
+            {schedulesRefreshing ? (
+              <div
+                key="schedules-refresh-loading"
+                data-schedules-refresh-loading="1"
+                className={cn('py-1', effects.motionEnabled && 'animate-fade-in')}
+              >
+                <SkeletonRows rows={5} animated={effects.motionEnabled} />
+              </div>
+            ) : schedules.isPending ? (
               <SkeletonRows rows={5} />
             ) : schedules.error && !schedules.data ? (
               <ErrorState
@@ -278,6 +306,7 @@ export function SchedulesPage() {
                 ))}
               </div>
             )}
+            </div>
           </Card>
         </div>
       </div>
