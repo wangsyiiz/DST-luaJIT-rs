@@ -67,6 +67,7 @@ function StartGlow({ active, children }: { active: boolean; children: ReactNode 
       stars={1}
       glow={0.25}
       sparkle={false}
+      hover="none"
       color={tint.light}
       trailColor={tint.trail}
       theme={dark ? 'dark' : 'light'}
