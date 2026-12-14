@@ -986,7 +986,11 @@ fn console_backend_lifecycle_metrics_mods_plugins() {
         "/api/server/start",
         Some(r#"{"vm":"jit","shard":"all","skip_sign":true}"#),
     );
-    assert_eq!(status, 409, "second start must conflict: {body}");
+    assert_eq!(
+        status, 400,
+        "second start must not add running shards: {body}"
+    );
+    assert!(body.contains("已在运行"), "{body}");
 
     let (status, body) = serve.http("GET", "/api/state", None);
     assert_eq!(status, 200, "{body}");
@@ -2813,6 +2817,57 @@ fn start_stop_shard_granularity_contract() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(json_body(&body)["shards"], json!([]));
 
+    // 运行中追加 Caves：只新增缺失 shard，run_id 与指标缓冲都不重置。
+    let (_, body) = serve.http("GET", "/api/state", None);
+    let state_before = json_body(&body);
+    let run_id_before = state_before["run_id"].clone();
+    let body = wait_for_json(
+        &serve,
+        "/api/metrics?window=600",
+        Duration::from_secs(10),
+        |value| {
+            value["samples"]
+                .as_array()
+                .is_some_and(|samples| !samples.is_empty())
+        },
+    );
+    let first_sample_t = body["samples"][0]["t"].clone();
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Caves"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let appended = json_body(&body);
+    assert_eq!(appended["shards"], json!(["Master", "Caves"]));
+    assert_eq!(appended["pids"].as_object().unwrap().len(), 2);
+    let (_, body) = serve.http("GET", "/api/state", None);
+    let state_after = json_body(&body);
+    assert_eq!(state_after["run_id"], run_id_before, "{state_after}");
+    assert!(state_after["pids"]["Master"].as_u64().is_some());
+    assert!(state_after["pids"]["Caves"].as_u64().is_some());
+    let (_, body) = serve.http("GET", "/api/metrics?window=600", None);
+    let metrics = json_body(&body);
+    assert!(
+        metrics["samples"]
+            .as_array()
+            .is_some_and(|samples| samples.iter().any(|sample| sample["t"] == first_sample_t)),
+        "append must not clear metrics: {metrics}"
+    );
+
+    // 已在运行的 shard、空数组、未知名字、重复名字都不允许追加。
+    for body in [
+        r#"{"vm":"jit","shards":["Caves"],"skip_sign":true}"#,
+        r#"{"vm":"jit","shards":[],"skip_sign":true}"#,
+        r#"{"vm":"jit","shards":["Nope"],"skip_sign":true}"#,
+        r#"{"vm":"jit","shards":["Master"],"skip_sign":true}"#,
+        r#"{"vm":"jit","shards":["Caves","Caves"],"skip_sign":true}"#,
+    ] {
+        let (status, response) = serve.http("POST", "/api/server/start", Some(body));
+        assert_eq!(status, 400, "{body} -> {response}");
+    }
+
+    // 停 Master = 停整个实例（此时 Caves 仍在运行）。
     let (status, body) = serve.http(
         "POST",
         "/api/server/stop",
@@ -2820,7 +2875,7 @@ fn start_stop_shard_granularity_contract() {
     );
     assert_eq!(status, 200, "{body}");
     let stopped = json_body(&body);
-    assert_eq!(stopped["shards"], json!(["Master"]));
+    assert_eq!(stopped["shards"], json!(["Master", "Caves"]));
     assert!(stopped["last_exit"].is_object(), "{stopped}");
     let (_, body) = serve.http("GET", "/api/state", None);
     assert_eq!(json_body(&body)["running"], false);

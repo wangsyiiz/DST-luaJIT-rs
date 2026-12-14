@@ -39,15 +39,13 @@ pub struct StartRequest {
     pub skip_sign: bool,
 }
 
-/// 启动受控实例：每个选中 shard 一个 `dstjit run`。已在运行时返回 409。
+/// 启动受控实例：每个选中 shard 一个 `dstjit run`。
+///
+/// 未运行时按原语义要求恰好一个 master；运行中只允许追加缺失 shard，
+/// 不重置 run_id / 指标缓冲，也不重启已有 shard。
 pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError> {
     let _lifecycle = state.lifecycle();
     state.refresh();
-    if state.running() {
-        return Err(ApiError::conflict(
-            "已有受控实例在运行；同一时刻只允许一个（先 stop）",
-        ));
-    }
 
     let paths = ServerPaths::new(&state.dir);
     if !paths.root.is_dir() {
@@ -61,6 +59,24 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
             "找不到服务器入口: {}",
             paths.entry.display()
         )));
+    }
+
+    if let Some(vm) = &request.vm
+        && vm != "jit"
+        && vm != "puc"
+    {
+        return Err(ApiError::bad_request(format!(
+            "vm 只接受 jit|puc（实际 {vm}）"
+        )));
+    }
+
+    if state.running() {
+        fs::create_dir_all(&paths.lib).map_err(|e| {
+            ApiError::internal(format!("无法创建日志目录 {}: {e}", paths.lib.display()))
+        })?;
+        let log = CliLog::open(&paths.lib)
+            .map_err(|e| ApiError::internal(format!("无法创建日志目录: {e}")))?;
+        return append_shards(state, &log, request);
     }
 
     let cluster = match request.cluster.as_deref() {
@@ -95,15 +111,6 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
         }
     };
 
-    if let Some(vm) = &request.vm
-        && vm != "jit"
-        && vm != "puc"
-    {
-        return Err(ApiError::bad_request(format!(
-            "vm 只接受 jit|puc（实际 {vm}）"
-        )));
-    }
-
     fs::create_dir_all(&paths.lib).map_err(|e| {
         ApiError::internal(format!("无法创建日志目录 {}: {e}", paths.lib.display()))
     })?;
@@ -112,40 +119,26 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
 
     state.tick.clear();
     let tick_probe = state.tick.probe();
-    let bin = dstjit_bin();
-    let mut runs: Vec<RunChild> = Vec::new();
-    let mut vm = request.vm.clone();
-    for shard in &selected {
-        let mut run = match spawn_run(
-            state,
-            &bin,
-            &cluster,
-            &shard.name,
-            request.vm.as_deref(),
-            request.skip_sign,
-            tick_probe,
-        ) {
-            Ok(run) => run,
-            Err(err) => {
-                stop_runs(&mut runs, Duration::from_secs(3));
-                state.tick.clear();
-                return Err(err);
-            }
-        };
-        if vm.is_none() {
-            vm = run.vm();
+    let runs = match spawn_selected(
+        state,
+        &cluster,
+        &selected,
+        request.vm.as_deref(),
+        request.skip_sign,
+        tick_probe,
+    ) {
+        Ok(runs) => runs,
+        Err(err) => {
+            state.tick.clear();
+            return Err(err);
         }
-        let handle = tick::spawn_tailer(
-            state.clone(),
-            shard.name.clone(),
-            state.log_path(&cluster.name, &shard.name),
-            tick_probe,
-        );
-        run.tick = handle;
-        runs.push(run);
-    }
+    };
 
-    let vm = vm.unwrap_or_else(|| "jit".into());
+    let vm = request
+        .vm
+        .clone()
+        .or_else(|| runs.iter().find_map(|run| run.vm()))
+        .unwrap_or_else(|| "jit".into());
     let mut pids = serde_json::Map::new();
     for run in &runs {
         if let Some(pid) = run.server_pid() {
@@ -188,8 +181,80 @@ pub fn start(state: &AppState, request: StartRequest) -> Result<Value, ApiError>
     }))
 }
 
+/// 运行中追加 shard：只允许缺失 shard，且实例里必须已有 master。
+fn append_shards(state: &AppState, log: &CliLog, request: StartRequest) -> Result<Value, ApiError> {
+    let cluster_name = state
+        .current_cluster_name()
+        .ok_or_else(|| ApiError::conflict("没有正在运行的受控实例"))?;
+    if let Some(requested) = request.cluster.as_deref()
+        && requested != cluster_name
+    {
+        return Err(ApiError::conflict(format!(
+            "运行中只能向当前实例 `{cluster_name}` 追加 shard（请求 {requested}）"
+        )));
+    }
+    let cluster = state.resolve_cluster(Some(&cluster_name))?;
+    let running_pids = state.live_pids();
+    let running: HashSet<String> = running_pids.iter().map(|(name, _)| name.clone()).collect();
+    if !cluster
+        .shards
+        .iter()
+        .any(|shard| shard.is_master && running.contains(&shard.name))
+    {
+        return Err(ApiError::conflict(
+            "当前实例没有运行中的 master shard，不能追加其它 shard",
+        ));
+    }
+
+    let selected = select_append_shards(&cluster, &running, &request)?;
+    let tick_probe = state.tick.probe();
+    let runs = spawn_selected(
+        state,
+        &cluster,
+        &selected,
+        request.vm.as_deref(),
+        request.skip_sign,
+        tick_probe,
+    )?;
+    let added: Vec<String> = runs.iter().map(|run| run.shard.clone()).collect();
+    if let Err(mut rejected) = state.append_runs(runs) {
+        stop_runs(&mut rejected, Duration::from_secs(3));
+        return Err(ApiError::conflict("受控实例已停止，无法追加 shard"));
+    }
+
+    let pids = state.live_pids();
+    let mut pids_map = serde_json::Map::new();
+    let mut shards = Vec::new();
+    for (name, pid) in &pids {
+        pids_map.insert(name.clone(), json!(pid));
+        shards.push(name.clone());
+    }
+    let vm = state
+        .current_vm()
+        .or(request.vm.clone())
+        .unwrap_or_else(|| "jit".into());
+    log.line(
+        "INFO",
+        "serve",
+        "SERVE_ADD",
+        &format!(
+            "vm={vm} cluster={cluster_name} added={} pids={}",
+            added.join(","),
+            pids_value(&pids_map)
+        ),
+    );
+    Ok(json!({
+        "ok": true,
+        "running": !pids.is_empty(),
+        "pids": pids_map,
+        "shards": shards,
+        "vm": vm,
+        "cluster": cluster_name,
+    }))
+}
+
 /// 停止受控实例：向选中的 `dstjit run` 子进程发 SIGTERM，等其退出。
-/// 空 `shards` = 全部；子集只停对应 run，其余继续运行。
+/// 空 `shards` = 全部；子集只停对应 run，其余继续运行；包含 master 则停全部。
 pub fn stop(
     state: &AppState,
     graceful: bool,
@@ -202,6 +267,7 @@ pub fn stop(
         return Err(ApiError::conflict("没有正在运行的受控实例"));
     }
     let timeout = Duration::from_secs_f64(timeout_s.clamp(0.0, 3600.0));
+    let mut includes_master = false;
     let selected = match shards {
         Some(names) if !names.is_empty() => {
             let mut seen = HashSet::new();
@@ -215,16 +281,19 @@ pub fn stop(
             let cluster = state.resolve_cluster(Some(&cluster_name))?;
             let candidates = cluster.candidates();
             for name in &names {
-                if !cluster.shards.iter().any(|shard| &shard.name == name) {
+                let Some(shard) = cluster.shards.iter().find(|shard| &shard.name == name) else {
                     return Err(ApiError::bad_request(format!(
                         "未知 shard `{name}`；候选: {candidates}"
                     )));
-                }
+                };
+                includes_master |= shard.is_master;
             }
             Some(names)
         }
         _ => None,
     };
+    // master 停 = 集群停：请求里出现 master 时按整实例停止处理。
+    let selected = if includes_master { None } else { selected };
     let outcome = state
         .stop_selected(selected.as_deref(), graceful, timeout)
         .ok_or_else(|| ApiError::conflict("没有正在运行的受控实例"))?;
@@ -233,6 +302,36 @@ pub fn stop(
         "last_exit": outcome.last_exit.map(|exit| exit.to_json()).unwrap_or(Value::Null),
         "shards": outcome.stopped,
     }))
+}
+
+fn spawn_selected(
+    state: &AppState,
+    cluster: &cluster::Cluster,
+    selected: &[cluster::Shard],
+    vm: Option<&str>,
+    skip_sign: bool,
+    tick_probe: bool,
+) -> Result<Vec<RunChild>, ApiError> {
+    let bin = dstjit_bin();
+    let mut runs: Vec<RunChild> = Vec::new();
+    for shard in selected {
+        let mut run = match spawn_run(state, &bin, cluster, &shard.name, vm, skip_sign, tick_probe)
+        {
+            Ok(run) => run,
+            Err(err) => {
+                stop_runs(&mut runs, Duration::from_secs(3));
+                return Err(err);
+            }
+        };
+        run.tick = tick::spawn_tailer(
+            state.clone(),
+            shard.name.clone(),
+            state.log_path(&cluster.name, &shard.name),
+            tick_probe,
+        );
+        runs.push(run);
+    }
+    Ok(runs)
 }
 
 fn select_named_shards(
@@ -265,6 +364,51 @@ fn select_named_shards(
         return Err(ApiError::bad_request(format!(
             "shards 必须恰好包含一个 is_master shard（实际 {masters}）；候选: {candidates}"
         )));
+    }
+    Ok(selected)
+}
+
+/// 运行中追加：只接受尚未运行、且属于当前 cluster 的 shard。
+fn select_append_shards(
+    cluster: &cluster::Cluster,
+    running: &HashSet<String>,
+    request: &StartRequest,
+) -> Result<Vec<cluster::Shard>, ApiError> {
+    let candidates = cluster.candidates();
+    let names: Vec<String> = match &request.shards {
+        Some(names) => names.clone(),
+        None => {
+            let selector = request.shard.as_deref().unwrap_or("all");
+            cluster::select_shards(cluster, Some(selector))?
+                .into_iter()
+                .map(|shard| shard.name.clone())
+                .collect()
+        }
+    };
+    if names.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "shards 不能为空；候选: {candidates}"
+        )));
+    }
+    let mut seen = HashSet::new();
+    let mut selected = Vec::new();
+    for name in names {
+        if !seen.insert(name.clone()) {
+            return Err(ApiError::bad_request(format!(
+                "重复的 shard `{name}`；候选: {candidates}"
+            )));
+        }
+        let Some(shard) = cluster.shards.iter().find(|shard| shard.name == name) else {
+            return Err(ApiError::bad_request(format!(
+                "未知 shard `{name}`；候选: {candidates}"
+            )));
+        };
+        if running.contains(&shard.name) {
+            return Err(ApiError::bad_request(format!(
+                "shard `{name}` 已在运行；运行中只能追加缺失 shard"
+            )));
+        }
+        selected.push(shard.clone());
     }
     Ok(selected)
 }

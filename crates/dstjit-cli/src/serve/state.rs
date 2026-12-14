@@ -371,6 +371,15 @@ impl ConsoleState {
         crate::cluster::resolve(&self.dir, fallback.as_deref())
     }
 
+    /// 当前实例的 VM；没有运行中的实例时为 None。
+    pub fn current_vm(&self) -> Option<String> {
+        self.instance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|instance| instance.vm.clone())
+    }
+
     pub fn install_instance(&self, instance: Instance) -> Result<(), Box<Instance>> {
         let mut guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_some() {
@@ -379,6 +388,16 @@ impl ConsoleState {
         self.run_seq.fetch_add(1, Ordering::SeqCst);
         self.set_last_meta(&instance.vm, &instance.cluster_name);
         *guard = Some(instance);
+        Ok(())
+    }
+
+    /// 运行中追加 shard：把新起的 run 并入当前实例；实例已停止则原样退回。
+    pub fn append_runs(&self, mut runs: Vec<RunChild>) -> Result<(), Vec<RunChild>> {
+        let mut guard = self.instance.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(instance) = guard.as_mut() else {
+            return Err(runs);
+        };
+        instance.runs.append(&mut runs);
         Ok(())
     }
 
