@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useConfigQuery } from '../app/queries'
 import { useTheme } from '../app/theme-context'
@@ -17,8 +17,8 @@ import { Card, CardHeader } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Toggle } from '../components/ui/Field'
 import Stepper, { Step } from '../components/rb/Stepper/Stepper'
-import { ErrorState, LoadingBlock } from '../components/ui/State'
-import { Spinner } from '../components/ui/Spinner'
+import { ErrorState, LoadingBlock, SkeletonRows } from '../components/ui/State'
+import { cn } from '../lib/format'
 import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { api } from '../lib/api/endpoints'
@@ -53,11 +53,21 @@ export function SettingsPage() {
     retry: false,
     refetchOnWindowFocus: false,
   })
+  const doctorRefreshRef = useRef(false)
   const doctorRefresh = useMutation({
     mutationFn: () => api.doctor(true),
     onSuccess: (data) => queryClient.setQueryData(['doctor'], data),
     onError: (error) => toast.error(describeError(error)),
+    onSettled: () => {
+      doctorRefreshRef.current = false
+    },
   })
+  const doctorLoading = doctor.isPending || doctorRefresh.isPending
+  function requestDoctorRefresh() {
+    if (doctorRefreshRef.current) return
+    doctorRefreshRef.current = true
+    doctorRefresh.mutate()
+  }
   useEffect(() => {
     if (doctor.error) toast.error(describeError(doctor.error))
   }, [doctor.error])
@@ -308,42 +318,64 @@ export function SettingsPage() {
                       <Badge tone="danger">FAIL {doctor.data.summary.fail}</Badge>
                     </>
                   ) : null}
-                  <IconButton
-                    label="重新检测"
-                    onClick={() => doctorRefresh.mutate()}
-                    disabled={doctorRefresh.isPending}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    aria-label="重新检测"
+                    onClick={requestDoctorRefresh}
+                    loading={doctorRefresh.isPending}
+                    icon={<RefreshIcon size={13} />}
                   >
-                    {doctorRefresh.isPending ? <Spinner size={14} /> : <RefreshIcon size={14} />}
-                  </IconButton>
+                    重新检测
+                  </Button>
                 </div>
               }
             />
-            {doctor.isPending ? (
-              <div className="p-3.5">
-                <LoadingBlock label="运行 dstjit doctor…" />
-              </div>
-            ) : doctor.data ? (
-              <div className="divide-y divide-line">
-                {doctor.data.checks.map((item) => (
-                  <div key={item.name} className="flex items-start gap-3 px-3.5 py-2">
-                    <Badge tone={DOCTOR_TONE[item.level]}>{DOCTOR_LABEL[item.level]}</Badge>
-                    <code className="w-24 shrink-0 text-sm text-ink">{item.name}</code>
-                    <span className="min-w-0 flex-1 text-sm break-words text-muted">{item.evidence}</span>
+            <div aria-live="polite" aria-busy={doctorLoading}>
+              {doctorLoading ? (
+                doctorRefresh.isPending ? (
+                  <div
+                    key="doctor-loading"
+                    data-doctor-loading="1"
+                    className={cn('py-1', effects.motionEnabled && 'animate-fade-in')}
+                  >
+                    <SkeletonRows
+                      rows={Math.max(doctor.data?.checks.length ?? 4, 4)}
+                      animated={effects.motionEnabled}
+                    />
                   </div>
-                ))}
-              </div>
-            ) : doctor.error ? (
-              <div className="p-3.5">
-                <ErrorState
-                  message={describeError(doctor.error)}
-                  onRetry={() => doctorRefresh.mutate()}
-                />
-              </div>
-            ) : (
-              <div className="p-3.5">
-                <LoadingBlock label="运行 dstjit doctor…" />
-              </div>
-            )}
+                ) : (
+                  <div className="p-3.5">
+                    <LoadingBlock label="运行 dstjit doctor…" />
+                  </div>
+                )
+              ) : doctor.data ? (
+                <div
+                  key="doctor-results"
+                  data-doctor-results="1"
+                  className={cn('divide-y divide-line', effects.motionEnabled && 'animate-fade-in')}
+                >
+                  {doctor.data.checks.map((item) => (
+                    <div key={item.name} className="flex items-start gap-3 px-3.5 py-2">
+                      <Badge tone={DOCTOR_TONE[item.level]}>{DOCTOR_LABEL[item.level]}</Badge>
+                      <code className="w-24 shrink-0 text-sm text-ink">{item.name}</code>
+                      <span className="min-w-0 flex-1 text-sm break-words text-muted">{item.evidence}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : doctor.error ? (
+                <div key="doctor-error" className="p-3.5">
+                  <ErrorState
+                    message={describeError(doctor.error)}
+                    onRetry={requestDoctorRefresh}
+                  />
+                </div>
+              ) : (
+                <div key="doctor-initial-loading" className="p-3.5">
+                  <LoadingBlock label="运行 dstjit doctor…" />
+                </div>
+              )}
+            </div>
           </Card>
 
         </div>

@@ -69,14 +69,14 @@ export function LoadingBlock({ label = '读取中…' }: { label?: string }) {
   )
 }
 
-export function SkeletonRows({ rows = 4 }: { rows?: number }) {
+export function SkeletonRows({ rows = 4, animated = true }: { rows?: number; animated?: boolean }) {
   return (
     <div aria-busy="true" aria-label="加载中" className="divide-y divide-line">
       {Array.from({ length: rows }, (_, index) => (
         <div key={index} className="flex h-10 items-center gap-3 px-3.5">
-          <span className="h-2.5 w-1/4 animate-pulse rounded bg-hover" />
-          <span className="h-2.5 w-1/3 animate-pulse rounded bg-hover" />
-          <span className="ml-auto h-2.5 w-16 animate-pulse rounded bg-hover" />
+          <span className={cn('h-2.5 w-1/4 rounded bg-hover', animated && 'animate-pulse')} />
+          <span className={cn('h-2.5 w-1/3 rounded bg-hover', animated && 'animate-pulse')} />
+          <span className={cn('ml-auto h-2.5 w-16 rounded bg-hover', animated && 'animate-pulse')} />
         </div>
       ))}
     </div>
