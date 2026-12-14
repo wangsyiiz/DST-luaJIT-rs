@@ -259,7 +259,7 @@ function ChartTooltip({
 export function MonitorPage() {
   const state = useStateQuery()
   const runId = state.data?.run_id ?? 0
-  const metrics = useMetricsQuery(WINDOW_SECONDS, runId)
+  const metrics = useMetricsQuery(WINDOW_SECONDS, runId, state.data?.running ?? false)
   // React Query reports disabled queries as isPending with fetchStatus 'idle';
   // only surface the loading copy once the query actually starts fetching.
   const metricsPending = metrics.isPending && metrics.fetchStatus !== 'idle'

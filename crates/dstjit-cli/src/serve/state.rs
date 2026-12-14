@@ -623,8 +623,19 @@ impl ConsoleState {
 
     /// 最近 `window_s` 秒内的采样（窗口不改变环形缓冲容量）。
     pub fn metrics_window(&self, window_s: u64) -> Vec<Sample> {
-        let cutoff = unix_now_secs().saturating_sub(window_s);
+        self.metrics_window_at(window_s, unix_now_secs())
+    }
+
+    /// `metrics_window` 的可注入时钟版本：采集停止后以最新样本为锚点冻结窗口，
+    /// 避免停服期间 cutoff 继续随真实时间前移而丢掉旧样本。
+    fn metrics_window_at(&self, window_s: u64, now: u64) -> Vec<Sample> {
         let ring = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        let anchor = if self.metrics_active() {
+            now
+        } else {
+            ring.samples.back().map_or(now, |sample| sample.t)
+        };
+        let cutoff = anchor.saturating_sub(window_s);
         ring.samples
             .iter()
             .filter(|sample| sample.t >= cutoff)
@@ -651,4 +662,97 @@ pub fn unix_now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    struct Temp(PathBuf);
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp() -> Temp {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path =
+            std::env::temp_dir().join(format!("dstjit-state-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        Temp(path)
+    }
+
+    fn state() -> (Temp, ConsoleState) {
+        let temp = temp();
+        let scheduler = crate::serve::scheduler::Scheduler::load(temp.0.join("schedules.json"));
+        let state = ConsoleState::new(
+            temp.0.clone(),
+            scheduler,
+            temp.0.clone(),
+            None,
+            None,
+            16,
+            false,
+            16,
+            1,
+        );
+        (temp, state)
+    }
+
+    fn sample(t: u64) -> Sample {
+        Sample {
+            t,
+            cpu_pct: 0.0,
+            rss_kb: 0,
+            shards: Vec::new(),
+        }
+    }
+
+    fn times(samples: &[Sample]) -> Vec<u64> {
+        samples.iter().map(|sample| sample.t).collect()
+    }
+
+    #[test]
+    fn window_freezes_on_last_sample_when_metrics_inactive() {
+        let (_temp, state) = state();
+        let generation = state.start_metrics();
+        for t in [1_000, 1_040, 1_050] {
+            state.push_sample(generation, sample(t));
+        }
+        state.stop_metrics();
+
+        // 停采后窗口锚定在最新样本 1050：cutoff 固定为 1020，与请求时刻无关。
+        let first = state.metrics_window_at(30, 5_000);
+        let later = state.metrics_window_at(30, 6_000);
+        let much_later = state.metrics_window_at(30, 86_400);
+        assert_eq!(times(&first), vec![1_040, 1_050]);
+        assert_eq!(times(&later), times(&first));
+        assert_eq!(times(&much_later), times(&first));
+    }
+
+    #[test]
+    fn window_slides_with_now_while_metrics_active() {
+        let (_temp, state) = state();
+        let generation = state.start_metrics();
+        for t in [1_000, 1_040, 1_050] {
+            state.push_sample(generation, sample(t));
+        }
+
+        assert_eq!(
+            times(&state.metrics_window_at(20, 1_050)),
+            vec![1_040, 1_050]
+        );
+        assert_eq!(
+            times(&state.metrics_window_at(20, 1_060)),
+            vec![1_040, 1_050]
+        );
+        assert_eq!(times(&state.metrics_window_at(20, 1_070)), vec![1_050]);
+        assert!(state.metrics_window_at(20, 1_080).is_empty());
+    }
 }

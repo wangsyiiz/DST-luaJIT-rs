@@ -12,11 +12,12 @@ export function useStateQuery() {
 }
 
 /** `runId` 进入 key：新一轮运行没有旧缓存，重启后先空态再画新曲线。 */
-export function useMetricsQuery(window = 600, runId = 0) {
+export function useMetricsQuery(window = 600, runId = 0, running = false) {
   return useQuery({
     queryKey: ['metrics', window, runId],
     queryFn: ({ signal }) => api.metrics(window, signal),
-    refetchInterval: 1000,
+    // 停服后不再轮询，保留最后一轮数据；start 后恢复 1s 轮询。
+    refetchInterval: running ? 1000 : false,
   })
 }
 
