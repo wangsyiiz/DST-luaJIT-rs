@@ -305,8 +305,8 @@ dialog[open] {
   border-radius: var(--gs-radius);
   background-color: var(--glass-bg-strong);
   background-image: linear-gradient(to bottom, var(--edge-highlight), transparent 1px);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-blur-strong)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur-strong)) saturate(var(--glass-saturate));
   box-shadow: none;
   transform-origin: var(--gs-origin);
   opacity: 0;

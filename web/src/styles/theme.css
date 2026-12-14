@@ -89,6 +89,7 @@
      顶部 1px --edge-highlight 高光，无外投影。 */
   --glass-bg-strong: color-mix(in srgb, var(--surface) 70%, transparent);
   --glass-blur: 16px;
+  --glass-blur-strong: 32px;
   --glass-saturate: 1.6;
   --edge-highlight: light-dark(rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.07));
 
