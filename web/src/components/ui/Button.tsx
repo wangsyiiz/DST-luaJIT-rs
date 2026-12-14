@@ -5,15 +5,23 @@ import { Spinner } from './Spinner'
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
 type Size = 'sm' | 'md'
 
+const GLASS =
+  '[backdrop-filter:var(--action-control-blur)] [-webkit-backdrop-filter:var(--action-control-blur)] [box-shadow:var(--action-control-inset)]'
+
+const MOTION =
+  '[transition:background-color_150ms_var(--ease-out),border-color_150ms_var(--ease-out),color_150ms_var(--ease-out),box-shadow_150ms_var(--ease-out),opacity_150ms_var(--ease-out),transform_150ms_var(--ease-spring)] active:[transform:scale(var(--press-scale))]'
+
+const PRIMARY_MOTION = 'transition-[background-color,border-color,opacity] duration-150'
+
+const SURFACE =
+  'border-[color:var(--action-control-border)] bg-[var(--action-control-bg)]'
+
 const VARIANTS: Record<Variant, string> = {
   primary:
-    'border-transparent bg-accent text-on-accent hover:opacity-90 active:opacity-80',
-  secondary:
-    'border-line-strong bg-transparent text-ink hover:border-accent/45 hover:bg-hover/30',
-  ghost:
-    'border-transparent bg-transparent text-muted hover:bg-hover/30 hover:text-ink active:bg-hover/40 active:text-ink',
-  danger:
-    'border-danger/40 bg-transparent text-danger-text hover:border-danger/60 hover:bg-danger/10',
+    'border-transparent bg-[var(--accent)] text-on-accent hover:opacity-90 active:opacity-80',
+  secondary: `${SURFACE} ${GLASS} text-ink hover:bg-[var(--action-control-hover)]`,
+  ghost: `${SURFACE} ${GLASS} text-muted hover:bg-[var(--action-control-hover)] hover:text-ink`,
+  danger: `${SURFACE} ${GLASS} text-danger-text hover:bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]`,
 }
 
 const SIZES: Record<Size, string> = {
@@ -47,7 +55,8 @@ export function Button({
       type={type}
       disabled={disabled || loading}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-lg border font-medium whitespace-nowrap transition-[background-color,border-color,opacity] duration-150 select-none',
+        'inline-flex shrink-0 items-center justify-center rounded-lg border font-medium whitespace-nowrap select-none',
+        variant === 'primary' ? PRIMARY_MOTION : MOTION,
         'disabled:cursor-not-allowed disabled:opacity-50',
         VARIANTS[variant],
         SIZES[size],
@@ -73,7 +82,10 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cn(
-        'inline-flex size-8 items-center justify-center rounded-lg border border-line/70 bg-transparent text-muted transition-[background-color,border-color,color] duration-150 hover:border-line-strong hover:bg-hover/35 hover:text-ink active:bg-hover/45 active:text-ink disabled:pointer-events-none disabled:opacity-40',
+        'inline-flex size-8 items-center justify-center rounded-lg border text-muted hover:bg-[var(--action-control-hover)] hover:text-ink disabled:pointer-events-none disabled:opacity-40',
+        SURFACE,
+        GLASS,
+        MOTION,
         className,
       )}
       {...rest}
