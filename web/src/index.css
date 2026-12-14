@@ -199,19 +199,264 @@ dialog[open] {
 .rb-glide-select > button {
   width: 100%;
   justify-content: space-between;
-  border: 1px solid var(--border-strong);
-  background: transparent;
 }
 
-.rb-glide-select > button:hover:enabled,
-.rb-glide-select > button[aria-expanded='true'] {
-  border-color: var(--border);
-  background: color-mix(in srgb, var(--hover) 30%, transparent);
+/* GlideSelect：sincecloud 同款控件族触发器 + 浮层玻璃族菜单。 */
+.glide-select {
+  position: relative;
+  display: inline-block;
+  flex: none;
 }
 
-.rb-glide-select > div[data-state] {
+.glide-select[data-disabled] {
+  opacity: 0.5;
+}
+
+.glide-select__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--gs-chip);
+  margin: 0;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--action-control-border);
+  border-radius: var(--gs-inner-radius);
+  background-color: var(--action-control-bg);
+  -webkit-backdrop-filter: var(--action-control-blur);
+  backdrop-filter: var(--action-control-blur);
+  box-shadow: var(--action-control-inset);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--gs-font);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition:
+    background-color 150ms var(--ease-out),
+    border-color 150ms var(--ease-out),
+    transform 150ms var(--ease-spring);
+}
+
+.glide-select__trigger:disabled {
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .glide-select__trigger:hover:not(:disabled) {
+    background-color: var(--action-control-hover);
+  }
+}
+
+.glide-select__trigger[aria-expanded='true'] {
+  background-color: var(--action-control-hover);
+}
+
+.glide-select__trigger:active:not(:disabled) {
+  transform: scale(var(--press-scale));
+}
+
+.glide-select__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.glide-select__label[data-empty] {
+  color: var(--text-faint);
+}
+
+.glide-select[data-swap] .glide-select__label {
+  animation: gs-swap 120ms var(--ease-out);
+}
+
+@keyframes gs-swap {
+  from {
+    opacity: 0.55;
+    filter: blur(2px);
+  }
+}
+
+.glide-select__chevron {
+  display: inline-flex;
+  flex: none;
+  color: color-mix(in srgb, var(--text) 55%, transparent);
+  transition: transform 200ms var(--ease-out);
+}
+
+.glide-select__trigger[aria-expanded='true'] .glide-select__chevron {
+  transform: rotate(180deg);
+}
+
+.glide-select__menu {
+  position: absolute;
+  z-index: 20;
+  width: var(--gs-menu-w);
+  min-width: 100%;
+  padding: 4px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  border-radius: var(--gs-radius);
+  background-color: var(--glass-bg-strong);
+  background-image: linear-gradient(to bottom, var(--edge-highlight), transparent 1px);
+  -webkit-backdrop-filter: blur(var(--glass-blur-strong)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur-strong)) saturate(var(--glass-saturate));
+  box-shadow: none;
+  transform-origin: var(--gs-origin);
+  opacity: 0;
+  transform: scale(0.95);
+  visibility: hidden;
+  transition:
+    opacity 120ms var(--ease-out),
+    transform 120ms var(--ease-out),
+    visibility 0s linear 120ms;
+}
+
+.glide-select__menu[data-state='open'] {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  transition:
+    opacity 120ms var(--ease-out),
+    transform 120ms var(--ease-out),
+    visibility 0s linear 0s;
+}
+
+.glide-select__menu[data-side='bottom'] {
+  top: calc(100% + 6px);
+}
+
+.glide-select__menu[data-side='top'] {
+  bottom: calc(100% + 6px);
+}
+
+.glide-select__menu[data-align='left'] {
+  left: 0;
+}
+
+.glide-select__menu[data-align='right'] {
+  right: 0;
+}
+
+.glide-select__list {
+  position: relative;
+  display: grid;
+  gap: 1px;
+  touch-action: none;
+}
+
+.glide-select__pill {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--gs-row);
+  border-radius: var(--gs-inner-radius);
+  background: var(--hover);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 200ms var(--ease-out),
+    opacity 150ms ease;
+}
+
+.glide-select__option {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--gs-row);
+  padding: 0 8px;
+  border-radius: var(--gs-inner-radius);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--gs-font);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 150ms ease;
+}
+
+.glide-select__option:hover,
+.glide-select__option[aria-selected='true'] {
+  background: var(--hover);
+}
+
+.glide-select__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.glide-select__tag {
+  flex: none;
+  color: var(--text-faint);
+  font-size: calc(var(--gs-font) - 2px);
+}
+
+.glide-select__check {
+  display: inline-flex;
+  flex: none;
+  color: var(--accent);
+  visibility: hidden;
+}
+
+.glide-select__check[data-on] {
+  visibility: visible;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glide-select__trigger,
+  .glide-select__menu,
+  .glide-select__menu[data-state='open'],
+  .glide-select__pill,
+  .glide-select__chevron,
+  .glide-select__option {
+    transition: none;
+  }
+
+  .glide-select[data-swap] .glide-select__label {
+    animation: none;
+  }
+}
+
+/* 浮层玻璃（sincecloud .menu-panel）：无外投影，入场轻微下落 + 淡入。 */
+.overlay-glass {
+  border: 1px solid var(--border);
+  background-color: var(--glass-bg-strong);
+  background-image: linear-gradient(to bottom, var(--edge-highlight), transparent 1px);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: none;
+  animation: drop-in 120ms var(--ease-out) both;
+}
+
+@keyframes drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay-glass {
+    animation: none;
+  }
 }
 
 .rb-theme-switch button > span:first-child {

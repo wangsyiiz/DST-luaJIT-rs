@@ -52,7 +52,6 @@ const PAD = 4;
 const GAP = 1;
 const MENU_GAP = 6;
 const DEFAULT_OPTIONS: (string | GlideSelectOption)[] = ['One', 'Two', 'Three'];
-const STYLE = '@keyframes gs-swap{from{opacity:.6;filter:blur(2px)}}';
 
 const norm = (o: string | GlideSelectOption): GlideSelectOption => (typeof o === 'string' ? { value: o, label: o } : o);
 const textOf = (it: GlideSelectOption) => (typeof it.label === 'string' ? it.label : it.value);
@@ -123,7 +122,6 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
           ? 'bottom'
           : placement
     );
-    el.style.transitionDuration = instant.current ? '0ms' : '';
     el.dataset.state = 'closed';
     void el.offsetHeight;
     el.dataset.state = 'open';
@@ -268,7 +266,7 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
   return (
     <div
       ref={rootRef}
-      className={`group relative inline-block data-[disabled]:opacity-50${className ? ` ${className}` : ''}`}
+      className={`glide-select${className ? ` ${className}` : ''}`}
       data-size={size}
       data-disabled={disabled ? '' : undefined}
       style={
@@ -293,7 +291,6 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
         if (e.animationName === 'gs-swap' && rootRef.current) delete rootRef.current.dataset.swap;
       }}
     >
-      <style>{STYLE}</style>
       <button
         ref={triggerRef}
         type="button"
@@ -305,7 +302,7 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
         id={triggerId}
         aria-label={ariaLabel}
         disabled={disabled}
-        className="group/trigger relative m-0 inline-flex cursor-pointer touch-manipulation items-center gap-1.5 border-0 pr-2 pl-2.5 leading-none font-medium outline-none select-none [-webkit-tap-highlight-color:transparent] [font-family:inherit] [height:var(--gs-chip)] [border-radius:var(--gs-inner-radius)] [background:var(--gs-surface)] [color:var(--gs-text)] [font-size:var(--gs-font)] [transition:background-color_100ms_ease] disabled:cursor-default motion-reduce:[transition:background-color_100ms_ease] aria-expanded:[background:color-mix(in_srgb,var(--gs-highlight)_60%,var(--gs-surface))] [@media(hover:hover)_and_(pointer:fine)]:enabled:hover:[background:color-mix(in_srgb,var(--gs-highlight)_60%,var(--gs-surface))]"
+        className="glide-select__trigger"
         onPointerDown={e => {
           if (e.button !== 0 || disabled) return;
           e.currentTarget.focus({ preventScroll: true });
@@ -315,14 +312,14 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
         onKeyDown={onTriggerKey}
       >
         <span
-          className="data-[empty]:opacity-60 group-data-[swap]:animate-[gs-swap_160ms_ease] motion-reduce:group-data-[swap]:animate-none"
+          className="glide-select__label"
           key={current}
           data-empty={selected < 0 ? '' : undefined}
         >
           {selected >= 0 ? items[selected].label : placeholder}
         </span>
         <span
-          className="inline-flex [color:color-mix(in_srgb,var(--gs-text)_55%,transparent)] [transition:transform_200ms_cubic-bezier(0.23,1,0.32,1)] group-aria-expanded/trigger:rotate-180 motion-reduce:transition-none"
+          className="glide-select__chevron"
           aria-hidden="true"
         >
           <ChevronDownIcon size={12} />
@@ -331,7 +328,7 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
       {phase !== 'closed' ? (
         <div
           ref={menuRef}
-          className="absolute z-20 min-w-full scale-95 p-1 opacity-0 [width:var(--gs-menu-w)] [border-radius:var(--gs-radius)] [background:var(--gs-surface)] [box-shadow:0_4px_16px_color-mix(in_srgb,#000_22%,transparent)] [transform-origin:var(--gs-origin)] [transition:opacity_var(--gs-pop)_cubic-bezier(0.23,1,0.32,1),transform_var(--gs-pop)_cubic-bezier(0.23,1,0.32,1)] data-[state=open]:scale-100 data-[state=open]:opacity-100 data-[state=closed]:pointer-events-none data-[state=closed]:[transition-duration:var(--gs-pop-out)] data-[side=bottom]:top-[calc(100%+6px)] data-[side=top]:bottom-[calc(100%+6px)] data-[align=left]:left-0 data-[align=right]:right-0 motion-reduce:[transform:none]! motion-reduce:[transition:opacity_var(--gs-pop)_ease] motion-reduce:data-[state=closed]:[transition-duration:var(--gs-pop-out)]"
+          className="glide-select__menu"
           data-state="open"
           data-side={side}
           data-align={align}
@@ -340,7 +337,7 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
             id={`${id}-list`}
             role="listbox"
             aria-label={ariaLabel}
-            className="group/list relative grid touch-none gap-px"
+            className="glide-select__list"
             data-live={active !== null ? '' : undefined}
             onPointerOver={onListOver}
             onPointerLeave={() => {
@@ -354,7 +351,7 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
           >
             <span
               ref={pillRef}
-              className="pointer-events-none absolute top-0 right-0 left-0 opacity-0 [height:var(--gs-row)] [border-radius:var(--gs-inner-radius)] [background:var(--gs-highlight)] [transition:transform_var(--gs-glide)_cubic-bezier(0.23,1,0.32,1),opacity_150ms_ease] motion-reduce:[transition:opacity_150ms_ease]"
+              className="glide-select__pill"
               aria-hidden="true"
             />
             {items.map((it, i) => (
@@ -364,16 +361,16 @@ const GlideSelect: React.FC<GlideSelectProps> = ({
                 role="option"
                 aria-selected={i === selected}
                 data-index={i}
-                className="relative z-[1] flex cursor-pointer items-center gap-2 pr-2 pl-2.5 select-none [-webkit-tap-highlight-color:transparent] [height:var(--gs-row)] [border-radius:var(--gs-inner-radius)] [color:var(--gs-text)] [font-size:var(--gs-font)] [transition:background-color_150ms_ease] aria-selected:[background:color-mix(in_srgb,var(--gs-highlight)_60%,transparent)] group-data-[live]/list:aria-selected:bg-transparent"
+                className="glide-select__option"
               >
-                <span className="min-w-0 flex-1 truncate font-medium">{it.label}</span>
+                <span className="glide-select__name">{it.label}</span>
                 {showTags && it.tag ? (
-                  <span className="shrink-0 [color:color-mix(in_srgb,var(--gs-text)_55%,transparent)] [font-size:calc(var(--gs-font)_-_2px)]">
+                  <span className="glide-select__tag">
                     {it.tag}
                   </span>
                 ) : null}
                 <span
-                  className="inline-flex shrink-0 invisible [color:var(--gs-accent)] data-[on]:visible"
+                  className="glide-select__check"
                   data-on={i === selected ? '' : undefined}
                   aria-hidden="true"
                 >
