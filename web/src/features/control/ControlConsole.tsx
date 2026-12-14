@@ -72,6 +72,7 @@ function StartGlow({ active, children }: { active: boolean; children: ReactNode 
       theme={dark ? 'dark' : 'light'}
       backgroundColor="transparent"
       borderColor="transparent"
+      className="[&>canvas]:pointer-events-none [&>canvas]:z-[1]"
       style={{ padding: 0, margin: 0, background: 'transparent' }}
     >
       {children}
@@ -333,6 +334,7 @@ export function ControlConsole({
             variant="secondary"
             icon={<ArchiveIcon size={13} />}
             onClick={openSaveDialog}
+            disabled={busy}
           >
             选择存档
           </Button>
@@ -408,9 +410,17 @@ export function ControlConsole({
                 : shard.is_master
                   ? baseDisabled || running
                   : baseDisabled || !masterRunning
+              const shardPending = shardRunning
+                ? (stopShard.isPending && stopShard.variables === shard.name) || stop.isPending
+                : start.isPending &&
+                  start.variables?.shards.length === 1 &&
+                  start.variables.shards[0] === shard.name
               return (
-                <div key={shard.name} className="flex min-w-0 items-center gap-3 py-1">
-                  <div className="flex min-w-0 max-w-[45%] shrink items-center gap-1.5">
+                <div
+                  key={shard.name}
+                  className="grid min-w-0 grid-cols-[7rem_minmax(0,1fr)_7.5rem_4.5rem] items-center gap-3 py-1"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <span
                       className="truncate font-mono text-sm leading-7 text-ink"
                       title={shard.name}
@@ -434,13 +444,14 @@ export function ControlConsole({
                       />
                     </div>
                   </div>
-                  <span className="tnum shrink-0 text-xs leading-7 text-faint">
+                  <span className="tnum text-right text-xs leading-7 whitespace-nowrap text-faint">
                     {memory.kb > 0 ? memory.mb.toFixed(1) : '0'} MB ·{' '}
                     {memory.kb > 0 ? percent.toFixed(1) : '0'}%
                   </span>
                   <Button
                     size="sm"
                     variant="secondary"
+                    loading={shardPending}
                     disabled={inlineDisabled}
                     onClick={() => {
                       if (shardRunning) {
@@ -450,7 +461,7 @@ export function ControlConsole({
                         start.mutate({ vm, shards: [shard.name] })
                       }
                     }}
-                    className="min-w-[60px]"
+                    className="w-full"
                   >
                     {shardRunning ? '停止' : '启动'}
                   </Button>
