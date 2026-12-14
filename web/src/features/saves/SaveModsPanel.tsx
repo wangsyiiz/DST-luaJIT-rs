@@ -159,7 +159,7 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
               {menuOpen ? (
                 <div
                   role="menu"
-                  className="absolute top-full right-0 z-20 mt-1 w-36 overflow-hidden rounded-lg border border-line bg-surface py-1 shadow-xl"
+                  className="overlay-glass absolute top-full right-0 z-20 mt-1 w-36 overflow-hidden rounded-lg p-1"
                   onKeyDown={handleMenuKeyDown}
                 >
                   <button
@@ -169,7 +169,7 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
                     type="button"
                     role="menuitem"
                     disabled={enqueue.isPending}
-                    className="block w-full px-3 py-1.5 text-left text-sm text-ink hover:bg-hover/35 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="block w-full rounded-md px-3 py-1.5 text-left text-sm text-ink transition-colors hover:enabled:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
                     onClick={() => enqueue.mutate('download')}
                   >
                     下载全部
@@ -181,7 +181,7 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
                     type="button"
                     role="menuitem"
                     disabled={enqueue.isPending}
-                    className="block w-full px-3 py-1.5 text-left text-sm text-ink hover:bg-hover/35 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="block w-full rounded-md px-3 py-1.5 text-left text-sm text-ink transition-colors hover:enabled:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
                     onClick={() => enqueue.mutate('update')}
                   >
                     更新全部
