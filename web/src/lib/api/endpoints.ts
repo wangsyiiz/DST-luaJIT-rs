@@ -20,6 +20,7 @@ import type {
   ModQueueEnqueueResponse,
   ModQueueRequest,
   ModQueueResponse,
+  ModUpdatesResponse,
   ModsResponse,
   PlayersResponse,
   PluginsResponse,
@@ -217,6 +218,17 @@ export const api = {
       'GET',
       `/api/saves/${encodeURIComponent(cluster)}/mods`,
       { signal },
+    )
+  },
+
+  saveModUpdates(cluster: string, refresh = false, signal?: AbortSignal) {
+    return request<ModUpdatesResponse>(
+      'GET',
+      `/api/saves/${encodeURIComponent(cluster)}/mod-updates`,
+      {
+        query: { refresh: refresh ? 1 : undefined },
+        signal,
+      },
     )
   },
 

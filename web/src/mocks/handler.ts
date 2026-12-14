@@ -336,6 +336,10 @@ export async function mockRequest(
       if (!hasCluster(cluster)) return err(404, `存档不存在: ${cluster}`)
       return ok(saveMods(cluster))
     }
+    if (rest[1] === 'mod-updates' && method === 'GET') {
+      if (!hasCluster(cluster)) return err(404, `存档不存在: ${cluster}`)
+      return ok({ mods: [], checked_at: Math.floor(Date.now() / 1000) })
+    }
     if (rest[1] === 'mods' && method === 'PUT' && rest[2]) {
       if (!hasCluster(cluster)) return err(404, `存档不存在: ${cluster}`)
       const id = decodeURIComponent(rest[2])

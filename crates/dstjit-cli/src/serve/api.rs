@@ -14,7 +14,7 @@ use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
 use crate::serve::{
     config_api, connect, console, install, items, mod_icons, mod_options, modqueue, mods, players,
-    plugins, save_config, saves, scheduler, static_files, system, upload,
+    mod_updates, plugins, save_config, saves, scheduler, static_files, system, upload,
 };
 
 pub fn router() -> StateRouter {
@@ -59,6 +59,7 @@ pub fn router() -> StateRouter {
             get(shard_values).put(put_shard_values),
         )
         .route("/api/saves/{cluster}/mods", get(list_save_mods))
+        .route("/api/saves/{cluster}/mod-updates", get(save_mod_updates))
         .route("/api/saves/{cluster}/mods/{id}", put(update_save_mod))
         .route("/api/config/schema", get(config_schema))
         .route("/api/config", get(config_values).put(put_config))
@@ -358,6 +359,22 @@ async fn list_save_mods(
     Path(cluster): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(mod_options::list(&state, &cluster)?))
+}
+
+async fn save_mod_updates(
+    State(state): State<AppState>,
+    Path(cluster): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let refresh = query
+        .get("refresh")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let state = state.clone();
+    let result = tokio::task::spawn_blocking(move || mod_updates::value(&state, &cluster, refresh))
+        .await
+        .map_err(|e| ApiError::internal(format!("mod-updates 任务失败: {e}")))??;
+    Ok(Json(result))
 }
 
 async fn update_save_mod(

@@ -17,6 +17,7 @@ use tokio::sync::Notify;
 use dstjit_host::config::ModsQueueConfig;
 
 use crate::serve::error::ApiError;
+use crate::serve::mod_updates::ModUpdatesCache;
 use crate::serve::mods::{self, dstjit_bin};
 use crate::serve::state::{AppState, unix_now_secs};
 use crate::util::ServerPaths;
@@ -89,12 +90,13 @@ struct Inner {
     dir: PathBuf,
     persist_path: PathBuf,
     config: ModsQueueConfig,
+    mod_updates: Arc<ModUpdatesCache>,
     state: Mutex<QueueState>,
     notify: Notify,
 }
 
 impl ModQueue {
-    pub fn new(dir: &Path) -> Self {
+    pub fn new(dir: &Path, mod_updates: Arc<ModUpdatesCache>) -> Self {
         let lib = ServerPaths::new(dir).lib;
         let config = dstjit_host::config::load_path(&lib.join("dstjit.json"))
             .config
@@ -109,6 +111,7 @@ impl ModQueue {
                 dir: dir.to_path_buf(),
                 persist_path,
                 config,
+                mod_updates,
                 state: Mutex::new(state),
                 notify: Notify::new(),
             }),
@@ -272,6 +275,8 @@ impl ModQueue {
         let ended_at = unix_now_secs();
         match outcome {
             Ok(()) => {
+                // 更新/下载成功后立刻失效 mod-updates 缓存，避免下一次查询仍显示可更新。
+                self.inner.mod_updates.invalidate_all();
                 state.recent.push_back(Recent {
                     id: task.id.clone(),
                     action: task.action,

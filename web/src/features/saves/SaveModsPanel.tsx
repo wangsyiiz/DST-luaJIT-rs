@@ -4,8 +4,10 @@ import { api } from '../../lib/api/endpoints'
 import { describeError } from '../../lib/api/client'
 import type {
   JsonValue,
+  ModUpdateInfo,
   ModQueueAction,
   ModQueueResponse,
+  ModUpdatesResponse,
   SaveMod,
   SaveModsResponse,
 } from '../../lib/api/types'
@@ -51,6 +53,11 @@ function normalizeMods(data: SaveModsResponse | undefined): SaveMod[] {
   }))
 }
 
+/** 存档 modoverrides 用 `workshop-<id>`，mod-updates 返回归一化后的数字 id。 */
+function normalizeModId(id: string): string {
+  return id.startsWith('workshop-') ? id.slice('workshop-'.length) : id
+}
+
 export function SaveModsPanel({ cluster }: { cluster: string }) {
   const queryClient = useQueryClient()
   const queue = useModQueue()
@@ -63,9 +70,27 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
     queryKey: ['save-mods', cluster],
     queryFn: ({ signal }) => api.saveMods(cluster, signal),
   })
+  const updates = useQuery({
+    queryKey: ['save-mod-updates', cluster],
+    queryFn: ({ signal }) => api.saveModUpdates(cluster, false, signal),
+  })
   const list = normalizeMods(mods.data)
+  const updatesById = useMemo(() => {
+    const map = new Map<string, ModUpdateInfo>()
+    for (const item of updates.data?.mods ?? []) {
+      map.set(normalizeModId(item.id), item)
+    }
+    return map
+  }, [updates.data])
   const downloadIds = list.filter((mod) => mod.installed === false).map((mod) => mod.id)
-  const updateIds = list.filter((mod) => mod.installed !== false).map((mod) => mod.id)
+  const detectingUpdates = updates.isPending || updates.isFetching
+  const updatesKnown = !updates.isError && !updates.isPending
+  const installedIds = list.filter((mod) => mod.installed !== false).map((mod) => mod.id)
+  const updateIds = updates.isError
+    ? installedIds
+    : installedIds.filter(
+        (id) => updatesById.get(normalizeModId(id))?.update_available === true,
+      )
   const inconsistent = mods.data?.inconsistent === true
   const enqueue = useMutation({
     mutationFn: ({ action, ids }: { action: ModQueueAction; ids: string[] }) =>
@@ -133,6 +158,7 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: ['save-mods', cluster] })
     await queryClient.invalidateQueries({ queryKey: ['mods'] })
+    await queryClient.invalidateQueries({ queryKey: ['save-mod-updates', cluster] })
   }
 
   return (
@@ -210,10 +236,19 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
                     }}
                     type="button"
                     role="menuitem"
-                    disabled={queueActiveAction !== null || updateIds.length === 0}
+                    disabled={
+                      queueActiveAction !== null ||
+                      detectingUpdates ||
+                      updateIds.length === 0
+                    }
                     className="block w-full rounded-md px-3 py-1.5 text-left text-sm text-ink transition-colors hover:enabled:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
                     onClick={() => {
-                      if (queueActiveAction !== null || updateIds.length === 0) return
+                      if (
+                        queueActiveAction !== null ||
+                        detectingUpdates ||
+                        updateIds.length === 0
+                      )
+                        return
                       enqueue.mutate({ action: 'update', ids: updateIds })
                     }}
                   >
@@ -247,6 +282,10 @@ export function SaveModsPanel({ cluster }: { cluster: string }) {
                 cluster={cluster}
                 mod={mod}
                 queueEntry={queueEntryFor(queue.data, mod.id)}
+                updateInfo={
+                  updatesKnown ? updatesById.get(normalizeModId(mod.id)) : undefined
+                }
+                detectingUpdates={detectingUpdates}
                 onSaved={() => void refresh()}
               />
             ))}
@@ -261,11 +300,15 @@ function ModRow({
   cluster,
   mod,
   queueEntry,
+  updateInfo,
+  detectingUpdates,
   onSaved,
 }: {
   cluster: string
   mod: SaveMod
   queueEntry: ModQueueEntry | null
+  updateInfo: ModUpdateInfo | undefined
+  detectingUpdates: boolean
   onSaved: () => void
 }) {
   const queryClient = useQueryClient()
@@ -350,10 +393,15 @@ function ModRow({
     onError: (updateError) => toast.error(describeError(updateError)),
   })
 
+  const recheck = useMutation({
+    mutationFn: () => api.saveModUpdates(cluster, true),
+  })
+
   const running = queueEntry?.state === 'running'
   const pending = queueEntry?.state === 'pending'
   const percent = running ? queueEntry.percent : null
   const queuedAction = queueEntry?.action
+  const noUpdate = updateInfo?.update_available === false
   const progress =
     percent !== null && percent !== undefined
       ? `linear-gradient(to right, color-mix(in srgb, var(--accent) 12%, transparent) ${percent}%, transparent ${percent}%)`
@@ -362,6 +410,33 @@ function ModRow({
     if (running) return percent === null ? `${label}…` : `${label} ${Math.round(percent)}%`
     if (pending) return '等待中'
     return label
+  }
+
+  async function handleUpdate() {
+    if (
+      recheck.isPending ||
+      detectingUpdates ||
+      update.isPending ||
+      pending ||
+      (running && queuedAction === 'update') ||
+      noUpdate
+    ) {
+      return
+    }
+    try {
+      const data = await recheck.mutateAsync()
+      queryClient.setQueryData<ModUpdatesResponse>(['save-mod-updates', cluster], data)
+      const latest = data.mods?.find(
+        (item) => normalizeModId(item.id) === normalizeModId(mod.id),
+      )
+      if (latest?.update_available === false) {
+        toast.success('已是最新')
+        return
+      }
+    } catch {
+      // 重检失败时照常入队更新。
+    }
+    update.mutate()
   }
 
   return (
@@ -409,16 +484,21 @@ function ModRow({
               variant="secondary"
               icon={<DownloadIcon size={13} />}
               loading={
+                recheck.isPending ||
+                detectingUpdates ||
                 update.isPending ||
                 (pending && queuedAction === 'update') ||
                 (running && queuedAction === 'update' && percent === null)
               }
               disabled={
+                recheck.isPending ||
+                detectingUpdates ||
                 update.isPending ||
                 pending ||
-                (running && queuedAction === 'update')
+                (running && queuedAction === 'update') ||
+                noUpdate
               }
-              onClick={() => update.mutate()}
+              onClick={() => void handleUpdate()}
             >
               {queuedAction === 'update' ? actionLabel('更新') : '更新'}
             </Button>

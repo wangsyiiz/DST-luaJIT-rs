@@ -34,6 +34,7 @@ export function useModQueue() {
         toast.success(`模组处理完成：成功 ${done} / 失败 ${failed}`)
         void queryClient.invalidateQueries({ queryKey: ['mods'] })
         void queryClient.invalidateQueries({ queryKey: ['save-mods'] })
+        void queryClient.invalidateQueries({ queryKey: ['save-mod-updates'] })
       }
     }
     previousActive.current = active

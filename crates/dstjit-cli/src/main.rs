@@ -5,6 +5,7 @@
 //!   dstjit sign --bin <dontstarve_dedicated_server_nullrenderer_x64> --out signatures_server.json
 //!   dstjit verify --db signatures_server.json --bin <...>
 
+mod acf;
 mod cluster;
 mod cmd;
 mod doctor;
@@ -13,6 +14,7 @@ mod log;
 mod lua_value;
 mod mod_cmd;
 mod mod_info;
+mod mod_updates;
 mod run;
 mod serve;
 mod status;
@@ -48,7 +50,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
-    /// 服务器 mod：add / list / info / remove / search
+    /// 服务器 mod：add / list / info / remove / search / check-updates
     Mod {
         #[command(subcommand)]
         cmd: ModCmd,
@@ -288,6 +290,8 @@ enum ModCmd {
     Remove(ModRemoveArgs),
     /// 搜索本地 mod（有 key 时再查 Steam）
     Search(ModSearchArgs),
+    /// 对比本地版本清单与 Steam 最新版本
+    CheckUpdates(ModCheckUpdatesArgs),
 }
 
 #[derive(clap::Args, Debug)]
@@ -385,6 +389,19 @@ struct ModSearchArgs {
     /// Steam Web API key（缺省读 STEAM_API_KEY）
     #[arg(long)]
     api_key: Option<String>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct ModCheckUpdatesArgs {
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// cluster 名或 cluster 目录
+    #[arg(long)]
+    cluster: Option<String>,
     /// 输出 JSON
     #[arg(long)]
     json: bool,
@@ -617,6 +634,7 @@ fn command_aliases(key: &str) -> &'static [(char, &'static str)] {
             ('j', "--json"),
         ],
         "mod search" => &[('l', "--local-only"), ('a', "--api-key"), ('j', "--json")],
+        "mod check-updates" => &[('d', "--dir"), ('c', "--cluster"), ('j', "--json")],
         _ => &[],
     }
 }
@@ -672,6 +690,11 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 dir: args.dir,
                 local_only: args.local_only,
                 api_key: args.api_key,
+                json: args.json,
+            }),
+            ModCmd::CheckUpdates(args) => mod_updates::run(mod_updates::CheckUpdatesOptions {
+                dir: args.dir,
+                cluster: args.cluster,
                 json: args.json,
             }),
         },

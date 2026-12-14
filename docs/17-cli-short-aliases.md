@@ -33,10 +33,11 @@ mod update:  -d=--dir -c=--cluster -e=--enable -s=--shard -t=--steamcmd -j=--jso
 mod list:    -d=--dir -c=--cluster -j=--json
 mod remove:  -d=--dir -p=--purge-overrides -s=--shard -j=--json
 mod search:  -l=--local-only -a=--api-key -j=--json
+mod check-updates: -d=--dir -c=--cluster -j=--json
 ```
 
 steam 的 `-d/-a/-b/-v/-s/-u/-y` 对 `steam install` 与 `steam update` 都适用。
-`mod add/list/remove/search` 各用自己那一行，不与 `mod` 单独的命令共享。
+`mod add/list/remove/search/check-updates` 各用自己那一行，不与 `mod` 单独的命令共享。
 
 冲突处理：同一子命令里 `-v` 有业务含义时（run/install/steam 的 `--vm`/`--validate`）
 按子命令表优先；没有定义 `-v` 的子命令才回落到全局 `--version`。`-h` 始终是
