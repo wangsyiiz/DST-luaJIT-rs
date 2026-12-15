@@ -4,20 +4,14 @@
 //! `serve` 现有函数或 `dstjit` CLI 子进程，不另写能力实现。
 
 use std::collections::HashMap;
-use std::convert::Infallible;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use futures_core::Stream;
 use serde_json::{Map, Value, json};
-use tokio::time::{Instant, Sleep};
 
 use crate::dev::{ADD_TEMPLATES, CREATE_TEMPLATES};
 use crate::serve::cli;
@@ -34,8 +28,6 @@ const SUPPORTED_PROTOCOL_VERSIONS: [&str; 2] = ["2025-03-26", "2024-11-05"];
 const MCP_SESSION_HEADER: &str = "mcp-session-id";
 const CONFIRM_ERROR: &str = "需要显式确认：confirm=true";
 const JSONRPC_VERSION: &str = "2.0";
-const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
-const SSE_HEARTBEAT_FRAME: &[u8] = b": ping\n\n";
 
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -143,56 +135,24 @@ pub(crate) async fn post(State(state): State<AppState>, body: Bytes) -> Response
 }
 
 pub(crate) async fn get() -> Response {
-    let body = Body::from_stream(HeartbeatStream::new(SSE_HEARTBEAT_INTERVAL));
+    let body = json!({
+        "jsonrpc": JSONRPC_VERSION,
+        "id": Value::Null,
+        "error": {
+            "code": -32601,
+            "message": "GET /mcp: server-initiated SSE stream not supported",
+        },
+    });
     Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/event-stream")
-        .header(header::CACHE_CONTROL, "no-store")
-        .header(header::CONNECTION, "keep-alive")
-        .body(body)
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        .status(StatusCode::METHOD_NOT_ALLOWED)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ALLOW, "POST, DELETE")
+        .body(Body::from(body.to_string()))
+        .unwrap_or_else(|_| StatusCode::METHOD_NOT_ALLOWED.into_response())
 }
 
 pub(crate) async fn delete() -> Response {
     StatusCode::NO_CONTENT.into_response()
-}
-
-/// GET `/mcp` 的 SSE 长连接：连接建立即发一帧注释心跳，之后每 15s 一行 `: ping`。
-/// 客户端断开后 hyper 丢弃 body 并结束任务；不阻塞运行时。
-struct HeartbeatStream {
-    interval: Duration,
-    initial: bool,
-    timer: Pin<Box<Sleep>>,
-}
-
-impl HeartbeatStream {
-    fn new(interval: Duration) -> Self {
-        Self {
-            interval,
-            initial: true,
-            timer: Box::pin(tokio::time::sleep(interval)),
-        }
-    }
-}
-
-impl Stream for HeartbeatStream {
-    type Item = Result<Bytes, Infallible>;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        if this.initial {
-            this.initial = false;
-            this.timer.as_mut().reset(Instant::now() + this.interval);
-            return Poll::Ready(Some(Ok(Bytes::from_static(SSE_HEARTBEAT_FRAME))));
-        }
-        match this.timer.as_mut().poll(cx) {
-            Poll::Ready(()) => {
-                this.timer.as_mut().reset(Instant::now() + this.interval);
-                Poll::Ready(Some(Ok(Bytes::from_static(SSE_HEARTBEAT_FRAME))))
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
 }
 
 fn new_session_id() -> String {

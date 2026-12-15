@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -470,81 +470,6 @@ fn decode_chunked(mut data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 读取 GET /mcp 的 SSE 响应头与首段心跳，并确认连接在短暂等待后仍保持打开。
-fn sse_probe(
-    addr: SocketAddr,
-    headers: &[(&str, &str)],
-) -> (u16, HashMap<String, String>, String) {
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
-        .unwrap_or_else(|error| panic!("connect {addr}: {error}"));
-    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    let mut request = format!(
-        "GET /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\n"
-    );
-    for (key, value) in headers {
-        request.push_str(&format!("{key}: {value}\r\n"));
-    }
-    request.push_str("\r\n");
-    stream.write_all(request.as_bytes()).unwrap();
-
-    let mut buffer = Vec::new();
-    let mut chunk = [0u8; 512];
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(count) => {
-                buffer.extend_from_slice(&chunk[..count]);
-                if let Some(split) = buffer
-                    .windows(4)
-                    .position(|window| window == b"\r\n\r\n")
-                    && buffer.len() > split + 4
-                {
-                    break;
-                }
-            }
-            Err(error)
-                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
-            {
-                break;
-            }
-            Err(error) => panic!("SSE read: {error}"),
-        }
-    }
-    let split = buffer
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .expect("SSE headers");
-    let header_text = String::from_utf8_lossy(&buffer[..split]).into_owned();
-    let status = header_text
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse().ok())
-        .expect("SSE status");
-    let mut map = HashMap::new();
-    for line in header_text.lines().skip(1) {
-        if let Some((key, value)) = line.split_once(':') {
-            map.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
-        }
-    }
-    let body = String::from_utf8_lossy(&buffer[split + 4..]).into_owned();
-
-    // 连接不应立即 EOF：200ms 内要么无数据（超时=仍打开），要么仍是心跳数据。
-    stream
-        .set_read_timeout(Some(Duration::from_millis(200)))
-        .unwrap();
-    let mut extra = [0u8; 64];
-    match stream.read(&mut extra) {
-        Ok(0) => panic!("SSE connection closed immediately"),
-        Ok(_) => {}
-        Err(error)
-            if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-        Err(error) => panic!("SSE second read: {error}"),
-    }
-    drop(stream);
-    (status, map, body)
-}
-
 fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -604,33 +529,9 @@ fn mcp_protocol_initialize_ping_errors_and_tool_list() {
     );
     assert_eq!(response["error"]["code"], -32602, "{response}");
 
-    // GET /mcp：200 SSE 长连接（忽略 session / Last-Event-ID）；DELETE：200/204。
-    let session = mcp.session.clone().expect("session id");
-    let (status, headers, body) = sse_probe(
-        mcp.serve.addr,
-        &[
-            ("Accept", "text/event-stream"),
-            ("Mcp-Session-Id", session.as_str()),
-            ("Last-Event-ID", "0"),
-        ],
-    );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        headers.get("content-type").map(String::as_str),
-        Some("text/event-stream"),
-        "{headers:?}"
-    );
-    assert_eq!(
-        headers.get("cache-control").map(String::as_str),
-        Some("no-store"),
-        "{headers:?}"
-    );
-    assert_eq!(
-        headers.get("connection").map(String::as_str),
-        Some("keep-alive"),
-        "{headers:?}"
-    );
-    assert!(body.contains(": ping"), "missing SSE heartbeat: {body:?}");
+    // GET /mcp 无 SSE：405；DELETE /mcp：200/204。
+    let (status, _, _) = mcp.serve.request("GET", "/mcp", &[], "");
+    assert_eq!(status, 405);
     let (status, _, _) = mcp.serve.request("DELETE", "/mcp", &[], "");
     assert!(status == 200 || status == 204, "DELETE status {status}");
 
