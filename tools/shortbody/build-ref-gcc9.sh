@@ -57,7 +57,7 @@ done
 GCC="$TOOL/usr/bin/gcc-9"
 B="$TOOL/usr/lib/gcc/x86_64-linux-gnu/9"
 export LD_LIBRARY_PATH="$TOOL/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-"$GCC" --version | head -1
+"$GCC" --version | sed -n '1p'
 
 CORE=(lapi lcode ldebug ldo ldump lfunc lgc llex lmem lobject lopcodes
       lparser lstate lstring ltable ltm lundump lvm lzio
@@ -88,7 +88,7 @@ fi
   --lua-version "Lua 5.1.5" \
   --compiler "gcc 9.4.0 -O2 -g -fPIC -DLUA_USE_LINUX"
 
-readelf -S "$OUT/liblua51ref-gcc9.so" | grep -q '\.symtab'
-nm -D --defined-only "$OUT/liblua51ref-gcc9.so" | grep -q ' T lua_gettop$'
+readelf -S "$OUT/liblua51ref-gcc9.so" | grep '\.symtab' >/dev/null
+nm -D --defined-only "$OUT/liblua51ref-gcc9.so" | grep ' T lua_gettop$' >/dev/null
 echo "built $OUT/liblua51ref-gcc9.so"
 sha256sum "$OUT/liblua51ref-gcc9.so" "$OUT/ref-functions-gcc9.json"
