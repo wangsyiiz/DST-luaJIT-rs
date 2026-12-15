@@ -5,7 +5,9 @@
 //! `modoverrides.lua`。
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -17,6 +19,9 @@ pub const MAX_NAME_CHARS: usize = 128;
 pub const MAX_DESCRIPTION_CHARS: usize = 1024;
 pub const MAX_AUTHOR_CHARS: usize = 128;
 pub const MAX_VERSION_CHARS: usize = 32;
+pub const MAX_LIST_ENTRIES: usize = 1000;
+pub const MAX_READ_BYTES: u64 = 512 * 1024;
+pub const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const API_VERSION: i64 = 10;
 const DEFAULT_VERSION: &str = "0.1.0";
 const DEFAULT_DESCRIPTION: &str = "A minimal Don't Starve Together mod.";
@@ -46,6 +51,27 @@ pub struct ApplyOptions {
     pub json: bool,
 }
 
+pub struct FilesOptions {
+    pub folder: String,
+    pub dir: Option<PathBuf>,
+    pub json: bool,
+}
+
+pub struct ReadOptions {
+    pub folder: String,
+    pub path: String,
+    pub dir: Option<PathBuf>,
+    pub json: bool,
+}
+
+pub struct WriteOptions {
+    pub folder: String,
+    pub path: String,
+    pub dir: Option<PathBuf>,
+    pub content_file: PathBuf,
+    pub json: bool,
+}
+
 pub fn validate_folder(folder: &str) -> Result<(), CliError> {
     let valid = !folder.is_empty()
         && folder.chars().count() <= 64
@@ -61,6 +87,301 @@ pub fn validate_folder(folder: &str) -> Result<(), CliError> {
         return Err(CliError::usage("folder 不能以 workshop- 开头"));
     }
     Ok(())
+}
+
+/// 用户输入的工程内相对路径：只允许普通 `/` 分隔段，拒绝绝对路径、`.`、`..`、空段与 NUL。
+pub fn validate_rel_path(rel: &str) -> Result<PathBuf, CliError> {
+    if rel.is_empty() {
+        return Err(CliError::usage("路径不能为空"));
+    }
+    if rel.contains('\0') {
+        return Err(CliError::usage("路径不能包含 NUL 字节"));
+    }
+    if rel.starts_with('/') || Path::new(rel).is_absolute() {
+        return Err(CliError::usage("路径必须是工程内相对路径（不能以 / 开头）"));
+    }
+    let mut path = PathBuf::new();
+    for segment in rel.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(CliError::usage("路径不能包含 .、.. 或空段"));
+        }
+        path.push(segment);
+    }
+    Ok(path)
+}
+
+fn project_root(dir: &Path, folder: &str) -> Result<(PathBuf, PathBuf), CliError> {
+    validate_folder(folder)?;
+    let root = dir.join("dev_mods").join(folder);
+    if !root.is_dir() {
+        return Err(CliError::usage(format!(
+            "dev 工程不存在: {}",
+            root.display()
+        )));
+    }
+    let canonical = fs::canonicalize(&root).map_err(|e| {
+        CliError::usage(format!("无法解析 dev 工程 {}: {e}", root.display()))
+    })?;
+    Ok((root, canonical))
+}
+
+fn inside_root(resolved: &Path, root_canonical: &Path) -> bool {
+    resolved.starts_with(root_canonical)
+}
+
+fn list_project_files(root: &Path) -> Result<Vec<Value>, CliError> {
+    let mut entries: Vec<(String, &'static str, u64)> = Vec::new();
+    collect_entries(root, Path::new(""), &mut entries)?;
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries
+        .into_iter()
+        .map(|(path, kind, size)| json!({ "path": path, "type": kind, "size": size }))
+        .collect())
+}
+
+fn collect_entries(
+    dir: &Path,
+    prefix: &Path,
+    out: &mut Vec<(String, &'static str, u64)>,
+) -> Result<(), CliError> {
+    let read_dir = fs::read_dir(dir).map_err(|e| {
+        CliError::install(format!("读取目录 {} 失败: {e}", dir.display()))
+    })?;
+    let mut children: Vec<_> = read_dir.flatten().collect();
+    children.sort_by_key(|entry| entry.file_name());
+
+    for entry in children {
+        let name = entry.file_name();
+        let name_text = name.to_string_lossy();
+        if name_text == ".git" || name_text == "node_modules" {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        // 符号链接不进入列表：避免把工程外文件的大小/路径暴露给编辑器。
+        if file_type.is_symlink() {
+            continue;
+        }
+        let rel = prefix.join(&name);
+        let rel_text = rel.to_string_lossy().replace('\\', "/");
+        if file_type.is_dir() {
+            if out.len() >= MAX_LIST_ENTRIES {
+                return Err(CliError::usage(format!(
+                    "文件列表超过 {MAX_LIST_ENTRIES} 条上限"
+                )));
+            }
+            out.push((rel_text, "dir", 0));
+            collect_entries(&entry.path(), &rel, out)?;
+        } else if file_type.is_file() {
+            if out.len() >= MAX_LIST_ENTRIES {
+                return Err(CliError::usage(format!(
+                    "文件列表超过 {MAX_LIST_ENTRIES} 条上限"
+                )));
+            }
+            let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            out.push((rel_text, "file", size));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_existing_file(
+    root: &Path,
+    root_canonical: &Path,
+    rel: &Path,
+) -> Result<PathBuf, CliError> {
+    let candidate = root.join(rel);
+    let rel_text = rel.to_string_lossy();
+    let _ = fs::symlink_metadata(&candidate).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            CliError::usage(format!("文件不存在: {rel_text}"))
+        } else {
+            CliError::usage(format!("无法访问 {rel_text}: {e}"))
+        }
+    })?;
+    let resolved = fs::canonicalize(&candidate).map_err(|e| {
+        CliError::usage(format!("无法解析 {rel_text}（可能是失效符号链接）: {e}"))
+    })?;
+    if !inside_root(&resolved, root_canonical) {
+        return Err(CliError::usage("路径越界：解析后不在工程根内"));
+    }
+    Ok(resolved)
+}
+
+fn read_project_file(root: &Path, root_canonical: &Path, rel: &Path) -> Result<Value, CliError> {
+    let resolved = resolve_existing_file(root, root_canonical, rel)?;
+    let meta = fs::metadata(&resolved).map_err(|e| {
+        CliError::usage(format!("无法读取 {}: {e}", rel.to_string_lossy()))
+    })?;
+    if !meta.is_file() {
+        return Err(CliError::usage(format!(
+            "路径不是文件: {}",
+            rel.to_string_lossy()
+        )));
+    }
+    if meta.len() > MAX_READ_BYTES {
+        return Err(CliError::usage(format!(
+            "文件超过 {}KB 上限，无法作为文本打开",
+            MAX_READ_BYTES / 1024
+        )));
+    }
+    let bytes = fs::read(&resolved).map_err(|e| {
+        CliError::usage(format!("读取 {} 失败: {e}", rel.to_string_lossy()))
+    })?;
+    if bytes.len() as u64 > MAX_READ_BYTES {
+        return Err(CliError::usage(format!(
+            "文件超过 {}KB 上限，无法作为文本打开",
+            MAX_READ_BYTES / 1024
+        )));
+    }
+    if bytes.contains(&0) {
+        return Err(CliError::usage("文件包含 NUL 字节，看起来是二进制文件"));
+    }
+    let content = String::from_utf8(bytes)
+        .map_err(|_| CliError::usage("文件不是有效的 UTF-8 文本"))?;
+    Ok(json!({
+        "path": rel.to_string_lossy(),
+        "content": content,
+        "size": content.len(),
+    }))
+}
+
+fn prepare_write_parent(
+    root: &Path,
+    root_canonical: &Path,
+    rel: &Path,
+) -> Result<PathBuf, CliError> {
+    let parent = rel.parent().unwrap_or_else(|| Path::new(""));
+    let mut current = root.to_path_buf();
+    for component in parent.components() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    let resolved = fs::canonicalize(&current).map_err(|e| {
+                        CliError::usage(format!(
+                            "父目录符号链接无效 {}: {e}",
+                            current.display()
+                        ))
+                    })?;
+                    if !inside_root(&resolved, root_canonical) {
+                        return Err(CliError::usage("路径越界：父目录指向工程外"));
+                    }
+                    current = resolved;
+                } else if !meta.is_dir() {
+                    return Err(CliError::usage(format!(
+                        "父路径不是目录: {}",
+                        current.display()
+                    )));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current).map_err(|err| {
+                    CliError::install(format!(
+                        "无法创建目录 {}: {err}",
+                        current.display()
+                    ))
+                })?;
+            }
+            Err(e) => {
+                return Err(CliError::install(format!(
+                    "无法访问 {}: {e}",
+                    current.display()
+                )));
+            }
+        }
+    }
+    let canonical = fs::canonicalize(&current).map_err(|e| {
+        CliError::install(format!("无法解析父目录 {}: {e}", current.display()))
+    })?;
+    if !inside_root(&canonical, root_canonical) {
+        return Err(CliError::usage("路径越界：父目录不在工程根内"));
+    }
+    Ok(canonical)
+}
+
+fn read_content_file(path: &Path) -> Result<Vec<u8>, CliError> {
+    let mut bytes = Vec::new();
+    if path == Path::new("-") {
+        std::io::stdin()
+            .read_to_end(&mut bytes)
+            .map_err(|e| CliError::usage(format!("读取 stdin 失败: {e}")))?;
+    } else {
+        bytes = fs::read(path).map_err(|e| {
+            CliError::usage(format!(
+                "读取 --content-file {} 失败: {e}",
+                path.display()
+            ))
+        })?;
+    }
+    Ok(bytes)
+}
+
+fn write_project_file(
+    root: &Path,
+    root_canonical: &Path,
+    rel: &Path,
+    bytes: &[u8],
+) -> Result<Value, CliError> {
+    if bytes.len() > MAX_WRITE_BYTES {
+        return Err(CliError::usage(format!(
+            "内容超过 {}KB 上限",
+            MAX_WRITE_BYTES / 1024
+        )));
+    }
+    if bytes.contains(&0) {
+        return Err(CliError::usage("内容包含 NUL 字节，不能写入为文本"));
+    }
+    let content = std::str::from_utf8(bytes)
+        .map_err(|_| CliError::usage("内容不是有效的 UTF-8 文本"))?;
+    let parent = prepare_write_parent(root, root_canonical, rel)?;
+    let Some(file_name) = rel.file_name() else {
+        return Err(CliError::usage("路径缺少文件名"));
+    };
+    let target = parent.join(file_name);
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() {
+            let resolved = fs::canonicalize(&target).map_err(|e| {
+                CliError::usage(format!(
+                    "目标符号链接无效 {}: {e}",
+                    rel.to_string_lossy()
+                ))
+            })?;
+            if !inside_root(&resolved, root_canonical) {
+                return Err(CliError::usage("路径越界：目标指向工程外"));
+            }
+        } else if !meta.is_file() {
+            return Err(CliError::usage(format!(
+                "目标路径不是普通文件: {}",
+                rel.to_string_lossy()
+            )));
+        }
+    }
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(".dstjit-write-{}-{stamp}.tmp", std::process::id()));
+    fs::write(&tmp, bytes).map_err(|e| {
+        CliError::install(format!(
+            "写入临时文件 {} 失败: {e}",
+            tmp.display()
+        ))
+    })?;
+    if let Err(e) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(CliError::install(format!(
+            "写入 {} 失败: {e}",
+            target.display()
+        )));
+    }
+    Ok(json!({
+        "ok": true,
+        "path": rel.to_string_lossy(),
+        "size": content.len(),
+    }))
 }
 
 fn check_len(label: &str, value: &str, max: usize) -> Result<(), CliError> {
@@ -638,6 +959,56 @@ pub fn run_apply(opts: ApplyOptions) -> Result<(), CliError> {
     Ok(())
 }
 
+pub fn run_files(opts: FilesOptions) -> Result<(), CliError> {
+    let dir = default_dir(opts.dir);
+    let (root, _) = project_root(&dir, &opts.folder)?;
+    let files = list_project_files(&root)?;
+    if opts.json {
+        println!("{}", json!({ "files": files }));
+    } else {
+        for entry in &files {
+            println!(
+                "{} {} {}",
+                entry["type"].as_str().unwrap_or_default(),
+                entry["size"].as_u64().unwrap_or(0),
+                entry["path"].as_str().unwrap_or_default()
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn run_read(opts: ReadOptions) -> Result<(), CliError> {
+    let dir = default_dir(opts.dir);
+    let rel = validate_rel_path(&opts.path)?;
+    let (root, root_canonical) = project_root(&dir, &opts.folder)?;
+    let result = read_project_file(&root, &root_canonical, &rel)?;
+    if opts.json {
+        println!("{result}");
+    } else {
+        print!("{}", result["content"].as_str().unwrap_or_default());
+    }
+    Ok(())
+}
+
+pub fn run_write(opts: WriteOptions) -> Result<(), CliError> {
+    let dir = default_dir(opts.dir);
+    let rel = validate_rel_path(&opts.path)?;
+    let (root, root_canonical) = project_root(&dir, &opts.folder)?;
+    let bytes = read_content_file(&opts.content_file)?;
+    let result = write_project_file(&root, &root_canonical, &rel, &bytes)?;
+    if opts.json {
+        println!("{result}");
+    } else {
+        println!(
+            "wrote path={} size={}",
+            result["path"].as_str().unwrap_or_default(),
+            result["size"].as_u64().unwrap_or(0)
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -846,5 +1217,179 @@ mod tests {
         // `mod list` 的目录发现只看纯数字 id，dev 名不会泄漏进去。
         let ids = crate::mod_cmd::list_modids(&temp.0.join("mods")).unwrap();
         assert!(!ids.iter().any(|id| id == "apply_mod"), "{ids:?}");
+    }
+
+    fn setup_project(temp: &TempDir, folder: &str) -> PathBuf {
+        let project = temp.0.join("dev_mods").join(folder);
+        fs::create_dir_all(project.join("scripts/prefabs")).unwrap();
+        fs::write(project.join("modinfo.lua"), "name = \"Demo\"\n").unwrap();
+        fs::write(project.join("modmain.lua"), "PrefabFiles = {}\n").unwrap();
+        fs::write(project.join("scripts/prefabs/demo.lua"), "-- demo\n").unwrap();
+        // 应被列表跳过的目录。
+        fs::create_dir_all(project.join(".git")).unwrap();
+        fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(project.join("node_modules/pkg")).unwrap();
+        fs::write(project.join("node_modules/pkg/index.js"), "x\n").unwrap();
+        project
+    }
+
+    #[test]
+    fn files_lists_sorted_entries_and_skips_ignored_dirs() {
+        let temp = TempDir::new("files");
+        setup_project(&temp, "demo");
+        let (root, _) = project_root(&temp.0, "demo").unwrap();
+        let files = list_project_files(&root).unwrap();
+        let paths: Vec<&str> = files
+            .iter()
+            .map(|entry| entry["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                "modinfo.lua",
+                "modmain.lua",
+                "scripts",
+                "scripts/prefabs",
+                "scripts/prefabs/demo.lua",
+            ]
+        );
+        assert_eq!(files[0]["type"], "file");
+        assert_eq!(files[0]["size"], "name = \"Demo\"\n".len());
+        assert_eq!(files[2]["type"], "dir");
+        assert_eq!(files[2]["size"], 0);
+        assert!(!files.iter().any(|entry| {
+            entry["path"].as_str().unwrap().contains(".git")
+                || entry["path"].as_str().unwrap().contains("node_modules")
+        }));
+    }
+
+    #[test]
+    fn read_write_round_trip_and_creates_parent_directories() {
+        let temp = TempDir::new("rw");
+        setup_project(&temp, "demo");
+        let (root, canonical) = project_root(&temp.0, "demo").unwrap();
+
+        let read = read_project_file(
+            &root,
+            &canonical,
+            &validate_rel_path("modinfo.lua").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read["path"], "modinfo.lua");
+        assert_eq!(read["content"], "name = \"Demo\"\n");
+        assert_eq!(read["size"], "name = \"Demo\"\n".len());
+
+        let rel = validate_rel_path("scripts/new/nested.lua").unwrap();
+        let written =
+            write_project_file(&root, &canonical, &rel, b"-- nested\nreturn 1\n").unwrap();
+        assert_eq!(written["ok"], true);
+        assert_eq!(written["path"], "scripts/new/nested.lua");
+        assert_eq!(written["size"], "-- nested\nreturn 1\n".len());
+
+        let read_back = read_project_file(&root, &canonical, &rel).unwrap();
+        assert_eq!(read_back["content"], "-- nested\nreturn 1\n");
+        assert!(root.join("scripts/new/nested.lua").is_file());
+    }
+
+    #[test]
+    fn path_traversal_and_absolute_paths_are_rejected() {
+        for bad in ["../x", "/etc/passwd", "a/../../b", "", "a//b", "./x", "a/./b"] {
+            assert!(validate_rel_path(bad).is_err(), "should reject {bad:?}");
+        }
+        assert!(validate_rel_path("scripts/demo.lua").is_ok());
+        assert!(validate_rel_path("a\0b").is_err());
+    }
+
+    #[test]
+    fn read_rejects_binary_and_oversized_files() {
+        let temp = TempDir::new("badread");
+        let project = setup_project(&temp, "demo");
+        fs::write(project.join("binary.lua"), b"abc\0def").unwrap();
+        let (root, canonical) = project_root(&temp.0, "demo").unwrap();
+
+        let binary = read_project_file(
+            &root,
+            &canonical,
+            &validate_rel_path("binary.lua").unwrap(),
+        )
+        .unwrap_err();
+        assert!(binary.message.contains("NUL"), "{}", binary.message);
+
+        fs::write(project.join("big.lua"), vec![b'a'; MAX_READ_BYTES as usize + 1]).unwrap();
+        let big = read_project_file(
+            &root,
+            &canonical,
+            &validate_rel_path("big.lua").unwrap(),
+        )
+        .unwrap_err();
+        assert!(big.message.contains("512KB"), "{}", big.message);
+    }
+
+    #[test]
+    fn write_rejects_oversized_and_binary_content() {
+        let temp = TempDir::new("badwrite");
+        setup_project(&temp, "demo");
+        let (root, canonical) = project_root(&temp.0, "demo").unwrap();
+        let rel = validate_rel_path("new.lua").unwrap();
+
+        let big = vec![b'a'; MAX_WRITE_BYTES + 1];
+        assert!(write_project_file(&root, &canonical, &rel, &big).is_err());
+        assert!(write_project_file(&root, &canonical, &rel, b"a\0b").is_err());
+        assert!(write_project_file(&root, &canonical, &rel, &[0xff, 0xfe]).is_err());
+        assert!(!root.join("new.lua").exists());
+    }
+
+    #[test]
+    fn files_limit_is_enforced() {
+        let temp = TempDir::new("limit");
+        let project = temp.0.join("dev_mods/many");
+        fs::create_dir_all(&project).unwrap();
+        for index in 0..=MAX_LIST_ENTRIES {
+            fs::write(project.join(format!("f{index:04}.lua")), b"").unwrap();
+        }
+        let (root, _) = project_root(&temp.0, "many").unwrap();
+        let err = list_project_files(&root).unwrap_err();
+        assert!(
+            err.message.contains(&MAX_LIST_ENTRIES.to_string()),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn unknown_folder_reports_error() {
+        let temp = TempDir::new("unknown");
+        let err = project_root(&temp.0, "missing").unwrap_err();
+        assert!(err.message.contains("不存在"), "{}", err.message);
+        assert_eq!(err.code, 2);
+    }
+
+    #[test]
+    fn symlink_escape_is_rejected() {
+        let temp = TempDir::new("symlink");
+        setup_project(&temp, "demo");
+        let outside = temp.0.join("outside.txt");
+        fs::write(&outside, "secret\n").unwrap();
+        let project = temp.0.join("dev_mods/demo");
+        std::os::unix::fs::symlink(&outside, project.join("escape.lua")).unwrap();
+        let (root, canonical) = project_root(&temp.0, "demo").unwrap();
+
+        let err = read_project_file(
+            &root,
+            &canonical,
+            &validate_rel_path("escape.lua").unwrap(),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("越界"), "{}", err.message);
+
+        let write_err = write_project_file(
+            &root,
+            &canonical,
+            &validate_rel_path("escape.lua").unwrap(),
+            b"changed\n",
+        )
+        .unwrap_err();
+        assert!(write_err.message.contains("越界"), "{}", write_err.message);
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "secret\n");
     }
 }

@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use serde_json::Value;
 
 use crate::serve::cli;
+use crate::serve::cli::CliRun;
 use crate::serve::error::ApiError;
 use crate::serve::state::AppState;
 
@@ -11,6 +12,7 @@ const MAX_NAME_CHARS: usize = 128;
 const MAX_DESCRIPTION_CHARS: usize = 1024;
 const MAX_AUTHOR_CHARS: usize = 128;
 const MAX_VERSION_CHARS: usize = 32;
+const MAX_WRITE_BYTES: usize = 1024 * 1024;
 
 fn validate_folder(folder: &str) -> Result<(), ApiError> {
     let valid = !folder.is_empty()
@@ -23,6 +25,24 @@ fn validate_folder(folder: &str) -> Result<(), ApiError> {
     }
     if folder.starts_with("workshop-") {
         return Err(ApiError::bad_request("folder 不能以 workshop- 开头"));
+    }
+    Ok(())
+}
+
+fn validate_rel_path(path: &str) -> Result<(), ApiError> {
+    if path.is_empty() {
+        return Err(ApiError::bad_request("path 不能为空"));
+    }
+    if path.contains('\0') {
+        return Err(ApiError::bad_request("path 不能包含 NUL 字节"));
+    }
+    if path.starts_with('/') {
+        return Err(ApiError::bad_request("path 必须是工程内相对路径"));
+    }
+    for segment in path.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(ApiError::bad_request("path 不能包含 .、.. 或空段"));
+        }
     }
     Ok(())
 }
@@ -151,6 +171,118 @@ pub fn create(state: &AppState, body: &Value) -> Result<(StatusCode, Value), Api
     Ok((StatusCode::CREATED, value))
 }
 
+fn cli_failure(run: CliRun, action: &str) -> ApiError {
+    let tail = run.stderr_tail();
+    let cleaned = tail
+        .split(" | ")
+        .map(|part| {
+            part.strip_prefix("dstjit:")
+                .map(str::trim_start)
+                .unwrap_or(part)
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let message = if cleaned.is_empty() {
+        format!("{action} 退出码 {:?}", run.code)
+    } else {
+        cleaned
+    };
+    if run.code == Some(2) {
+        return if message.contains("不存在") {
+            ApiError::not_found(message)
+        } else {
+            ApiError::bad_request(message)
+        };
+    }
+    ApiError::internal(format!("{action} 失败: {message}"))
+}
+
+pub fn files(state: &AppState, folder: &str) -> Result<Value, ApiError> {
+    validate_folder(folder)?;
+    let args = vec![
+        "dev".to_string(),
+        "files".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+        "--json".to_string(),
+        "--".to_string(),
+        folder.to_string(),
+    ];
+    let run = cli::run(&args, None)?;
+    if !run.success {
+        return Err(cli_failure(run, "dstjit dev files"));
+    }
+    let value = run.json()?;
+    if value.get("files").and_then(Value::as_array).is_none() {
+        return Err(ApiError::internal("dstjit dev files --json 缺少 files 数组"));
+    }
+    Ok(value)
+}
+
+pub fn read(state: &AppState, folder: &str, path: &str) -> Result<Value, ApiError> {
+    validate_folder(folder)?;
+    validate_rel_path(path)?;
+    let args = vec![
+        "dev".to_string(),
+        "read".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+        "--json".to_string(),
+        "--".to_string(),
+        folder.to_string(),
+        path.to_string(),
+    ];
+    let run = cli::run(&args, None)?;
+    if !run.success {
+        return Err(cli_failure(run, "dstjit dev read"));
+    }
+    let value = run.json()?;
+    if value.get("content").and_then(Value::as_str).is_none() {
+        return Err(ApiError::internal("dstjit dev read --json 缺少 content"));
+    }
+    Ok(value)
+}
+
+pub fn write(state: &AppState, folder: &str, body: &Value) -> Result<Value, ApiError> {
+    validate_folder(folder)?;
+    if !body.is_object() {
+        return Err(ApiError::bad_request("请求体必须是 JSON 对象"));
+    }
+    let path = body
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request("缺少 path（字符串）"))?;
+    let content = body
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request("缺少 content（字符串）"))?;
+    validate_rel_path(path)?;
+    if content.len() > MAX_WRITE_BYTES {
+        return Err(ApiError::bad_request("内容超过 1024KB 上限"));
+    }
+    let args = vec![
+        "dev".to_string(),
+        "write".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+        "--json".to_string(),
+        "--content-file".to_string(),
+        "-".to_string(),
+        "--".to_string(),
+        folder.to_string(),
+        path.to_string(),
+    ];
+    let run = cli::run(&args, Some(content))?;
+    if !run.success {
+        return Err(cli_failure(run, "dstjit dev write"));
+    }
+    let value = run.json()?;
+    if value.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(ApiError::internal("dstjit dev write --json 缺少 ok=true"));
+    }
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +307,14 @@ mod tests {
         );
         assert!(optional_text(&json!({"name": "abcde"}), "name", 4).is_err());
         assert!(optional_text(&json!({"name": 1}), "name", 4).is_err());
+    }
+
+    #[test]
+    fn rel_path_validation_rejects_traversal() {
+        assert!(validate_rel_path("modinfo.lua").is_ok());
+        assert!(validate_rel_path("scripts/prefabs/demo.lua").is_ok());
+        for bad in ["", "../x", "/etc/passwd", "a/../../b", "a//b", "./x", "a\0b"] {
+            assert!(validate_rel_path(bad).is_err(), "should reject {bad:?}");
+        }
     }
 }

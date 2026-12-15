@@ -56,7 +56,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ModCmd,
     },
-    /// 本地模组开发：new / list / apply（工程在 dev_mods/，与 mods/ 隔离）
+    /// 本地模组开发：new / list / apply / files / read / write（工程在 dev_mods/，与 mods/ 隔离）
     Dev {
         #[command(subcommand)]
         cmd: DevCmd,
@@ -421,6 +421,12 @@ enum DevCmd {
     List(DevListArgs),
     /// 把开发工程同步到 mods/<folder>/，可选合并 modoverrides.lua
     Apply(DevApplyArgs),
+    /// 递归列出开发工程内文件
+    Files(DevFilesArgs),
+    /// 读取开发工程内单个文本文件
+    Read(DevReadArgs),
+    /// 写入开发工程内文本文件
+    Write(DevWriteArgs),
 }
 
 #[derive(clap::Args, Debug)]
@@ -476,6 +482,49 @@ struct DevApplyArgs {
     /// shard 名 / master / all（缺省 all）
     #[arg(long)]
     shard: Option<String>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct DevFilesArgs {
+    /// 工程文件夹名
+    folder: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct DevReadArgs {
+    /// 工程文件夹名
+    folder: String,
+    /// 工程内相对路径（如 modinfo.lua 或 scripts/prefabs/demo.lua）
+    path: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct DevWriteArgs {
+    /// 工程文件夹名
+    folder: String,
+    /// 工程内相对路径（如 modinfo.lua 或 scripts/prefabs/demo.lua）
+    path: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// 内容来源；`-` 表示从 stdin 读取
+    #[arg(long = "content-file")]
+    content_file: PathBuf,
     /// 输出 JSON
     #[arg(long)]
     json: bool,
@@ -799,6 +848,24 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 dir: args.dir,
                 cluster: args.cluster,
                 shard: args.shard,
+                json: args.json,
+            }),
+            DevCmd::Files(args) => dev::run_files(dev::FilesOptions {
+                folder: args.folder,
+                dir: args.dir,
+                json: args.json,
+            }),
+            DevCmd::Read(args) => dev::run_read(dev::ReadOptions {
+                folder: args.folder,
+                path: args.path,
+                dir: args.dir,
+                json: args.json,
+            }),
+            DevCmd::Write(args) => dev::run_write(dev::WriteOptions {
+                folder: args.folder,
+                path: args.path,
+                dir: args.dir,
+                content_file: args.content_file,
                 json: args.json,
             }),
         },

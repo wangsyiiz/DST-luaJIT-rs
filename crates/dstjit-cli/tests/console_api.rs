@@ -4092,3 +4092,79 @@ fn mod_updates_cache_is_invalidated_after_queue_update_success() {
     assert_eq!(check_count(&check_log), 2, "cache must be invalidated");
     assert_eq!(json_body(&body)["mods"][0]["update_available"], false);
 }
+
+#[test]
+fn dev_file_api_spawns_cli_and_maps_errors() {
+    let fixture = Fixture::new_bare("dev-files");
+    fs::create_dir_all(fixture.saves_root()).unwrap();
+    let project = fixture.server().join("dev_mods/demo_mod");
+    fs::create_dir_all(project.join("scripts")).unwrap();
+    fs::write(project.join("modinfo.lua"), "name = \"Demo\"\n").unwrap();
+    fs::write(project.join("scripts/a.lua"), "return 1\n").unwrap();
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+
+    let (status, body) = serve.http("GET", "/api/dev/projects/demo_mod/files", None);
+    assert_eq!(status, 200, "{body}");
+    let files = json_body(&body)["files"].as_array().expect("files").clone();
+    let paths: Vec<&str> = files
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["modinfo.lua", "scripts", "scripts/a.lua"]);
+
+    let (status, body) = serve.http(
+        "GET",
+        "/api/dev/projects/demo_mod/file?path=modinfo.lua",
+        None,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["content"], "name = \"Demo\"\n");
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/dev/projects/demo_mod/file",
+        Some(r#"{"path":"modinfo.lua","content":"name = \"Updated\"\n"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["ok"], true);
+    assert_eq!(
+        fs::read_to_string(project.join("modinfo.lua")).unwrap(),
+        "name = \"Updated\"\n"
+    );
+
+    let (status, body) = serve.http(
+        "PUT",
+        "/api/dev/projects/demo_mod/file",
+        Some(r#"{"path":"scripts/sub/new.lua","content":"return 2\n"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        fs::read_to_string(project.join("scripts/sub/new.lua")).unwrap(),
+        "return 2\n"
+    );
+
+    for bad in ["../x", "/etc/passwd", "a/../../b"] {
+        let encoded = bad.replace('/', "%2F");
+        let (status, body) = serve.http(
+            "GET",
+            &format!("/api/dev/projects/demo_mod/file?path={encoded}"),
+            None,
+        );
+        assert_eq!(status, 400, "bad path {bad}: {body}");
+        let (status, body) = serve.http(
+            "PUT",
+            "/api/dev/projects/demo_mod/file",
+            Some(&json!({"path": bad, "content": "x"}).to_string()),
+        );
+        assert_eq!(status, 400, "bad write path {bad}: {body}");
+    }
+
+    let (status, body) = serve.http(
+        "GET",
+        "/api/dev/projects/demo_mod/file?path=missing.lua",
+        None,
+    );
+    assert_eq!(status, 404, "{body}");
+    let (status, body) = serve.http("GET", "/api/dev/projects/missing_mod/files", None);
+    assert_eq!(status, 404, "{body}");
+}

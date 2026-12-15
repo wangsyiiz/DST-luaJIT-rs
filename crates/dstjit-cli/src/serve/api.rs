@@ -80,6 +80,11 @@ pub fn router() -> StateRouter {
             "/api/dev/projects",
             get(list_dev_projects).post(create_dev_project),
         )
+        .route("/api/dev/projects/{folder}/files", get(list_dev_files))
+        .route(
+            "/api/dev/projects/{folder}/file",
+            get(read_dev_file).put(write_dev_file),
+        )
         .route("/", get(static_files::index))
         .fallback(static_files::fallback)
 }
@@ -299,6 +304,33 @@ async fn create_dev_project(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (status, value) = dev::create(&state, &body)?;
     Ok((status, Json(value)))
+}
+
+async fn list_dev_files(
+    State(state): State<AppState>,
+    Path(folder): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(dev::files(&state, &folder)?))
+}
+
+async fn read_dev_file(
+    State(state): State<AppState>,
+    Path(folder): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let path = query
+        .get("path")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ApiError::bad_request("缺少 path 参数"))?;
+    Ok(Json(dev::read(&state, &folder, path)?))
+}
+
+async fn write_dev_file(
+    State(state): State<AppState>,
+    Path(folder): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(dev::write(&state, &folder, &body)?))
 }
 
 async fn list_saves(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {

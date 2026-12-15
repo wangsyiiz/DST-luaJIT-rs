@@ -427,6 +427,33 @@ export type DevProjectCreateResponse = {
   all_clients_require_mod?: boolean
 }
 
+export type DevFileEntry = {
+  path: string
+  type: 'file' | 'dir'
+  size: number
+}
+
+export type DevFilesResponse = {
+  files: DevFileEntry[]
+}
+
+export type DevFileResponse = {
+  path: string
+  content: string
+  size: number
+}
+
+export type DevFileWriteRequest = {
+  path: string
+  content: string
+}
+
+export type DevFileWriteResponse = {
+  ok: boolean
+  path: string
+  size: number
+}
+
 export type Player = {
   shard: string
   userid: string

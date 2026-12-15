@@ -11,6 +11,10 @@ import type {
   DevProjectCreateRequest,
   DevProjectCreateResponse,
   DevProjectsResponse,
+  DevFileResponse,
+  DevFilesResponse,
+  DevFileWriteRequest,
+  DevFileWriteResponse,
   DoctorResponse,
   HealthResponse,
   ItemsResponse,
@@ -265,6 +269,30 @@ export const api = {
 
   createDevProject(body: DevProjectCreateRequest) {
     return request<DevProjectCreateResponse>('POST', '/api/dev/projects', { body })
+  },
+
+  devFiles(folder: string, signal?: AbortSignal) {
+    return request<DevFilesResponse>(
+      'GET',
+      `/api/dev/projects/${encodeURIComponent(folder)}/files`,
+      { signal },
+    )
+  },
+
+  devFile(folder: string, path: string, signal?: AbortSignal) {
+    return request<DevFileResponse>(
+      'GET',
+      `/api/dev/projects/${encodeURIComponent(folder)}/file`,
+      { query: { path }, signal },
+    )
+  },
+
+  writeDevFile(folder: string, body: DevFileWriteRequest) {
+    return request<DevFileWriteResponse>(
+      'PUT',
+      `/api/dev/projects/${encodeURIComponent(folder)}/file`,
+      { body },
+    )
   },
 
   players(signal?: AbortSignal) {
