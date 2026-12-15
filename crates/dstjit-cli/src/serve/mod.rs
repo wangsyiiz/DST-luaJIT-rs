@@ -15,6 +15,7 @@ mod files;
 mod ini;
 mod install;
 mod items;
+mod mcp;
 mod metrics;
 mod mod_icons;
 mod mod_meta;

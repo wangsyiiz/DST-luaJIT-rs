@@ -22,7 +22,8 @@ const RUNNING: &str = "running";
 const SUCCEEDED: &str = "succeeded";
 const FAILED: &str = "failed";
 
-pub fn list(state: &AppState) -> Result<Value, ApiError> {
+/// `dstjit mod list --json` 的完整结果（含 `mods` 与 `setup`）。
+pub fn list_raw(state: &AppState) -> Result<Value, ApiError> {
     let cluster = state.resolve_cluster(None).ok();
     let mut args = vec![
         "mod".to_string(),
@@ -42,6 +43,14 @@ pub fn list(state: &AppState) -> Result<Value, ApiError> {
         return Err(run.failure("dstjit mod list"));
     }
     let value = run.json()?;
+    if value.get("mods").and_then(Value::as_array).is_none() {
+        return Err(ApiError::internal("dstjit mod list --json 缺少 mods 数组"));
+    }
+    Ok(value)
+}
+
+pub fn list(state: &AppState) -> Result<Value, ApiError> {
+    let value = list_raw(state)?;
     let records = value
         .get("mods")
         .and_then(Value::as_array)
@@ -82,7 +91,15 @@ pub fn start_add(state: &AppState, body: &Value) -> Result<String, ApiError> {
         "--json".to_string(),
     ];
     if enable {
-        let cluster = state.resolve_cluster(None)?;
+        let cluster = match body
+            .get("cluster")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            Some(name) => state.resolve_cluster(Some(name))?,
+            None => state.resolve_cluster(None)?,
+        };
         cluster::select_shards(&cluster, Some(shard_selector))?;
         args.extend([
             "--cluster".to_string(),
