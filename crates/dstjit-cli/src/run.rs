@@ -147,7 +147,9 @@ pub fn run(opts: RunOptions) -> Result<(), CliError> {
         return Err(CliError::usage(format!("--vm 只接受 jit|puc（实际 {vm}）")));
     }
 
-    if !opts.skip_sign {
+    let skip_sign = opts.skip_sign
+        || env_flag_truthy(std::env::var_os("DSTJIT_SKIP_SIGN").as_deref());
+    if !skip_sign {
         match sign_and_check(&real, &paths.lib, &log) {
             Ok(()) => info("step=sign ok".into()),
             Err(e) => {
@@ -849,4 +851,35 @@ pub fn read_new_lines(path: &Path, offset: &mut u64) -> Vec<String> {
         .lines()
         .map(ToString::to_string)
         .collect()
+}
+
+/// 环境变量开关：空值、`0`、`false`（忽略大小写与首尾空白）为假，其余非空值为真。
+fn env_flag_truthy(value: Option<&std::ffi::OsStr>) -> bool {
+    let Some(value) = value.and_then(|raw| raw.to_str()) else {
+        return false;
+    };
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case("0")
+        && !trimmed.eq_ignore_ascii_case("false")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::env_flag_truthy;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn env_flag_truthy_parsing() {
+        assert!(!env_flag_truthy(None));
+        assert!(!env_flag_truthy(Some(OsStr::new(""))));
+        assert!(!env_flag_truthy(Some(OsStr::new("   "))));
+        assert!(!env_flag_truthy(Some(OsStr::new("0"))));
+        assert!(!env_flag_truthy(Some(OsStr::new("false"))));
+        assert!(!env_flag_truthy(Some(OsStr::new("  FALSE "))));
+        assert!(env_flag_truthy(Some(OsStr::new("1"))));
+        assert!(env_flag_truthy(Some(OsStr::new("true"))));
+        assert!(env_flag_truthy(Some(OsStr::new("  TRUE "))));
+        assert!(env_flag_truthy(Some(OsStr::new("yes"))));
+    }
 }

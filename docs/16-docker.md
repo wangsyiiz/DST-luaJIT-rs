@@ -146,8 +146,11 @@ Compose 使用三个命名卷（不单独挂 `/server/mods` 与 `/server/ugc_mod
 | `DSTJIT_CLUES` | `/usr/local/lib/dstjit/release/clues_server.json` |
 | `DSTJIT_LUAJIT_LIB` | `/server/bin64/lib64/dstjit/libluajit-p1a-p4-p6a.so` |
 | `DSTJIT_PUC_LIB` | `/server/bin64/lib64/dstjit/liblua51ref-gcc9.so` |
+| `DSTJIT_SKIP_SIGN` | `1` |
 
 `DSTJIT_LUAJIT_LIB` 与 `DSTJIT_PUC_LIB` 用于 host 运行期 dlopen LuaJIT 与 PUC dump 参考库。
+
+镜像默认设置 `DSTJIT_SKIP_SIGN=1`（非空且非 `0`/`false` 时等价于 `--skip-sign`），跳过运行期重签，直接使用安装期带入的完整 `signatures_server.json`。若更新服务端二进制导致签名失效，host 会自检失败回退 game，需重新构建镜像或更新签名后再用。
 
 ## 用同一镜像执行 CLI
 
