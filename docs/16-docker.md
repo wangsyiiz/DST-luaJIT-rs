@@ -37,7 +37,7 @@ docker build -t dstjit:local \
 `docker/Dockerfile` 是三阶段构建：
 
 1. `web-builder`（`node:22-bookworm-slim`）：`npm ci`，再 `npm run build`，产物为 `/src/web/dist`。
-2. `builder`（`rust:1-bookworm`）：安装 `build-essential`、`git`、`curl` 等工具；`tools/fetch-vendor.sh` → `CC=/usr/bin/gcc bash tools/build-ref.sh` → `bash tools/build-luajit.sh --with-patches p1a,p4,p6a` → `cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim`；把 `dstjit`、`libInjector.so`、`libdstjit_host.so`、`libluajit-p1a-p4-p6a.so`、`liblua51ref-gcc9.so`、本次生成的 `ref-functions-gcc9.json`、`signatures_server.json`、`clues_server.json` 组装到 `/out/`，并在同一层清理临时目录。
+2. `builder`（`rust:1-bookworm`）：安装 `build-essential`、`git`、`curl`、`xz-utils`、`libmpfr6`、`libmpc3`、`libgmp10`、`libzstd1` 等工具；`tools/fetch-vendor.sh` → `LUA_TARBALL=/src/vendor/downloads/lua-5.1.5.tar.gz bash tools/shortbody/build-ref-gcc9.sh`（固定 Ubuntu 20.04 GCC 9.4 debs）→ `bash tools/build-luajit.sh --with-patches p1a,p4,p6a` → `cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim`；把 `dstjit`、`libInjector.so`、`libdstjit_host.so`、`libluajit-p1a-p4-p6a.so`、`liblua51ref-gcc9.so`、本次生成的 `ref-functions-gcc9.json`、`signatures_server.json`、`clues_server.json` 组装到 `/out/`，并在同一层清理临时目录。参考库必须用 `tools/shortbody/build-ref-gcc9.sh` 的固定 Ubuntu 20.04 GCC 9.4 debs 构建，与 DST 二进制的 GCC 9.4 代码生成匹配；否则运行期 `dstjit sign` 失败会降级 puc，导致 JIT 不生效。
 3. 运行层（`debian:bookworm-slim`）：安装 SteamCMD 32 位依赖（`lib32gcc-s1`、`lib32stdc++6`、`libc6-i386`）与 DST 64 位依赖（`libstdc++6`、`libcurl3-gnutls`、`ca-certificates`、`curl`、`tar`、`xz-utils`）；安装 SteamCMD、创建 `steam` 用户（uid/gid 1000）、以 `steam` 用户安装 DST 专服并执行 `dstjit install`。
 
 构建期 SteamCMD 对瞬时 `Missing configuration` 错误最多重试 5 次（每次间隔 15 秒）；成功需同时满足退出码 0、专服可执行文件与 `appmanifest_343050.acf` 存在。
@@ -65,7 +65,7 @@ GitHub Actions 工作流 `.github/workflows/docker.yml` 在以下情况发布 `l
 - `ghcr.io/wangsyiiz/dst-luajit-rs:<tag>`
 - `ghcr.io/wangsyiiz/dst-luajit-rs:latest`
 
-工作流使用 `GITHUB_TOKEN` 登录 GHCR，先执行 `publish`，再执行 `smoke` job：拉取刚推送的镜像，检查 `dstjit --version`、`/server` 内的专服与 `install.json`，启动 `serve` 容器验证 `/api/health` 返回 `"ok":true`、`/` 返回 200 HTML，并执行 DST world smoke 直到日志出现 `World generated`。
+工作流使用 `GITHUB_TOKEN` 登录 GHCR，先执行 `publish`，再执行 `smoke` job：拉取刚推送的镜像，检查 `dstjit --version`、`/server` 内的专服与 `install.json`，启动 `serve` 容器验证 `/api/health` 返回 `"ok":true`、`/` 返回 200 HTML，并执行 DST world smoke，断言 `vm: mode=jit` 且日志出现 `World generated`。
 
 若仓库/包为私有，需先登录：
 

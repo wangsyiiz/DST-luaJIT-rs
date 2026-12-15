@@ -323,8 +323,10 @@ steamcmd 原始输出全文进日志（`steamcmd:` 前缀）。日志不轮转�
 
 ```
 多阶段：web-builder 用 node:22-bookworm-slim 执行 npm ci && npm run build，产物 /src/web/dist；
-        builder 用 rust:1-bookworm 执行 fetch-vendor、build-ref、build-luajit(p1a,p4,p6a)
+        builder 用 rust:1-bookworm 执行 fetch-vendor、shortbody/build-ref-gcc9（固定 Ubuntu 20.04
+        GCC 9.4 debs，LUA_TARBALL 来自 fetch-vendor）、build-luajit(p1a,p4,p6a)
         与 cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim；
+        参考库必须与 DST 二进制的 GCC 9.4 代码生成匹配，否则运行期 sign 失败会降级 puc/JIT 不生效。
         运行层用 debian:bookworm-slim，装 SteamCMD 32 位依赖（lib32gcc-s1 lib32stdc++6
         libc6-i386）与 DST 64 位依赖（libstdc++6 libcurl3-gnutls ca-certificates curl tar xz-utils）。
 steamcmd：安装到 /opt/steamcmd，包装脚本 /usr/local/bin/steamcmd（exec /opt/steamcmd/steamcmd.sh "$@"）；下载包校验 SHA256。
