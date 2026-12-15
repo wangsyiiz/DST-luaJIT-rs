@@ -56,7 +56,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ModCmd,
     },
-    /// 本地模组开发：new / list / apply / files / read / write（工程在 dev_mods/，与 mods/ 隔离）
+    /// 本地模组开发：new / update / list / apply / files / read / write（工程在 dev_mods/，与 mods/ 隔离）
     Dev {
         #[command(subcommand)]
         cmd: DevCmd,
@@ -417,6 +417,8 @@ struct ModCheckUpdatesArgs {
 enum DevCmd {
     /// 在 <server>/dev_mods/<folder>/ 生成最小工程骨架
     New(DevNewArgs),
+    /// 更新 <server>/dev_mods/<folder>/modinfo.lua 的顶层字段
+    Update(DevUpdateArgs),
     /// 列出 <server>/dev_mods/*/ 开发工程
     List(DevListArgs),
     /// 把开发工程同步到 mods/<folder>/，可选合并 modoverrides.lua
@@ -464,6 +466,36 @@ struct DevListArgs {
     /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
     #[arg(long)]
     dir: Option<PathBuf>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct DevUpdateArgs {
+    /// 工程文件夹名（[A-Za-z0-9_-]{1,64}，不能以 workshop- 开头）
+    folder: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// 模组显示名称
+    #[arg(long)]
+    name: Option<String>,
+    /// 模组描述
+    #[arg(long)]
+    description: Option<String>,
+    /// 作者
+    #[arg(long)]
+    author: Option<String>,
+    /// 版本
+    #[arg(long)]
+    version: Option<String>,
+    /// 仅服务端（client_only_mod=false, all_clients_require_mod=false）
+    #[arg(long, conflicts_with = "all_clients")]
+    server_only: bool,
+    /// 所有客户端必需（client_only_mod=false, all_clients_require_mod=true）
+    #[arg(long, conflicts_with = "server_only")]
+    all_clients: bool,
     /// 输出 JSON
     #[arg(long)]
     json: bool,
@@ -763,6 +795,7 @@ fn command_aliases(key: &str) -> &'static [(char, &'static str)] {
             ('n', "--name"),
             ('j', "--json"),
         ],
+        "dev update" => &[('d', "--dir"), ('j', "--json")],
         "dev list" => &[('d', "--dir"), ('j', "--json")],
         "dev apply" => &[('d', "--dir"), ('c', "--cluster"), ('s', "--shard"), ('j', "--json")],
         _ => &[],
@@ -837,6 +870,22 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 author: args.author,
                 version: args.version,
                 server_only: args.server_only && !args.all_clients,
+                json: args.json,
+            }),
+            DevCmd::Update(args) => dev::run_update(dev::UpdateOptions {
+                folder: args.folder,
+                dir: args.dir,
+                name: args.name,
+                description: args.description,
+                author: args.author,
+                version: args.version,
+                all_clients_require: if args.all_clients {
+                    Some(true)
+                } else if args.server_only {
+                    Some(false)
+                } else {
+                    None
+                },
                 json: args.json,
             }),
             DevCmd::List(args) => dev::run_list(dev::ListOptions {

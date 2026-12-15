@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertIcon, DevIcon, FolderIcon, PlusIcon } from '../components/icons'
+import { AlertIcon, DevIcon, EditIcon, FolderIcon, PlusIcon } from '../components/icons'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
@@ -13,7 +13,12 @@ import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { describeError } from '../lib/api/client'
 import { api } from '../lib/api/endpoints'
-import type { DevProject, DevProjectCreateRequest, DevProjectType } from '../lib/api/types'
+import type {
+  DevProject,
+  DevProjectCreateRequest,
+  DevProjectType,
+  DevProjectUpdateRequest,
+} from '../lib/api/types'
 
 function emptyForm() {
   return {
@@ -22,6 +27,16 @@ function emptyForm() {
     author: '',
     version: '0.1.0',
     type: 'all_clients' as DevProjectType,
+  }
+}
+
+function editFormFrom(project: DevProject) {
+  return {
+    name: project.name,
+    description: project.description,
+    author: project.author,
+    version: project.version,
+    type: (project.all_clients_require_mod ? 'all_clients' : 'server_only') as DevProjectType,
   }
 }
 
@@ -35,6 +50,9 @@ export function ModDevPage() {
   const [open, setOpen] = useState(false)
   const [form, setForm] = useState(emptyForm)
   const [nameError, setNameError] = useState<string | null>(null)
+  const [editing, setEditing] = useState<DevProject | null>(null)
+  const [editForm, setEditForm] = useState(emptyForm)
+  const [editNameError, setEditNameError] = useState<string | null>(null)
 
   const create = useMutation({
     mutationFn: (body: DevProjectCreateRequest) => api.createDevProject(body),
@@ -43,6 +61,18 @@ export function ModDevPage() {
       setForm(emptyForm())
       setNameError(null)
       toast.success(`已创建 ${result.folder}`)
+      await queryClient.invalidateQueries({ queryKey: ['dev-projects'] })
+    },
+    onError: (error) => toast.error(describeError(error)),
+  })
+
+  const update = useMutation({
+    mutationFn: ({ folder, body }: { folder: string; body: DevProjectUpdateRequest }) =>
+      api.updateDevProject(folder, body),
+    onSuccess: async (result) => {
+      setEditing(null)
+      setEditNameError(null)
+      toast.success(`已更新 ${result.folder}`)
       await queryClient.invalidateQueries({ queryKey: ['dev-projects'] })
     },
     onError: (error) => toast.error(describeError(error)),
@@ -79,6 +109,33 @@ export function ModDevPage() {
     create.mutate(body)
   }
 
+  function openEdit(project: DevProject) {
+    setEditForm(editFormFrom(project))
+    setEditNameError(null)
+    setEditing(project)
+  }
+
+  function closeEdit() {
+    if (!update.isPending) setEditing(null)
+  }
+
+  function submitEdit() {
+    if (!editing) return
+    if (!editForm.name.trim()) {
+      setEditNameError('名称不能为空')
+      return
+    }
+    setEditNameError(null)
+    const body: DevProjectUpdateRequest = {
+      name: editForm.name,
+      description: editForm.description,
+      author: editForm.author,
+      version: editForm.version,
+      type: editForm.type,
+    }
+    update.mutate({ folder: editing.folder, body })
+  }
+
   return (
     <div className="flex h-full flex-col">
       <PageHeader
@@ -108,7 +165,7 @@ export function ModDevPage() {
         ) : (
           <div
             data-testid="dev-projects-grid"
-            className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
+            className="grid grid-cols-1 gap-3 min-[600px]:grid-cols-2 min-[900px]:grid-cols-3 min-[1200px]:grid-cols-4"
           >
             {projects.length === 0 ? (
               <div className="col-span-full flex flex-col items-center gap-3">
@@ -127,7 +184,12 @@ export function ModDevPage() {
               </div>
             ) : (
               projects.map((project, index) => (
-                <ProjectCard key={project.folder} project={project} index={index} />
+                <ProjectCard
+                  key={project.folder}
+                  project={project}
+                  index={index}
+                  onEdit={openEdit}
+                />
               ))
             )}
           </div>
@@ -208,23 +270,116 @@ export function ModDevPage() {
           </Field>
         </div>
       </Dialog>
+
+      <Dialog
+        open={editing !== null}
+        onClose={closeEdit}
+        title="编辑模组信息"
+        size="wide"
+        footer={
+          <>
+            <Button variant="ghost" onClick={closeEdit} disabled={update.isPending}>
+              取消
+            </Button>
+            <Button variant="primary" loading={update.isPending} onClick={submitEdit}>
+              保存
+            </Button>
+          </>
+        }
+      >
+        <div className="grid gap-3">
+          <Field label="名称" htmlFor="dev-edit-name" error={editNameError}>
+            <TextInput
+              id="dev-edit-name"
+              value={editForm.name}
+              onChange={(event) => {
+                setEditForm((prev) => ({ ...prev, name: event.target.value }))
+                if (editNameError) setEditNameError(null)
+              }}
+            />
+          </Field>
+          <Field label="描述" htmlFor="dev-edit-description">
+            <Textarea
+              id="dev-edit-description"
+              className="min-h-[72px]"
+              value={editForm.description}
+              onChange={(event) =>
+                setEditForm((prev) => ({ ...prev, description: event.target.value }))
+              }
+            />
+          </Field>
+          <Field label="作者" htmlFor="dev-edit-author">
+            <TextInput
+              id="dev-edit-author"
+              value={editForm.author}
+              onChange={(event) =>
+                setEditForm((prev) => ({ ...prev, author: event.target.value }))
+              }
+            />
+          </Field>
+          <Field label="版本" htmlFor="dev-edit-version">
+            <TextInput
+              id="dev-edit-version"
+              value={editForm.version}
+              onChange={(event) =>
+                setEditForm((prev) => ({ ...prev, version: event.target.value }))
+              }
+            />
+          </Field>
+          <Field label="类型">
+            <SegmentedTabs
+              ariaLabel="类型"
+              items={[
+                { value: 'all_clients', label: '所有客户端必需' },
+                { value: 'server_only', label: '仅服务端' },
+              ]}
+              value={editForm.type}
+              onChange={(next) =>
+                setEditForm((prev) => ({ ...prev, type: next as DevProjectType }))
+              }
+            />
+          </Field>
+          <Field label="folder" readonly htmlFor="dev-edit-folder">
+            <TextInput
+              id="dev-edit-folder"
+              value={editing?.folder ?? ''}
+              readOnly
+              className="font-mono"
+            />
+          </Field>
+        </div>
+      </Dialog>
     </div>
   )
 }
 
-function ProjectCard({ project, index }: { project: DevProject; index: number }) {
+function ProjectCard({
+  project,
+  index,
+  onEdit,
+}: {
+  project: DevProject
+  index: number
+  onEdit: (project: DevProject) => void
+}) {
   const typeLabel = project.all_clients_require_mod ? '所有客户端必需' : '仅服务端'
   const errors = project.errors.join('；')
   const href = `#/dev/project/${encodeURIComponent(project.folder)}`
 
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className="block h-full">
-      <Card enterIndex={index} className="h-full overflow-hidden">
+    <Card enterIndex={index} className="h-full overflow-hidden">
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`打开 ${project.name || project.folder}`}
+        className="flex h-full min-w-0 flex-col"
+      >
         <CardHeader
           title={
-            <span className="inline-flex min-w-0 items-center gap-2">
+            <span className="flex min-w-0 items-center gap-2">
               <FolderIcon size={15} className="shrink-0 text-faint" />
-              <span className="truncate">{project.name || project.folder}</span>
+              <span className="min-w-0 truncate">{project.name || project.folder}</span>
             </span>
           }
           subtitle={<span className="font-mono">{project.folder}</span>}
@@ -237,13 +392,13 @@ function ProjectCard({ project, index }: { project: DevProject; index: number })
             </div>
           }
         />
-        <div className="grid gap-2 p-3.5 text-sm">
+        <div className="grid min-w-0 flex-1 grid-cols-1 gap-2 p-3.5 pb-12 text-sm">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-faint">
             <span className="inline-flex items-center gap-1">
               版本
               <span className="font-mono text-ink">{project.version || '—'}</span>
             </span>
-            <span className="inline-flex min-w-0 items-center gap-1">
+            <span className="inline-flex max-w-full min-w-0 items-center gap-1">
               作者
               <span className="truncate text-ink">{project.author || '—'}</span>
             </span>
@@ -262,7 +417,22 @@ function ProjectCard({ project, index }: { project: DevProject; index: number })
             </p>
           )}
         </div>
-      </Card>
-    </a>
+      </a>
+      <div className="absolute right-3 bottom-2.5 z-[2]">
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={<EditIcon size={13} />}
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            onEdit(project)
+          }}
+          data-testid="dev-project-edit"
+        >
+          编辑
+        </Button>
+      </div>
+    </Card>
   )
 }

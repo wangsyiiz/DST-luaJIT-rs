@@ -11,6 +11,8 @@ import type {
   DevProjectCreateRequest,
   DevProjectCreateResponse,
   DevProjectsResponse,
+  DevProjectUpdateRequest,
+  DevProjectUpdateResponse,
   DevFileResponse,
   DevFilesResponse,
   DevFileWriteRequest,
@@ -269,6 +271,14 @@ export const api = {
 
   createDevProject(body: DevProjectCreateRequest) {
     return request<DevProjectCreateResponse>('POST', '/api/dev/projects', { body })
+  },
+
+  updateDevProject(folder: string, body: DevProjectUpdateRequest) {
+    return request<DevProjectUpdateResponse>(
+      'PATCH',
+      `/api/dev/projects/${encodeURIComponent(folder)}`,
+      { body },
+    )
   },
 
   devFiles(folder: string, signal?: AbortSignal) {

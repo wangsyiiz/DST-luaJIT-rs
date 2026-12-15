@@ -325,3 +325,119 @@ fn dev_files_read_write_and_path_validation() {
     assert_eq!(unknown.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("不存在"));
 }
+
+#[test]
+fn dev_update_rewrites_modinfo_and_preserves_configuration_options() {
+    let temp = TempDir::new("update");
+    let server = temp.0.join("server");
+    fs::create_dir_all(&server).unwrap();
+    let s = server.to_str().unwrap();
+
+    let created = json(&dstjit(&["dev", "new", "edit_demo", "--dir", s, "--json"]));
+    assert_eq!(created["ok"], true);
+    let project = server.join("dev_mods/edit_demo");
+    fs::write(
+        project.join("modinfo.lua"),
+        concat!(
+            "-- keep header comment\n",
+            "name = \"Old\"\n",
+            "description = \"old\"\n",
+            "author = \"Old Author\"\n",
+            "version = \"0.1.0\"\n",
+            "api_version = 10\n",
+            "client_only_mod = false\n",
+            "all_clients_require_mod = true\n",
+            "-- keep config comment\n",
+            "configuration_options = {\n",
+            "  { name = \"mode\", label = \"Mode\", default = 1, options = { { description = \"A\", data = 1 } } },\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    let updated = json(&dstjit(&[
+        "dev",
+        "update",
+        "edit_demo",
+        "--dir",
+        s,
+        "--name",
+        "New \"Name\"",
+        "--description",
+        "new description",
+        "--author",
+        "Alice",
+        "--version",
+        "3.1.4",
+        "--server-only",
+        "--json",
+    ]));
+    assert_eq!(updated["ok"], true, "{updated}");
+    assert_eq!(updated["folder"], "edit_demo");
+    assert_eq!(updated["name"], "New \"Name\"");
+    assert_eq!(updated["description"], "new description");
+    assert_eq!(updated["author"], "Alice");
+    assert_eq!(updated["version"], "3.1.4");
+    assert_eq!(updated["client_only_mod"], false);
+    assert_eq!(updated["all_clients_require_mod"], false);
+
+    let modinfo = fs::read_to_string(project.join("modinfo.lua")).unwrap();
+    assert!(modinfo.contains("-- keep header comment"), "{modinfo}");
+    assert!(modinfo.contains("-- keep config comment"), "{modinfo}");
+    assert!(modinfo.contains("name = \"New \\\"Name\\\"\""), "{modinfo}");
+    assert!(modinfo.contains("configuration_options = {"), "{modinfo}");
+    assert!(modinfo.contains("name = \"mode\""), "{modinfo}");
+    assert!(modinfo.contains("description = \"A\""), "{modinfo}");
+    assert!(modinfo.contains("client_only_mod = false"), "{modinfo}");
+    assert!(modinfo.contains("all_clients_require_mod = false"), "{modinfo}");
+
+    // Directory name never follows the display name.
+    assert!(project.is_dir());
+    assert!(!server.join("dev_mods/New \"Name\"").exists());
+
+    let switched = json(&dstjit(&[
+        "dev",
+        "update",
+        "edit_demo",
+        "--dir",
+        s,
+        "--all-clients",
+        "--json",
+    ]));
+    assert_eq!(switched["all_clients_require_mod"], true, "{switched}");
+    assert_eq!(switched["client_only_mod"], false, "{switched}");
+
+    let listed = json(&dstjit(&["dev", "list", "--dir", s, "--json"]));
+    let projects = listed["projects"].as_array().expect("projects");
+    assert_eq!(projects.len(), 1);
+    if ref_so_available() {
+        assert_eq!(projects[0]["valid"], true, "{listed}");
+        assert_eq!(projects[0]["name"], "New \"Name\"");
+        assert_eq!(projects[0]["description"], "new description");
+        assert_eq!(projects[0]["author"], "Alice");
+        assert_eq!(projects[0]["version"], "3.1.4");
+        assert_eq!(projects[0]["all_clients_require_mod"], true);
+    }
+
+    let unknown = dstjit(&["dev", "update", "missing", "--dir", s, "--name", "X", "--json"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("不存在"));
+
+    let empty = dstjit(&["dev", "update", "edit_demo", "--dir", s, "--name=", "--json"]);
+    assert_eq!(empty.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("name 不能为空"));
+
+    let long_name = "x".repeat(129);
+    let too_long = dstjit(&[
+        "dev",
+        "update",
+        "edit_demo",
+        "--dir",
+        s,
+        "--name",
+        &long_name,
+        "--json",
+    ]);
+    assert_eq!(too_long.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&too_long.stderr).contains("长度"));
+}

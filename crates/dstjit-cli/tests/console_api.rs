@@ -4168,3 +4168,85 @@ fn dev_file_api_spawns_cli_and_maps_errors() {
     let (status, body) = serve.http("GET", "/api/dev/projects/missing_mod/files", None);
     assert_eq!(status, 404, "{body}");
 }
+
+#[test]
+fn dev_update_api_spawns_cli_and_maps_errors() {
+    let fixture = Fixture::new_bare("dev-update");
+    fs::create_dir_all(fixture.saves_root()).unwrap();
+    let project = fixture.server().join("dev_mods/demo_mod");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join("modinfo.lua"),
+        concat!(
+            "-- keep comment\n",
+            "name = \"Demo\"\n",
+            "description = \"old\"\n",
+            "author = \"Old\"\n",
+            "version = \"0.1.0\"\n",
+            "api_version = 10\n",
+            "client_only_mod = false\n",
+            "all_clients_require_mod = true\n",
+            "configuration_options = { { name = \"mode\", default = 1 } }\n",
+        ),
+    )
+    .unwrap();
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+
+    let (status, body) = serve.http(
+        "PATCH",
+        "/api/dev/projects/demo_mod",
+        Some(
+            r#"{"name":"Renamed","description":"new desc","author":"Alice","version":"1.2.3","type":"server_only"}"#,
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["ok"], true, "{body}");
+    assert_eq!(value["folder"], "demo_mod");
+    assert_eq!(value["name"], "Renamed");
+    assert_eq!(value["description"], "new desc");
+    assert_eq!(value["author"], "Alice");
+    assert_eq!(value["version"], "1.2.3");
+    assert_eq!(value["client_only_mod"], false);
+    assert_eq!(value["all_clients_require_mod"], false);
+
+    let modinfo = fs::read_to_string(project.join("modinfo.lua")).unwrap();
+    assert!(modinfo.contains("-- keep comment"), "{modinfo}");
+    assert!(modinfo.contains("name = \"Renamed\""), "{modinfo}");
+    assert!(modinfo.contains("description = \"new desc\""), "{modinfo}");
+    assert!(modinfo.contains("author = \"Alice\""), "{modinfo}");
+    assert!(modinfo.contains("version = \"1.2.3\""), "{modinfo}");
+    assert!(modinfo.contains("client_only_mod = false"), "{modinfo}");
+    assert!(modinfo.contains("all_clients_require_mod = false"), "{modinfo}");
+    assert!(modinfo.contains("name = \"mode\""), "{modinfo}");
+
+    let (status, body) = serve.http(
+        "PATCH",
+        "/api/dev/projects/missing_mod",
+        Some(r#"{"name":"X"}"#),
+    );
+    assert_eq!(status, 404, "{body}");
+
+    let (status, body) = serve.http(
+        "PATCH",
+        "/api/dev/projects/demo_mod",
+        Some(r#"{"name":""}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("name"), "{body}");
+
+    let long_name = "x".repeat(129);
+    let (status, body) = serve.http(
+        "PATCH",
+        "/api/dev/projects/demo_mod",
+        Some(&json!({"name": long_name}).to_string()),
+    );
+    assert_eq!(status, 400, "{body}");
+
+    let (status, body) = serve.http(
+        "PATCH",
+        "/api/dev/projects/demo_mod",
+        Some(r#"{"type":"bogus"}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+}

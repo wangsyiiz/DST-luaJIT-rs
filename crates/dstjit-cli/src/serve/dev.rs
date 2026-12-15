@@ -80,6 +80,38 @@ fn requested_type(body: &Value) -> Result<&'static str, ApiError> {
     }
 }
 
+fn requested_update_type(body: &Value) -> Result<Option<&'static str>, ApiError> {
+    match body.get("type") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => match raw.as_str() {
+            "all_clients" | "all-clients" | "all" => Ok(Some("all_clients")),
+            "server_only" | "server-only" | "server" => Ok(Some("server_only")),
+            other => Err(ApiError::bad_request(format!(
+                "未知 type: {other}（可选 all_clients / server_only）"
+            ))),
+        },
+        Some(_) => Err(ApiError::bad_request("type 必须是字符串")),
+    }
+}
+
+fn patch_text(body: &Value, key: &str, max: usize) -> Result<Option<String>, ApiError> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            if text.chars().count() > max {
+                return Err(ApiError::bad_request(format!(
+                    "{key} 长度不能超过 {max} 个字符"
+                )));
+            }
+            if text.trim().is_empty() {
+                return Err(ApiError::bad_request(format!("{key} 不能为空")));
+            }
+            Ok(Some(text.clone()))
+        }
+        Some(_) => Err(ApiError::bad_request(format!("{key} 必须是字符串"))),
+    }
+}
+
 pub fn list(state: &AppState) -> Result<Value, ApiError> {
     let args = vec![
         "dev".to_string(),
@@ -169,6 +201,58 @@ pub fn create(state: &AppState, body: &Value) -> Result<(StatusCode, Value), Api
         return Err(ApiError::internal("dstjit dev new --json 缺少 folder"));
     }
     Ok((StatusCode::CREATED, value))
+}
+
+pub fn update(state: &AppState, folder: &str, body: &Value) -> Result<Value, ApiError> {
+    validate_folder(folder)?;
+    if !body.is_object() {
+        return Err(ApiError::bad_request("请求体必须是 JSON 对象"));
+    }
+    let name = patch_text(body, "name", MAX_NAME_CHARS)?;
+    let description = patch_text(body, "description", MAX_DESCRIPTION_CHARS)?;
+    let author = patch_text(body, "author", MAX_AUTHOR_CHARS)?;
+    let version = patch_text(body, "version", MAX_VERSION_CHARS)?;
+    let kind = requested_update_type(body)?;
+
+    let mut args = vec![
+        "dev".to_string(),
+        "update".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+        "--json".to_string(),
+    ];
+    for (flag, value) in [
+        ("--name", name),
+        ("--description", description),
+        ("--author", author),
+        ("--version", version),
+    ] {
+        if let Some(value) = value {
+            args.push(format!("{flag}={value}"));
+        }
+    }
+    if let Some(kind) = kind {
+        args.push(if kind == "server_only" {
+            "--server-only".to_string()
+        } else {
+            "--all-clients".to_string()
+        });
+    }
+    args.push("--".to_string());
+    args.push(folder.to_string());
+
+    let run = cli::run(&args, None)?;
+    if !run.success {
+        return Err(cli_failure(run, "dstjit dev update"));
+    }
+    let value = run.json()?;
+    if value.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(ApiError::internal("dstjit dev update --json 缺少 ok=true"));
+    }
+    if value.get("folder").and_then(Value::as_str).is_none() {
+        return Err(ApiError::internal("dstjit dev update --json 缺少 folder"));
+    }
+    Ok(value)
 }
 
 fn cli_failure(run: CliRun, action: &str) -> ApiError {
@@ -307,6 +391,32 @@ mod tests {
         );
         assert!(optional_text(&json!({"name": "abcde"}), "name", 4).is_err());
         assert!(optional_text(&json!({"name": 1}), "name", 4).is_err());
+    }
+
+    #[test]
+    fn patch_text_rejects_empty_and_overlong_values() {
+        assert!(patch_text(&json!({}), "name", 4).unwrap().is_none());
+        assert!(patch_text(&json!({"name": null}), "name", 4).unwrap().is_none());
+        assert_eq!(
+            patch_text(&json!({"name": "abcd"}), "name", 4).unwrap(),
+            Some("abcd".to_string())
+        );
+        assert!(patch_text(&json!({"name": "abcde"}), "name", 4).is_err());
+        assert!(patch_text(&json!({"name": "   "}), "name", 4).is_err());
+        assert!(patch_text(&json!({"name": 1}), "name", 4).is_err());
+        assert_eq!(
+            requested_update_type(&json!({})).unwrap(),
+            None
+        );
+        assert_eq!(
+            requested_update_type(&json!({"type": "server_only"})).unwrap(),
+            Some("server_only")
+        );
+        assert_eq!(
+            requested_update_type(&json!({"type": "all_clients"})).unwrap(),
+            Some("all_clients")
+        );
+        assert!(requested_update_type(&json!({"type": "bogus"})).is_err());
     }
 
     #[test]
