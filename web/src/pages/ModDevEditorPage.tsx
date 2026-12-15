@@ -14,9 +14,11 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import { lua } from '@codincod/codemirror-lang-lua'
 import { LSPClient, languageServerExtensions } from '@codemirror/lsp-client'
+import { showMinimap } from '@replit/codemirror-minimap'
 import { useIsDark } from '../app/useIsDark'
 import {
   ArrowLeftIcon,
+  ChevronRightIcon,
   ExternalIcon,
   FolderIcon,
   SearchIcon,
@@ -99,6 +101,35 @@ function editorTheme(dark: boolean) {
         backgroundColor: 'var(--surface)',
         color: 'var(--text)',
         border: '1px solid var(--border)',
+        fontFamily: 'var(--font-mono)',
+        fontSize: '12px',
+        lineHeight: '1.55',
+      },
+      '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete, &.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul': {
+        fontFamily: 'var(--font-mono)',
+        fontSize: '12px',
+        lineHeight: '1.55',
+      },
+      '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li, &.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > completion-section': {
+        fontFamily: 'var(--font-mono)',
+        fontSize: '12px',
+        lineHeight: '1.55',
+      },
+      '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete .cm-completionLabel, &.cm-editor .cm-tooltip.cm-tooltip-autocomplete .cm-completionDetail, &.cm-editor .cm-tooltip.cm-tooltip-autocomplete .cm-completionMatchedText': {
+        fontFamily: 'var(--font-mono)',
+        fontSize: '12px',
+        lineHeight: '1.55',
+      },
+      '.cm-gutters.cm-minimap-gutter': {
+        backgroundColor: 'var(--surface)',
+        borderRight: 'none',
+        borderLeft: '1px solid var(--border)',
+      },
+      '.cm-minimap-overlay-container .cm-minimap-overlay': {
+        backgroundColor: 'var(--hover)',
+      },
+      '.cm-minimap-inner canvas.cm-minimap-box-shadow': {
+        boxShadow: 'none',
       },
       '.cm-foldPlaceholder': {
         backgroundColor: 'var(--hover)',
@@ -141,6 +172,10 @@ const NAME_REQUIRED_TEMPLATES = new Set(['prefab', 'component', 'widget', 'chara
 
 function defaultTemplateName(templateId: string, folder: string): string {
   return templateId === 'widget' ? `${folder}_widget` : folder
+}
+
+function validFolderName(value: string): boolean {
+  return /^[A-Za-z0-9_.-]{1,64}$/.test(value) && value !== '.' && value !== '..'
 }
 
 function toFileUri(root: string, relPath: string): string {
@@ -188,20 +223,37 @@ function ModDevEditor({ folder }: { folder: string }) {
       files.find((entry) => entry.type === 'file')
     return first?.path ?? null
   }, [files])
-  const [pickedPath, setPickedPath] = useState<string | null>(null)
-  const selectedPath = pickedPath ?? defaultPath
+  const [tabsState, setTabsState] = useState<{
+    initialized: boolean
+    tabs: string[]
+    active: string | null
+  }>({ initialized: false, tabs: [], active: null })
+  const openTabs = tabsState.initialized
+    ? tabsState.tabs
+    : defaultPath
+      ? [defaultPath]
+      : []
+  const selectedPath = tabsState.initialized ? tabsState.active : defaultPath
   const [search, setSearch] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchIndex, setSearchIndex] = useState(0)
+  const searchBoxRef = useRef<HTMLDivElement | null>(null)
   const normalizedSearch = search.trim().toLowerCase()
-  const filteredFiles = useMemo(() => {
-    if (!normalizedSearch) return files
-    return files.filter((entry) => entry.path.toLowerCase().includes(normalizedSearch))
+  const searchResults = useMemo(() => {
+    if (!normalizedSearch) return []
+    return files.filter(
+      (entry) =>
+        entry.type === 'file' && entry.path.toLowerCase().includes(normalizedSearch),
+    )
   }, [files, normalizedSearch])
-  const firstMatchingFile = useMemo(
-    () => filteredFiles.find((entry) => entry.type === 'file') ?? null,
-    [filteredFiles],
-  )
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
+  const [closeConfirm, setCloseConfirm] = useState<string | null>(null)
+  const [cursor, setCursor] = useState<{
+    path: string | null
+    line: number
+    column: number
+  }>({ path: null, line: 1, column: 1 })
 
   const rootPath = useMemo(() => {
     if (projectsQuery.data) {
@@ -347,6 +399,66 @@ function ModDevEditor({ folder }: { folder: string }) {
   }
 
   const dirty = selectedPath ? isDirty(selectedPath) : false
+  const activeCursor =
+    cursor.path === selectedPath ? cursor : { path: selectedPath, line: 1, column: 1 }
+
+  function clearSearch() {
+    setSearch('')
+    setSearchOpen(false)
+    setSearchIndex(0)
+  }
+
+  function openFile(path: string) {
+    setTabsState((prev) => {
+      const currentTabs = prev.initialized
+        ? prev.tabs
+        : defaultPath
+          ? [defaultPath]
+          : []
+      const nextTabs = currentTabs.includes(path) ? currentTabs : [...currentTabs, path]
+      return { initialized: true, tabs: nextTabs, active: path }
+    })
+    clearSearch()
+  }
+
+  function removeTab(path: string) {
+    setTabsState((prev) => {
+      const currentTabs = prev.initialized
+        ? prev.tabs
+        : defaultPath
+          ? [defaultPath]
+          : []
+      const index = currentTabs.indexOf(path)
+      if (index < 0) {
+        return { initialized: true, tabs: currentTabs, active: prev.active }
+      }
+      const nextTabs = currentTabs.filter((item) => item !== path)
+      const currentActive = prev.initialized ? prev.active : defaultPath
+      return {
+        initialized: true,
+        tabs: nextTabs,
+        active:
+          currentActive === path
+            ? (nextTabs[Math.min(index, nextTabs.length - 1)] ?? null)
+            : currentActive,
+      }
+    })
+    setDrafts((prev) => {
+      if (!(path in prev)) return prev
+      const next = { ...prev }
+      delete next[path]
+      return next
+    })
+    setCloseConfirm(null)
+  }
+
+  function closeTab(path: string) {
+    if (isDirty(path)) {
+      setCloseConfirm(path)
+      return
+    }
+    removeTab(path)
+  }
 
   const fileUri = selectedPath
     ? toFileUri(rootPath ?? `/dev_mods/${folder}`, selectedPath)
@@ -370,16 +482,44 @@ function ModDevEditor({ folder }: { folder: string }) {
         editorTheme(dark),
         syntaxHighlighting(luaHighlightStyle),
         lspReady && lsp && fileUri ? lsp.client.plugin(fileUri, 'lua') : [],
+        showMinimap.compute(['doc'], () => ({
+          create: () => {
+            const dom = document.createElement('div')
+            return { dom }
+          },
+          displayText: 'characters',
+          showOverlay: 'always',
+        })),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             const text = update.state.doc.toString()
             setDrafts((prev) => ({ ...prev, [selectedPath]: text }))
+          }
+          if (update.docChanged || update.selectionSet) {
+            const head = update.state.selection.main.head
+            const line = update.state.doc.lineAt(head)
+            setCursor({
+              path: selectedPath,
+              line: line.number,
+              column: head - line.from + 1,
+            })
           }
         }),
       ],
     })
     return () => view.destroy()
   }, [selectedPath, hasDoc, dark, lspReady, fileUri])
+
+  useEffect(() => {
+    if (!searchOpen) return undefined
+    function onPointerDown(event: PointerEvent) {
+      const target = event.target as Node | null
+      if (target && searchBoxRef.current?.contains(target)) return
+      setSearchOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+  }, [searchOpen])
 
   const saveCurrent = useCallback(async () => {
     if (!selectedPath || saving) return
@@ -443,6 +583,9 @@ function ModDevEditor({ folder }: { folder: string }) {
 
   const [treeMenu, setTreeMenu] = useState<{ x: number; y: number } | null>(null)
   const [menuIndex, setMenuIndex] = useState(0)
+  const [submenuOpen, setSubmenuOpen] = useState(false)
+  const [submenuIndex, setSubmenuIndex] = useState(0)
+  const submenuByHoverRef = useRef(false)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const [nameDialog, setNameDialog] = useState<{
     template: DevTemplate
@@ -450,6 +593,18 @@ function ModDevEditor({ folder }: { folder: string }) {
     name: string
     error: string | null
   } | null>(null)
+  const [folderDialog, setFolderDialog] = useState<{
+    name: string
+    error: string | null
+  } | null>(null)
+
+  function closeMenu() {
+    setTreeMenu(null)
+    setSubmenuOpen(false)
+    setMenuIndex(0)
+    setSubmenuIndex(0)
+    submenuByHoverRef.current = false
+  }
 
   const addTemplate = useMutation({
     mutationFn: (input: { template: string; name?: string }) =>
@@ -461,9 +616,9 @@ function ModDevEditor({ folder }: { folder: string }) {
       ),
     onSuccess: async (result) => {
       setNameDialog(null)
-      setTreeMenu(null)
+      closeMenu()
       await queryClient.invalidateQueries({ queryKey: ['dev-files', folder] })
-      if (result.open) setPickedPath(result.open)
+      if (result.open) openFile(result.open)
       toast.success(
         result.name ? `已添加 ${result.template} ${result.name}` : `已添加 ${result.template}`,
       )
@@ -471,8 +626,22 @@ function ModDevEditor({ folder }: { folder: string }) {
     onError: (error) => toast.error(describeError(error)),
   })
 
+  const mkdir = useMutation({
+    mutationFn: (path: string) => api.mkdirDevDir(folder, { path }),
+    onSuccess: async (result) => {
+      setFolderDialog(null)
+      await queryClient.invalidateQueries({ queryKey: ['dev-files', folder] })
+      toast.success(`已创建文件夹 ${result.path}`)
+    },
+    onError: (error) => {
+      const message = describeError(error)
+      toast.error(message)
+      setFolderDialog((prev) => (prev ? { ...prev, error: message } : prev))
+    },
+  })
+
   function chooseTemplate(template: DevTemplate) {
-    setTreeMenu(null)
+    closeMenu()
     if (NAME_REQUIRED_TEMPLATES.has(template.id)) {
       setNameDialog({
         template,
@@ -485,19 +654,36 @@ function ModDevEditor({ folder }: { folder: string }) {
     addTemplate.mutate({ template: template.id })
   }
 
+  function openFolderDialog() {
+    closeMenu()
+    setFolderDialog({ name: '', error: null })
+  }
+
   const chooseTemplateRef = useRef(chooseTemplate)
+  const openFolderDialogRef = useRef(openFolderDialog)
   useEffect(() => {
     chooseTemplateRef.current = chooseTemplate
+    openFolderDialogRef.current = openFolderDialog
   })
 
   function openTreeMenu(event: ReactMouseEvent) {
     event.preventDefault()
     event.stopPropagation()
-    const menuWidth = 190
-    const menuHeight = addableTemplates.length * 34 + 16
-    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8))
-    const y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8))
+    const menuWidth = 160
+    const submenuWidth = 190
+    const submenuHeight = addableTemplates.length * 34 + 20
+    const x = Math.max(
+      8,
+      Math.min(event.clientX, Math.max(8, window.innerWidth - menuWidth - submenuWidth - 12)),
+    )
+    const y = Math.max(
+      8,
+      Math.min(event.clientY, Math.max(8, window.innerHeight - submenuHeight - 8)),
+    )
     setMenuIndex(0)
+    setSubmenuOpen(false)
+    setSubmenuIndex(0)
+    submenuByHoverRef.current = false
     setTreeMenu({ x, y })
   }
 
@@ -508,26 +694,55 @@ function ModDevEditor({ folder }: { folder: string }) {
       const target = event.target as Node | null
       if (target && menuRef.current?.contains(target)) return
       setTreeMenu(null)
+      setSubmenuOpen(false)
     }
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault()
         setTreeMenu(null)
-      } else if (event.key === 'ArrowDown') {
-        event.preventDefault()
-        setMenuIndex((prev) => (prev + 1) % Math.max(1, addableTemplates.length))
-      } else if (event.key === 'ArrowUp') {
-        event.preventDefault()
-        setMenuIndex(
-          (prev) =>
-            (prev - 1 + Math.max(1, addableTemplates.length)) %
-            Math.max(1, addableTemplates.length),
-        )
-      } else if (event.key === 'Enter') {
-        const entry = addableTemplates[menuIndex]
-        if (entry) {
+        setSubmenuOpen(false)
+        return
+      }
+      if (submenuOpen) {
+        if (event.key === 'ArrowDown') {
           event.preventDefault()
-          chooseTemplateRef.current(entry.template)
+          setSubmenuIndex((prev) => (prev + 1) % Math.max(1, addableTemplates.length))
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          setSubmenuIndex(
+            (prev) =>
+              (prev - 1 + Math.max(1, addableTemplates.length)) %
+              Math.max(1, addableTemplates.length),
+          )
+        } else if (event.key === 'ArrowLeft') {
+          event.preventDefault()
+          setSubmenuOpen(false)
+          setMenuIndex(0)
+        } else if (event.key === 'Enter') {
+          const entry = addableTemplates[submenuIndex]
+          if (entry) {
+            event.preventDefault()
+            chooseTemplateRef.current(entry.template)
+          }
+        }
+        return
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        setMenuIndex((prev) => (prev + 1) % 2)
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        if (menuIndex === 0) {
+          setSubmenuOpen(true)
+          setSubmenuIndex(0)
+        }
+      } else if (event.key === 'Enter') {
+        event.preventDefault()
+        if (menuIndex === 0) {
+          setSubmenuOpen(true)
+          setSubmenuIndex(0)
+        } else {
+          openFolderDialogRef.current()
         }
       }
     }
@@ -537,7 +752,7 @@ function ModDevEditor({ folder }: { folder: string }) {
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('keydown', onKeyDown)
     }
-  }, [treeMenu, addableTemplates, menuIndex])
+  }, [treeMenu, submenuOpen, addableTemplates, submenuIndex, menuIndex])
 
   function submitTemplateName() {
     if (!nameDialog || addTemplate.isPending) return
@@ -546,6 +761,17 @@ function ModDevEditor({ folder }: { folder: string }) {
       return
     }
     addTemplate.mutate({ template: nameDialog.template.id, name: nameDialog.name })
+  }
+
+  function submitFolderDialog() {
+    if (!folderDialog || mkdir.isPending) return
+    if (!validFolderName(folderDialog.name)) {
+      const message = '文件夹名必须匹配 [A-Za-z0-9_.-]{1,64}，且不能是 . 或 ..'
+      setFolderDialog({ ...folderDialog, error: message })
+      toast.error(message)
+      return
+    }
+    mkdir.mutate(folderDialog.name)
   }
 
   function goBack() {
@@ -575,8 +801,9 @@ function ModDevEditor({ folder }: { folder: string }) {
         brandTo="/dev"
         brandLabel="返回模组开发"
         testId="dev-editor-topbar"
+        className="!z-30"
         middle={
-          <div className="relative w-full max-w-[420px]">
+          <div ref={searchBoxRef} className="relative w-full max-w-[420px]">
             <SearchIcon
               size={14}
               className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-faint"
@@ -587,13 +814,41 @@ function ModDevEditor({ folder }: { folder: string }) {
               placeholder="搜索文件…"
               aria-label="搜索文件"
               className="pr-8 pl-8"
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => {
+                const value = event.target.value
+                setSearch(value)
+                setSearchIndex(0)
+                setSearchOpen(value.trim() !== '')
+              }}
+              onFocus={() => {
+                if (search.trim() !== '') setSearchOpen(true)
+              }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {
                   event.preventDefault()
-                  if (firstMatchingFile) setPickedPath(firstMatchingFile.path)
+                  const picked = searchResults[searchIndex] ?? searchResults[0]
+                  if (picked) openFile(picked.path)
+                } else if (event.key === 'ArrowDown') {
+                  event.preventDefault()
+                  if (search.trim() !== '') {
+                    setSearchOpen(true)
+                    if (searchResults.length > 0) {
+                      setSearchIndex((prev) => (prev + 1) % searchResults.length)
+                    }
+                  }
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  if (search.trim() !== '') {
+                    setSearchOpen(true)
+                    if (searchResults.length > 0) {
+                      setSearchIndex(
+                        (prev) => (prev - 1 + searchResults.length) % searchResults.length,
+                      )
+                    }
+                  }
                 } else if (event.key === 'Escape') {
-                  setSearch('')
+                  event.preventDefault()
+                  clearSearch()
                 }
               }}
               data-testid="dev-file-search"
@@ -603,11 +858,45 @@ function ModDevEditor({ folder }: { folder: string }) {
                 type="button"
                 aria-label="清空搜索"
                 title="清空搜索"
-                onClick={() => setSearch('')}
+                onClick={clearSearch}
                 className="absolute top-1/2 right-1.5 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-faint hover:bg-hover/30 hover:text-ink"
               >
                 <XIcon size={13} />
               </button>
+            ) : null}
+            {searchOpen && search.trim() !== '' ? (
+              <div
+                data-testid="dev-search-dropdown"
+                className="overlay-glass scroll-slim absolute top-full right-0 left-0 z-40 mt-1 max-h-[240px] min-w-full overflow-y-auto rounded-lg p-1"
+              >
+                {searchResults.length === 0 ? (
+                  <div
+                    data-testid="dev-search-empty"
+                    className="px-2.5 py-2 text-sm text-faint"
+                  >
+                    无匹配文件
+                  </div>
+                ) : (
+                  searchResults.map((entry, index) => (
+                    <button
+                      key={entry.path}
+                      type="button"
+                      role="option"
+                      aria-selected={index === searchIndex}
+                      data-testid="dev-search-result"
+                      data-file-path={entry.path}
+                      onMouseEnter={() => setSearchIndex(index)}
+                      onClick={() => openFile(entry.path)}
+                      className={cn(
+                        'block w-full rounded-md px-2.5 py-1.5 text-left font-mono text-xs text-ink transition-colors',
+                        index === searchIndex ? 'bg-hover' : 'hover:bg-hover',
+                      )}
+                    >
+                      {entry.path}
+                    </button>
+                  ))
+                )}
+              </div>
             ) : null}
           </div>
         }
@@ -651,7 +940,7 @@ function ModDevEditor({ folder }: { folder: string }) {
               ) : null}
             </div>
             <a
-              href="steam://install/245850"
+              href="steam://openurl/https://store.steampowered.com/app/245850/"
               data-testid="dev-official-tools-link"
               className="ml-auto inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-[color:var(--action-control-border)] bg-[var(--action-control-bg)] px-2.5 text-sm font-medium whitespace-nowrap text-ink transition-colors hover:bg-[var(--action-control-hover)]"
             >
@@ -670,6 +959,62 @@ function ModDevEditor({ folder }: { folder: string }) {
             </Button>
           </header>
 
+          {openTabs.length > 0 ? (
+            <div
+              role="tablist"
+              data-testid="dev-tab-bar"
+              className="scroll-slim flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-2"
+            >
+              {openTabs.map((path) => {
+                const active = path === selectedPath
+                return (
+                  <div
+                    key={path}
+                    data-testid="dev-tab"
+                    data-tab-path={path}
+                    data-active={active ? 'true' : 'false'}
+                    title={path}
+                    className={cn(
+                      'flex h-7 shrink-0 items-center rounded-md border transition-colors',
+                      active
+                        ? 'border-accent bg-hover/60 text-ink'
+                        : 'border-transparent text-muted hover:bg-hover/30 hover:text-ink',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => openFile(path)}
+                      className="flex h-full max-w-[200px] items-center gap-1.5 pl-2 font-mono text-xs"
+                    >
+                      <span className="truncate">{baseName(path)}</span>
+                      {isDirty(path) ? (
+                        <span
+                          title="有未保存修改"
+                          aria-label="有未保存修改"
+                          data-testid="dev-tab-dirty"
+                          className="size-1.5 shrink-0 rounded-full bg-warn"
+                        />
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`关闭 ${path}`}
+                      title="关闭"
+                      data-testid="dev-tab-close"
+                      data-tab-path={path}
+                      onClick={() => closeTab(path)}
+                      className="flex h-full w-6 items-center justify-center text-muted hover:text-ink"
+                    >
+                      <XIcon size={12} />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          ) : null}
+
           <div className="flex min-h-0 flex-1">
             <aside
               className="scroll-slim w-56 shrink-0 overflow-y-auto border-r border-line p-2"
@@ -682,22 +1027,15 @@ function ModDevEditor({ folder }: { folder: string }) {
                 <EmptyState title="无法读取文件列表" />
               ) : files.length === 0 ? (
                 <EmptyState title="工程为空" />
-              ) : filteredFiles.length === 0 ? (
-                <div
-                  className="px-2 py-4 text-center text-sm text-faint"
-                  data-testid="dev-file-tree-empty"
-                >
-                  无匹配文件
-                </div>
               ) : (
                 <div className="flex flex-col gap-0.5" data-testid="dev-file-tree">
-                  {filteredFiles.map((entry) => (
+                  {files.map((entry) => (
                     <FileTreeRow
                       key={entry.path}
                       entry={entry}
                       selected={entry.path === selectedPath}
                       dirty={isDirty(entry.path)}
-                      onSelect={setPickedPath}
+                      onSelect={openFile}
                     />
                   ))}
                 </div>
@@ -732,35 +1070,134 @@ function ModDevEditor({ folder }: { folder: string }) {
               )}
             </section>
           </div>
+
+          <footer
+            data-testid="dev-status-bar"
+            className="flex h-6 shrink-0 items-center gap-3 overflow-hidden border-t border-line bg-surface px-2 text-xs whitespace-nowrap"
+          >
+            <span
+              data-testid="dev-status-path"
+              title={selectedPath ?? undefined}
+              className="min-w-0 truncate font-mono text-[11px] text-faint"
+            >
+              {selectedPath ?? '—'}
+            </span>
+            {dirty ? (
+              <span
+                data-testid="dev-status-dirty"
+                title="有未保存修改"
+                aria-label="有未保存修改"
+                className="shrink-0 text-warn-text"
+              >
+                ●
+              </span>
+            ) : null}
+            <span className="ml-auto flex shrink-0 items-center gap-3 text-faint">
+              <span data-testid="dev-status-cursor" className="tnum font-mono">
+                行 {activeCursor.line}，列 {activeCursor.column}
+              </span>
+              <span className="tnum">空格: 2</span>
+              <span>UTF-8</span>
+              <span>LF</span>
+              <span data-testid="dev-status-language">Lua</span>
+              <span
+                data-testid="dev-status-lsp"
+                className={lspReady ? 'text-ink' : 'text-faint'}
+              >
+                {lspReady ? 'LSP 已连接' : 'LSP 未连接'}
+              </span>
+            </span>
+          </footer>
         </div>
       </div>
 
       {treeMenu ? (
         <div
           ref={menuRef}
-          role="menu"
           tabIndex={-1}
-          data-testid="dev-file-tree-menu"
+          data-testid="dev-file-tree-menu-root"
           style={{ left: treeMenu.x, top: treeMenu.y }}
-          className="overlay-glass fixed z-50 min-w-[180px] overflow-hidden rounded-lg p-1 outline-none"
+          className="fixed z-50 flex items-start outline-none"
         >
-          {addableTemplates.map((entry, index) => (
+          <div
+            role="menu"
+            data-testid="dev-file-tree-menu"
+            className="overlay-glass min-w-[160px] overflow-hidden rounded-lg p-1"
+          >
             <button
-              key={entry.template.id}
               type="button"
               role="menuitem"
-              data-testid="dev-tree-menu-item"
-              data-template-id={entry.template.id}
-              onMouseEnter={() => setMenuIndex(index)}
-              onClick={() => chooseTemplate(entry.template)}
+              data-testid="dev-tree-main-item"
+              data-menu-action="new"
+              aria-haspopup="menu"
+              aria-expanded={submenuOpen}
+              onMouseEnter={() => {
+                setMenuIndex(0)
+                setSubmenuOpen(true)
+                setSubmenuIndex(0)
+                submenuByHoverRef.current = true
+              }}
+              onClick={() => {
+                setMenuIndex(0)
+                if (submenuByHoverRef.current) {
+                  submenuByHoverRef.current = false
+                  setSubmenuOpen(true)
+                } else {
+                  setSubmenuOpen((prev) => !prev)
+                }
+                setSubmenuIndex(0)
+              }}
               className={cn(
-                'block w-full rounded-md px-3 py-1.5 text-left text-sm text-ink transition-colors',
-                index === menuIndex ? 'bg-hover' : 'hover:bg-hover',
+                'flex w-full items-center justify-between gap-2 rounded-md px-3 py-1.5 text-left text-sm text-ink transition-colors',
+                menuIndex === 0 ? 'bg-hover' : 'hover:bg-hover',
               )}
             >
-              {entry.label}
+              <span>新建...</span>
+              <ChevronRightIcon size={12} className="text-faint" />
             </button>
-          ))}
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="dev-tree-main-item"
+              data-menu-action="mkdir"
+              onMouseEnter={() => {
+                setMenuIndex(1)
+                setSubmenuOpen(false)
+              }}
+              onClick={openFolderDialog}
+              className={cn(
+                'block w-full rounded-md px-3 py-1.5 text-left text-sm text-ink transition-colors',
+                menuIndex === 1 ? 'bg-hover' : 'hover:bg-hover',
+              )}
+            >
+              新建文件夹
+            </button>
+          </div>
+          {submenuOpen ? (
+            <div
+              role="menu"
+              data-testid="dev-file-tree-submenu"
+              className="overlay-glass ml-1 min-w-[180px] overflow-hidden rounded-lg p-1"
+            >
+              {addableTemplates.map((entry, index) => (
+                <button
+                  key={entry.template.id}
+                  type="button"
+                  role="menuitem"
+                  data-testid="dev-tree-menu-item"
+                  data-template-id={entry.template.id}
+                  onMouseEnter={() => setSubmenuIndex(index)}
+                  onClick={() => chooseTemplate(entry.template)}
+                  className={cn(
+                    'block w-full rounded-md px-3 py-1.5 text-left text-sm text-ink transition-colors',
+                    index === submenuIndex ? 'bg-hover' : 'hover:bg-hover',
+                  )}
+                >
+                  {entry.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -803,6 +1240,80 @@ function ModDevEditor({ folder }: { folder: string }) {
           </Field>
         ) : null}
       </Dialog>
+
+      <Dialog
+        open={folderDialog !== null}
+        onClose={() => {
+          if (!mkdir.isPending) setFolderDialog(null)
+        }}
+        title="新建文件夹"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => setFolderDialog(null)}
+              disabled={mkdir.isPending}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              loading={mkdir.isPending}
+              onClick={submitFolderDialog}
+              data-testid="dev-new-folder-confirm"
+            >
+              确认
+            </Button>
+          </>
+        }
+      >
+        {folderDialog ? (
+          <Field label="文件夹名称" htmlFor="dev-new-folder-name" error={folderDialog.error}>
+            <TextInput
+              id="dev-new-folder-name"
+              value={folderDialog.name}
+              autoFocus
+              onChange={(event) =>
+                setFolderDialog({ ...folderDialog, name: event.target.value, error: null })
+              }
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  submitFolderDialog()
+                }
+              }}
+            />
+          </Field>
+        ) : null}
+      </Dialog>
+
+      <Dialog
+        open={closeConfirm !== null}
+        onClose={() => setCloseConfirm(null)}
+        title="未保存修改"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => setCloseConfirm(null)}
+              data-testid="dev-cancel-close-dirty"
+            >
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                if (closeConfirm) removeTab(closeConfirm)
+              }}
+              data-testid="dev-discard-dirty"
+            >
+              放弃
+            </Button>
+          </>
+        }
+      >
+        <p className="font-mono text-sm break-all text-muted">{closeConfirm}</p>
+      </Dialog>
     </div>
   )
 }
@@ -840,6 +1351,7 @@ function FileTreeRow({
     return (
       <div
         data-testid="dev-file-tree-row"
+        data-file-path={entry.path}
         className="flex h-7 items-center gap-1.5 rounded-md text-sm text-muted"
         style={{ paddingLeft }}
       >

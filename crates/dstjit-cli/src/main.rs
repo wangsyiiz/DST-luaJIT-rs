@@ -56,7 +56,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ModCmd,
     },
-    /// 本地模组开发：new / templates / add / update / list / apply / files / read / write（工程在 dev_mods/，与 mods/ 隔离）
+    /// 本地模组开发：new / templates / add / mkdir / update / list / apply / files / read / write（工程在 dev_mods/，与 mods/ 隔离）
     Dev {
         #[command(subcommand)]
         cmd: DevCmd,
@@ -421,6 +421,8 @@ enum DevCmd {
     Templates(DevTemplatesArgs),
     /// 向已有工程追加模板文件或示例代码块
     Add(DevAddArgs),
+    /// 在开发工程内创建目录（支持多级，父目录自动创建）
+    Mkdir(DevMkdirArgs),
     /// 更新 <server>/dev_mods/<folder>/modinfo.lua 的顶层字段
     Update(DevUpdateArgs),
     /// 列出 <server>/dev_mods/*/ 开发工程
@@ -499,6 +501,20 @@ struct DevAddArgs {
     /// 追加的文件/模板名（缺省同 folder；widget 缺省 <folder>_widget）
     #[arg(long)]
     name: Option<String>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct DevMkdirArgs {
+    /// 工程文件夹名
+    folder: String,
+    /// 工程内相对目录路径（如 maps 或 scripts/prefabs）
+    path: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
     /// 输出 JSON
     #[arg(long)]
     json: bool,
@@ -845,6 +861,7 @@ fn command_aliases(key: &str) -> &'static [(char, &'static str)] {
             ('n', "--name"),
             ('j', "--json"),
         ],
+        "dev mkdir" => &[('d', "--dir"), ('j', "--json")],
         "dev update" => &[('d', "--dir"), ('j', "--json")],
         "dev list" => &[('d', "--dir"), ('j', "--json")],
         "dev apply" => &[('d', "--dir"), ('c', "--cluster"), ('s', "--shard"), ('j', "--json")],
@@ -935,6 +952,12 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 template: args.template,
                 dir: args.dir,
                 name: args.name,
+                json: args.json,
+            }),
+            DevCmd::Mkdir(args) => dev::run_mkdir(dev::MkdirOptions {
+                folder: args.folder,
+                path: args.path,
+                dir: args.dir,
                 json: args.json,
             }),
             DevCmd::Update(args) => dev::run_update(dev::UpdateOptions {

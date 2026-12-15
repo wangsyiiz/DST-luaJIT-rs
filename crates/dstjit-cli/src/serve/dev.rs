@@ -15,6 +15,8 @@ const MAX_AUTHOR_CHARS: usize = 128;
 const MAX_VERSION_CHARS: usize = 32;
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const MAX_TEMPLATE_NAME_CHARS: usize = 64;
+const MAX_DIR_PATH_CHARS: usize = 256;
+const MAX_DIR_SEGMENT_CHARS: usize = 64;
 
 fn validate_folder(folder: &str) -> Result<(), ApiError> {
     let valid = !folder.is_empty()
@@ -44,6 +46,45 @@ fn validate_rel_path(path: &str) -> Result<(), ApiError> {
     for segment in path.split('/') {
         if segment.is_empty() || segment == "." || segment == ".." {
             return Err(ApiError::bad_request("path 不能包含 .、.. 或空段"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_dir_path(path: &str) -> Result<(), ApiError> {
+    if path.is_empty() {
+        return Err(ApiError::bad_request("path 不能为空"));
+    }
+    if path.chars().count() > MAX_DIR_PATH_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "path 长度不能超过 {MAX_DIR_PATH_CHARS} 个字符"
+        )));
+    }
+    if path.contains('\0') {
+        return Err(ApiError::bad_request("path 不能包含 NUL 字节"));
+    }
+    if path.contains('\\') {
+        return Err(ApiError::bad_request("path 不能包含反斜杠"));
+    }
+    if path.starts_with('/') {
+        return Err(ApiError::bad_request("path 必须是工程内相对路径"));
+    }
+    for segment in path.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(ApiError::bad_request("path 不能包含 .、.. 或空段"));
+        }
+        if segment.chars().count() > MAX_DIR_SEGMENT_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "path 每段长度不能超过 {MAX_DIR_SEGMENT_CHARS} 个字符"
+            )));
+        }
+        let valid = segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.');
+        if !valid {
+            return Err(ApiError::bad_request(
+                "path 每段只能包含 [A-Za-z0-9_.-]",
+            ));
         }
     }
     Ok(())
@@ -342,6 +383,40 @@ pub fn add_template(
     Ok(value)
 }
 
+pub fn mkdir(state: &AppState, folder: &str, body: &Value) -> Result<Value, ApiError> {
+    validate_folder(folder)?;
+    if !body.is_object() {
+        return Err(ApiError::bad_request("请求体必须是 JSON 对象"));
+    }
+    let path = body
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request("缺少 path（字符串）"))?;
+    validate_dir_path(path)?;
+    let args = vec![
+        "dev".to_string(),
+        "mkdir".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+        "--json".to_string(),
+        "--".to_string(),
+        folder.to_string(),
+        path.to_string(),
+    ];
+    let run = cli::run(&args, None)?;
+    if !run.success {
+        return Err(cli_failure(run, "dstjit dev mkdir"));
+    }
+    let value = run.json()?;
+    if value.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(ApiError::internal("dstjit dev mkdir --json 缺少 ok=true"));
+    }
+    if value.get("path").and_then(Value::as_str).is_none() {
+        return Err(ApiError::internal("dstjit dev mkdir --json 缺少 path"));
+    }
+    Ok(value)
+}
+
 pub fn update(state: &AppState, folder: &str, body: &Value) -> Result<Value, ApiError> {
     validate_folder(folder)?;
     if !body.is_object() {
@@ -611,5 +686,30 @@ mod tests {
             .is_err()
         );
         assert!(optional_template_name(&json!({"charName": 3}), &["charName"]).is_err());
+    }
+
+    #[test]
+    fn dir_path_validation_enforces_relative_safe_segments() {
+        assert!(validate_dir_path("maps").is_ok());
+        assert!(validate_dir_path("a/b/c").is_ok());
+        assert!(validate_dir_path("scripts/my-dir_1.0").is_ok());
+        for bad in [
+            "",
+            "../x",
+            "/etc/passwd",
+            "a/../b",
+            "a//b",
+            "a/./b",
+            "a\\b",
+            "a\0b",
+            "dir with space",
+            "中文",
+        ] {
+            assert!(validate_dir_path(bad).is_err(), "should reject {bad:?}");
+        }
+        let long_segment = format!("{}/x", "a".repeat(65));
+        let long_path = "a".repeat(MAX_DIR_PATH_CHARS + 1);
+        assert!(validate_dir_path(&long_segment).is_err());
+        assert!(validate_dir_path(&long_path).is_err());
     }
 }

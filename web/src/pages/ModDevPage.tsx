@@ -271,7 +271,7 @@ export function ModDevPage() {
         actions={
           <>
             <a
-              href="steam://install/245850"
+              href="steam://openurl/https://store.steampowered.com/app/245850/"
               data-testid="dev-official-tools-link"
               className="inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-[color:var(--action-control-border)] bg-[var(--action-control-bg)] px-3 text-sm font-medium whitespace-nowrap text-ink transition-colors hover:bg-[var(--action-control-hover)]"
             >

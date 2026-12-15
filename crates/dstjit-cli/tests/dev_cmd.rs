@@ -696,3 +696,56 @@ fn dev_add_handles_all_templates_and_conflicts() {
         assert_eq!(projects[0]["valid"], true, "{listed}");
     }
 }
+
+#[test]
+fn dev_mkdir_creates_dirs_and_files_lists_empty_dirs() {
+    let temp = TempDir::new("mkdir");
+    let server = temp.0.join("server");
+    fs::create_dir_all(&server).unwrap();
+    let s = server.to_str().unwrap();
+
+    let created = json(&dstjit(&["dev", "new", "dir_demo", "--dir", s, "--json"]));
+    assert_eq!(created["ok"], true);
+    let project = server.join("dev_mods/dir_demo");
+
+    let maps = json(&dstjit(&[
+        "dev", "mkdir", "dir_demo", "maps", "--dir", s, "--json",
+    ]));
+    assert_eq!(maps, serde_json::json!({"ok": true, "path": "maps"}));
+    assert!(project.join("maps").is_dir());
+
+    let nested = json(&dstjit(&[
+        "dev", "mkdir", "dir_demo", "a/b", "--dir", s, "--json",
+    ]));
+    assert_eq!(nested["path"], "a/b");
+    assert!(project.join("a/b").is_dir());
+
+    let files = json(&dstjit(&["dev", "files", "dir_demo", "--dir", s, "--json"]));
+    let entries = files["files"].as_array().expect("files");
+    let maps_entry = entries
+        .iter()
+        .find(|entry| entry["path"] == "maps")
+        .expect("empty dir listed");
+    assert_eq!(maps_entry["type"], "dir");
+    assert!(
+        entries.iter().any(|entry| entry["path"] == "a/b"),
+        "{files}"
+    );
+
+    let duplicate = dstjit(&[
+        "dev", "mkdir", "dir_demo", "maps", "--dir", s, "--json",
+    ]);
+    assert_eq!(duplicate.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("已存在"));
+
+    for bad in ["../x", "/etc/passwd", "a/../b", "a//b", ""] {
+        let output = dstjit(&[
+            "dev", "mkdir", "dir_demo", bad, "--dir", s, "--json",
+        ]);
+        assert_eq!(output.status.code(), Some(2), "bad path {bad:?}");
+    }
+
+    let missing = dstjit(&["dev", "mkdir", "missing_mod", "maps", "--dir", s, "--json"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("不存在"));
+}

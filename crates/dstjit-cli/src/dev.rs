@@ -56,6 +56,13 @@ pub struct AddOptions {
     pub json: bool,
 }
 
+pub struct MkdirOptions {
+    pub folder: String,
+    pub path: String,
+    pub dir: Option<PathBuf>,
+    pub json: bool,
+}
+
 pub struct ListOptions {
     pub dir: Option<PathBuf>,
     pub json: bool,
@@ -329,6 +336,55 @@ fn prepare_write_parent(
         return Err(CliError::usage("路径越界：父目录不在工程根内"));
     }
     Ok(canonical)
+}
+
+/// 在工程根内创建目录（支持多级，父目录自动创建）；路径必须已在工程内。
+fn create_project_dir(
+    root: &Path,
+    root_canonical: &Path,
+    rel: &Path,
+) -> Result<Value, CliError> {
+    let rel_text = rel.to_string_lossy().replace('\\', "/");
+    let Some(dir_name) = rel.file_name() else {
+        return Err(CliError::usage("目录路径缺少最后一级名称"));
+    };
+    let parent = prepare_write_parent(root, root_canonical, rel)?;
+    let target = parent.join(dir_name);
+    match fs::symlink_metadata(&target) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                let resolved = fs::canonicalize(&target).map_err(|e| {
+                    CliError::usage(format!(
+                        "目标符号链接无效 {}: {e}",
+                        rel_text
+                    ))
+                })?;
+                if !inside_root(&resolved, root_canonical) {
+                    return Err(CliError::usage("路径越界：目标指向工程外"));
+                }
+            }
+            let kind = if meta.is_dir() { "目录" } else { "文件" };
+            return Err(CliError::usage(format!(
+                "{kind}已存在: {rel_text}"
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(CliError::usage(format!(
+                "无法访问 {rel_text}: {e}"
+            )));
+        }
+    }
+    fs::create_dir(&target).map_err(|e| {
+        CliError::install(format!(
+            "无法创建目录 {}: {e}",
+            target.display()
+        ))
+    })?;
+    Ok(json!({
+        "ok": true,
+        "path": rel_text,
+    }))
 }
 
 fn read_content_file(path: &Path) -> Result<Vec<u8>, CliError> {
@@ -2224,6 +2280,28 @@ pub fn run_templates(opts: TemplatesOptions) -> Result<(), CliError> {
     Ok(())
 }
 
+fn mkdir_project(dir: &Path, folder: &str, path: &str) -> Result<Value, CliError> {
+    validate_folder(folder)?;
+    let rel = validate_rel_path(path)?;
+    let (root, root_canonical) = project_root(dir, folder)?;
+    create_project_dir(&root, &root_canonical, &rel)
+}
+
+pub fn run_mkdir(opts: MkdirOptions) -> Result<(), CliError> {
+    let dir = default_dir(opts.dir);
+    let result = mkdir_project(&dir, &opts.folder, &opts.path)?;
+    if opts.json {
+        println!("{result}");
+    } else {
+        println!(
+            "created dir folder={} path={}",
+            opts.folder,
+            result["path"].as_str().unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
 pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
     let dir = default_dir(opts.dir);
     let result = add_template(
@@ -3272,5 +3350,53 @@ mod tests {
         assert!(added.contains("PrefabFiles = { \"gamma\" }"), "{added}");
         let fresh = register_prefab_in_modmain(None, "delta").unwrap();
         assert!(fresh.contains("PrefabFiles = { \"delta\" }"), "{fresh}");
+    }
+
+    #[test]
+    fn mkdir_creates_nested_empty_dirs_and_rejects_conflicts() {
+        let temp = TempDir::new("mkdir");
+        let mut opts = new_opts("dir_mod");
+        opts.template = "blank".to_string();
+        create_project(&temp.0, &opts).unwrap();
+        let project = temp.0.join("dev_mods/dir_mod");
+
+        let created = mkdir_project(&temp.0, "dir_mod", "maps").unwrap();
+        assert_eq!(created, json!({"ok": true, "path": "maps"}));
+        assert!(project.join("maps").is_dir());
+
+        let nested = mkdir_project(&temp.0, "dir_mod", "a/b/c").unwrap();
+        assert_eq!(nested["path"], "a/b/c");
+        assert!(project.join("a/b/c").is_dir());
+
+        // 空目录必须被 dev files 列出。
+        let (root, _) = project_root(&temp.0, "dir_mod").unwrap();
+        let files = list_project_files(&root).unwrap();
+        let paths: Vec<&str> = files
+            .iter()
+            .map(|entry| entry["path"].as_str().unwrap())
+            .collect();
+        assert!(paths.contains(&"maps"), "{paths:?}");
+        assert!(paths.contains(&"a"), "{paths:?}");
+        assert!(paths.contains(&"a/b"), "{paths:?}");
+        assert!(paths.contains(&"a/b/c"), "{paths:?}");
+        let maps = files.iter().find(|entry| entry["path"] == "maps").unwrap();
+        assert_eq!(maps["type"], "dir");
+
+        let existing = mkdir_project(&temp.0, "dir_mod", "maps").unwrap_err();
+        assert_eq!(existing.code, 2);
+        assert!(existing.message.contains("已存在"), "{}", existing.message);
+
+        fs::write(project.join("note.txt"), "x").unwrap();
+        let file_conflict = mkdir_project(&temp.0, "dir_mod", "note.txt").unwrap_err();
+        assert!(file_conflict.message.contains("已存在"), "{}", file_conflict.message);
+
+        for bad in ["", "../x", "/etc", "a/../b", "a//b", "a/./b", "a\0b"] {
+            assert!(
+                mkdir_project(&temp.0, "dir_mod", bad).is_err(),
+                "should reject {bad:?}"
+            );
+        }
+        let missing = mkdir_project(&temp.0, "missing", "maps").unwrap_err();
+        assert!(missing.message.contains("不存在"), "{}", missing.message);
     }
 }

@@ -4402,3 +4402,85 @@ fn dev_templates_api_lists_and_creates_with_templates() {
     );
     assert_eq!(status, 400, "{body}");
 }
+
+#[test]
+fn dev_dirs_api_creates_empty_dirs_and_maps_errors() {
+    let fixture = Fixture::new_bare("dev-dirs");
+    fs::create_dir_all(fixture.saves_root()).unwrap();
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects",
+        Some(r#"{"folder":"dir_mod","type":"all_clients"}"#),
+    );
+    assert_eq!(status, 201, "{body}");
+    let project = fixture.server().join("dev_mods/dir_mod");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/dir_mod/dirs",
+        Some(r#"{"path":"maps"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body), json!({"ok": true, "path": "maps"}));
+    assert!(project.join("maps").is_dir());
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/dir_mod/dirs",
+        Some(r#"{"path":"a/b"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(project.join("a/b").is_dir());
+
+    let (status, body) = serve.http("GET", "/api/dev/projects/dir_mod/files", None);
+    assert_eq!(status, 200, "{body}");
+    let files = json_body(&body)["files"].as_array().unwrap().clone();
+    let maps = files
+        .iter()
+        .find(|entry| entry["path"] == "maps")
+        .expect("empty dir listed");
+    assert_eq!(maps["type"], "dir", "{body}");
+    assert!(files.iter().any(|entry| entry["path"] == "a/b"), "{body}");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/dir_mod/dirs",
+        Some(r#"{"path":"maps"}"#),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert!(json_body(&body)["error"].as_str().unwrap().contains("已存在"));
+
+    for bad in [
+        r#"{"path":"../x"}"#,
+        r#"{"path":"/etc/passwd"}"#,
+        r#"{"path":"a//b"}"#,
+        r#"{"path":"a b"}"#,
+        r#"{"path":"中文"}"#,
+        r#"{"path":""}"#,
+        r#"{}"#,
+        r#"{"path":123}"#,
+    ] {
+        let (status, body) = serve.http(
+            "POST",
+            "/api/dev/projects/dir_mod/dirs",
+            Some(bad),
+        );
+        assert_eq!(status, 400, "bad body {bad}: {body}");
+    }
+
+    let long_path = "a".repeat(257);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/dir_mod/dirs",
+        Some(&json!({"path": long_path}).to_string()),
+    );
+    assert_eq!(status, 400, "{body}");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/missing_mod/dirs",
+        Some(r#"{"path":"maps"}"#),
+    );
+    assert_eq!(status, 404, "{body}");
+}

@@ -20,6 +20,8 @@ import type {
   DevFilesResponse,
   DevFileWriteRequest,
   DevFileWriteResponse,
+  DevMkdirRequest,
+  DevMkdirResponse,
   DoctorResponse,
   HealthResponse,
   ItemsResponse,
@@ -284,6 +286,14 @@ export const api = {
     return request<DevAddTemplateResponse>(
       'POST',
       `/api/dev/projects/${encodeURIComponent(folder)}/templates`,
+      { body },
+    )
+  },
+
+  mkdirDevDir(folder: string, body: DevMkdirRequest) {
+    return request<DevMkdirResponse>(
+      'POST',
+      `/api/dev/projects/${encodeURIComponent(folder)}/dirs`,
       { body },
     )
   },

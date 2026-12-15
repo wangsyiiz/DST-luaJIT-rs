@@ -472,6 +472,15 @@ export type DevAddTemplateResponse = {
   modmain_updated?: boolean
 }
 
+export type DevMkdirRequest = {
+  path: string
+}
+
+export type DevMkdirResponse = {
+  ok: boolean
+  path: string
+}
+
 export type DevFileEntry = {
   path: string
   type: 'file' | 'dir'
