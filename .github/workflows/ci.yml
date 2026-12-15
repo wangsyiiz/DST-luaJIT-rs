@@ -22,7 +22,12 @@ jobs:
         run: CC=/usr/bin/gcc bash tools/build-ref.sh
 
       - name: Build patched LuaJIT
-        run: bash tools/build-luajit.sh --with-patches p1a,p4,p6a
+        run: |
+          bash tools/build-luajit.sh
+          bash tools/build-luajit.sh --with-patches p1a
+          bash tools/build-luajit.sh --with-patches p3
+          bash tools/build-luajit.sh --with-patches p1a,p4
+          bash tools/build-luajit.sh --with-patches p1a,p4,p6a
 
       - name: Build workspace (release)
         run: cargo build --release --workspace
