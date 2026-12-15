@@ -139,7 +139,8 @@ ENV HOME=/home/steam \
     DSTJIT_REF_SO=/usr/local/lib/dstjit/release/liblua51ref-gcc9.so \
     DSTJIT_CLUES=/usr/local/lib/dstjit/release/clues_server.json \
     DSTJIT_LUAJIT_LIB=/server/bin64/lib64/dstjit/libluajit-p1a-p4-p6a.so \
-    DSTJIT_PUC_LIB=/server/bin64/lib64/dstjit/liblua51ref-gcc9.so
+    DSTJIT_PUC_LIB=/server/bin64/lib64/dstjit/liblua51ref-gcc9.so \
+    DSTJIT_SKIP_SIGN=1
 
 USER steam
 WORKDIR /server
