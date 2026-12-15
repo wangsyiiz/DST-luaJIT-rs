@@ -17,7 +17,6 @@ import type { DevProject, DevProjectCreateRequest, DevProjectType } from '../lib
 
 function emptyForm() {
   return {
-    folder: '',
     name: '',
     description: '',
     author: '',
@@ -35,12 +34,14 @@ export function ModDevPage() {
   const projects = projectsQuery.data?.projects ?? []
   const [open, setOpen] = useState(false)
   const [form, setForm] = useState(emptyForm)
+  const [nameError, setNameError] = useState<string | null>(null)
 
   const create = useMutation({
     mutationFn: (body: DevProjectCreateRequest) => api.createDevProject(body),
     onSuccess: async (result) => {
       setOpen(false)
       setForm(emptyForm())
+      setNameError(null)
       toast.success(`已创建 ${result.folder}`)
       await queryClient.invalidateQueries({ queryKey: ['dev-projects'] })
     },
@@ -49,6 +50,7 @@ export function ModDevPage() {
 
   function openCreate() {
     setForm(emptyForm())
+    setNameError(null)
     setOpen(true)
   }
 
@@ -57,14 +59,23 @@ export function ModDevPage() {
   }
 
   function submitCreate() {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(form.name)) {
+      setNameError('名称必须匹配 [A-Za-z0-9_-]{1,64}')
+      return
+    }
+    if (form.name.startsWith('workshop-')) {
+      setNameError('名称不能以 workshop- 开头')
+      return
+    }
+    setNameError(null)
     const body: DevProjectCreateRequest = {
-      folder: form.folder.trim(),
+      folder: form.name,
+      name: form.name,
+      description: form.description,
+      author: form.author,
+      version: form.version,
       type: form.type,
     }
-    if (form.name.trim()) body.name = form.name
-    if (form.description.trim()) body.description = form.description
-    if (form.author.trim()) body.author = form.author
-    if (form.version.trim()) body.version = form.version
     create.mutate(body)
   }
 
@@ -140,18 +151,19 @@ export function ModDevPage() {
         }
       >
         <div className="grid gap-3">
-          <Field label="文件夹名" htmlFor="dev-folder" hint="[A-Za-z0-9_-]{1,64}">
-            <TextInput
-              id="dev-folder"
-              value={form.folder}
-              onChange={(event) => setForm((prev) => ({ ...prev, folder: event.target.value }))}
-            />
-          </Field>
-          <Field label="名称" htmlFor="dev-name">
+          <Field
+            label="名称"
+            htmlFor="dev-name"
+            hint="[A-Za-z0-9_-]{1,64}"
+            error={nameError}
+          >
             <TextInput
               id="dev-name"
               value={form.name}
-              onChange={(event) => setForm((prev) => ({ ...prev, name: event.target.value }))}
+              onChange={(event) => {
+                setForm((prev) => ({ ...prev, name: event.target.value }))
+                if (nameError) setNameError(null)
+              }}
             />
           </Field>
           <Field label="描述" htmlFor="dev-description">
