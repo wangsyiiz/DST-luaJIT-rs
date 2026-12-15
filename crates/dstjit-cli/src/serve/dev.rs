@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::serve::cli;
 use crate::serve::cli::CliRun;
 use crate::serve::error::ApiError;
+use crate::serve::git_config;
 use crate::serve::state::AppState;
 use crate::dev::{ADD_TEMPLATES, CREATE_TEMPLATES};
 
@@ -206,6 +207,33 @@ fn requested_create_template(body: &Value) -> Result<&'static str, ApiError> {
     }
 }
 
+/// 请求体里的自定义 git 身份：`Some(None)` 表示显式留空（不设 local），
+/// `Some(Some(v))` 表示自定义值，`None` 表示未提供（回退 serve 全局配置）。
+fn git_identity_override(
+    body: &Value,
+    keys: &[&str],
+    key_label: &str,
+    validate: fn(&str) -> Result<String, crate::util::CliError>,
+) -> Result<Option<Option<String>>, ApiError> {
+    for key in keys {
+        match body.get(*key) {
+            None => continue,
+            Some(Value::Null) => return Ok(Some(None)),
+            Some(Value::String(text)) => {
+                let value =
+                    validate(text).map_err(|error| ApiError::bad_request(error.message))?;
+                return Ok(Some(if value.is_empty() { None } else { Some(value) }));
+            }
+            Some(_) => {
+                return Err(ApiError::bad_request(format!(
+                    "{key_label} 必须是字符串或 null"
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn requested_add_template(body: &Value) -> Result<String, ApiError> {
     let raw = body
         .get("template")
@@ -280,6 +308,29 @@ pub fn create(state: &AppState, body: &Value) -> Result<(StatusCode, Value), Api
     let prefab_name = optional_template_name(body, &["prefabName", "prefab_name"])?;
     let widget_name = optional_template_name(body, &["widgetName", "widget_name"])?;
     let char_name = optional_template_name(body, &["charName", "char_name"])?;
+    let git_name_override = git_identity_override(
+        body,
+        &["gitName", "git_name"],
+        "gitName",
+        crate::dev::validate_git_name,
+    )?;
+    let git_email_override = git_identity_override(
+        body,
+        &["gitEmail", "git_email"],
+        "gitEmail",
+        crate::dev::validate_git_email,
+    )?;
+    let global_git = git_config::global_get(&state.dir)?;
+    let global_git_name = global_git["name"].as_str().unwrap_or("").to_string();
+    let global_git_email = global_git["email"].as_str().unwrap_or("").to_string();
+    let git_name = match git_name_override {
+        Some(value) => value.unwrap_or_default(),
+        None => global_git_name,
+    };
+    let git_email = match git_email_override {
+        Some(value) => value.unwrap_or_default(),
+        None => global_git_email,
+    };
 
     let mut args = vec![
         "dev".to_string(),
@@ -313,6 +364,14 @@ pub fn create(state: &AppState, body: &Value) -> Result<(StatusCode, Value), Api
         args.push("--server-only".to_string());
     } else {
         args.push("--all-clients".to_string());
+    }
+    if !git_name.is_empty() {
+        args.push("--git-name".to_string());
+        args.push(git_name);
+    }
+    if !git_email.is_empty() {
+        args.push("--git-email".to_string());
+        args.push(git_email);
     }
     args.push("--".to_string());
     args.push(folder.to_string());

@@ -23,6 +23,8 @@ pub const MAX_EXTRA_NAME_CHARS: usize = 64;
 pub const MAX_LIST_ENTRIES: usize = 1000;
 pub const MAX_READ_BYTES: u64 = 512 * 1024;
 pub const MAX_WRITE_BYTES: usize = 1024 * 1024;
+pub const MAX_GIT_NAME_CHARS: usize = 100;
+pub const MAX_GIT_EMAIL_CHARS: usize = 200;
 const API_VERSION: i64 = 10;
 const DEFAULT_VERSION: &str = "0.1.0";
 const DEFAULT_DESCRIPTION: &str = "A minimal Don't Starve Together mod.";
@@ -40,6 +42,9 @@ pub struct NewOptions {
     pub author: Option<String>,
     pub version: Option<String>,
     pub server_only: bool,
+    pub no_git: bool,
+    pub git_name: Option<String>,
+    pub git_email: Option<String>,
     pub json: bool,
 }
 
@@ -124,6 +129,31 @@ pub fn validate_folder(folder: &str) -> Result<(), CliError> {
         return Err(CliError::usage("folder 不能以 workshop- 开头"));
     }
     Ok(())
+}
+
+/// git 身份输入校验：trim；拒绝 NUL / 换行；长度上限。允许空串（调用方决定
+/// 是跳过还是清除）。
+pub fn validate_git_name(raw: &str) -> Result<String, CliError> {
+    validate_git_identity("user.name", raw, MAX_GIT_NAME_CHARS)
+}
+
+pub fn validate_git_email(raw: &str) -> Result<String, CliError> {
+    validate_git_identity("user.email", raw, MAX_GIT_EMAIL_CHARS)
+}
+
+fn validate_git_identity(label: &str, raw: &str, max: usize) -> Result<String, CliError> {
+    if raw.contains('\0') || raw.contains('\n') || raw.contains('\r') {
+        return Err(CliError::usage(format!(
+            "git {label} 不能包含 NUL 或换行"
+        )));
+    }
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > max {
+        return Err(CliError::usage(format!(
+            "git {label} 长度不能超过 {max} 个字符"
+        )));
+    }
+    Ok(trimmed.to_string())
 }
 
 /// 用户输入的工程内相对路径：只允许普通 `/` 分隔段，拒绝绝对路径、`.`、`..`、空段与 NUL。
@@ -1095,6 +1125,14 @@ fn create_project(dir: &Path, opts: &NewOptions) -> Result<Value, CliError> {
     if let Some(value) = &opts.version {
         check_len("version", value, MAX_VERSION_CHARS)?;
     }
+    let git_name = match &opts.git_name {
+        Some(value) => Some(validate_git_name(value)?),
+        None => None,
+    };
+    let git_email = match &opts.git_email {
+        Some(value) => Some(validate_git_email(value)?),
+        None => None,
+    };
 
     let name = non_empty(opts.name.clone()).unwrap_or_else(|| opts.folder.clone());
     let description = non_empty(opts.description.clone())
@@ -1169,7 +1207,7 @@ fn create_project(dir: &Path, opts: &NewOptions) -> Result<Value, CliError> {
         .iter()
         .map(|item| item.rel.clone())
         .collect();
-    Ok(json!({
+    let mut result = json!({
         "ok": true,
         "folder": opts.folder,
         "template": template,
@@ -1185,7 +1223,153 @@ fn create_project(dir: &Path, opts: &NewOptions) -> Result<Value, CliError> {
         "prefab_name": if template == "prefab" { Value::String(prefab_name.clone()) } else { Value::Null },
         "widget_name": if template == "ui" { Value::String(widget_name.clone()) } else { Value::Null },
         "char_name": if template == "character" { Value::String(char_name.clone()) } else { Value::Null },
-    }))
+    });
+    if opts.no_git {
+        result["git"] = json!({
+            "initialized": false,
+            "skipped": true,
+        });
+        return Ok(result);
+    }
+    match init_project_git(&project_path, &opts.folder, git_name.as_deref(), git_email.as_deref()) {
+        Ok(git) => {
+            result["git"] = json!({
+                "initialized": true,
+                "branch": "main",
+                "commit": git.commit,
+                "local": {
+                    "name": git.local_name,
+                    "email": git.local_email,
+                },
+            });
+            Ok(result)
+        }
+        Err(error) => {
+            if opts.json {
+                result["ok"] = json!(false);
+                result["git"] = json!({
+                    "initialized": false,
+                    "error": error,
+                });
+                println!("{result}");
+            }
+            Err(CliError::install(format!(
+                "git 初始化失败（工程文件已保留）: {error}"
+            )))
+        }
+    }
+}
+
+struct GitInitOutcome {
+    commit: String,
+    local_name: String,
+    local_email: String,
+}
+
+fn git_command(project: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    std::process::Command::new("git")
+        .current_dir(project)
+        .args(args)
+        .output()
+        .map_err(|e| format!("无法运行 git: {e}"))
+}
+
+fn git_run(project: &Path, args: &[&str], step: &str) -> Result<String, String> {
+    let output = git_command(project, args)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let detail = if stderr.is_empty() {
+            format!("退出码 {:?}", output.status.code())
+        } else {
+            stderr
+        };
+        return Err(format!("git {step} 失败: {detail}"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn git_get_optional(project: &Path, args: &[&str]) -> Result<Option<String>, String> {
+    let output = git_command(project, args)?;
+    if output.status.success() {
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return Ok((!text.is_empty()).then_some(text));
+    }
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Err(format!("git {} 失败: {stderr}", args.join(" ")))
+}
+
+fn init_project_git(
+    project: &Path,
+    folder: &str,
+    git_name: Option<&str>,
+    git_email: Option<&str>,
+) -> Result<GitInitOutcome, String> {
+    git_run(project, &["init", "-q", "-b", "main"], "init")?;
+    git_run(
+        project,
+        &["config", "--local", "http.receivepack", "true"],
+        "config http.receivepack",
+    )?;
+    git_run(
+        project,
+        &[
+            "config",
+            "--local",
+            "receive.denyCurrentBranch",
+            "updateInstead",
+        ],
+        "config receive.denyCurrentBranch",
+    )?;
+    if let Some(name) = git_name.filter(|value| !value.is_empty()) {
+        git_run(
+            project,
+            &["config", "--local", "user.name", name],
+            "config user.name",
+        )?;
+    }
+    if let Some(email) = git_email.filter(|value| !value.is_empty()) {
+        git_run(
+            project,
+            &["config", "--local", "user.email", email],
+            "config user.email",
+        )?;
+    }
+
+    // local/global 都没有身份时，仅本次提交用 -c 兜底，不写入配置。
+    let effective_name = git_get_optional(project, &["config", "--get", "user.name"])?;
+    let effective_email = git_get_optional(project, &["config", "--get", "user.email"])?;
+
+    git_run(project, &["add", "-A"], "add")?;
+    let message = format!("init: {folder}");
+    let mut commit_args: Vec<String> = Vec::new();
+    if effective_name.is_none() {
+        commit_args.extend(["-c".to_string(), "user.name=dstjit".to_string()]);
+    }
+    if effective_email.is_none() {
+        commit_args.extend(["-c".to_string(), "user.email=dstjit@local".to_string()]);
+    }
+    commit_args.extend([
+        "commit".to_string(),
+        "-q".to_string(),
+        "-m".to_string(),
+        message,
+    ]);
+    let commit_refs: Vec<&str> = commit_args.iter().map(String::as_str).collect();
+    git_run(project, &commit_refs, "commit")?;
+
+    let commit = git_run(project, &["rev-parse", "HEAD"], "rev-parse HEAD")?;
+    let local_name =
+        git_get_optional(project, &["config", "--local", "--get", "user.name"])?.unwrap_or_default();
+    let local_email =
+        git_get_optional(project, &["config", "--local", "--get", "user.email"])?.unwrap_or_default();
+    Ok(GitInitOutcome {
+        commit,
+        local_name,
+        local_email,
+    })
 }
 
 const TRACKED_INFO_KEYS: [&str; 6] = [
@@ -1746,8 +1930,13 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
+        let name = entry.file_name();
+        let name_text = name.to_string_lossy();
+        if name_text == ".git" || name_text == "node_modules" {
+            continue;
+        }
         let from = entry.path();
-        let to = dst.join(entry.file_name());
+        let to = dst.join(&name);
         if entry.file_type()?.is_dir() {
             copy_dir_all(&from, &to)?;
         } else {
@@ -2511,6 +2700,9 @@ mod tests {
             author: None,
             version: None,
             server_only: false,
+            no_git: true,
+            git_name: None,
+            git_email: None,
             json: true,
         }
     }

@@ -714,7 +714,7 @@ mod tests {
 
     fn state() -> (Temp, ConsoleState) {
         let temp = temp();
-        let scheduler = crate::serve::scheduler::Scheduler::load(temp.0.join("schedules.json"));
+        let scheduler = crate::serve::scheduler::Scheduler::load(temp.0.clone());
         let state = ConsoleState::new(
             temp.0.clone(),
             scheduler,

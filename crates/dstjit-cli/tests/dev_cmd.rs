@@ -55,6 +55,38 @@ fn dstjit_with_stdin(args: &[&str], input: &[u8]) -> Output {
     child.wait_with_output().expect("wait dstjit")
 }
 
+fn isolated_git_env(temp: &TempDir) -> Vec<(String, String)> {
+    let home = temp.0.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let global = temp.0.join("gitconfig");
+    vec![
+        ("HOME".to_string(), home.to_string_lossy().into_owned()),
+        (
+            "GIT_CONFIG_GLOBAL".to_string(),
+            global.to_string_lossy().into_owned(),
+        ),
+        ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
+    ]
+}
+
+fn dstjit_with_env(args: &[&str], envs: &[(String, String)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dstjit"));
+    command.args(args);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("run dstjit")
+}
+
+fn git_in(dir: &Path, args: &[&str], envs: &[(String, String)]) -> Output {
+    let mut command = Command::new("git");
+    command.current_dir(dir).args(args);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("run git")
+}
+
 fn json(output: &Output) -> Value {
     assert!(
         output.status.success(),
@@ -79,6 +111,216 @@ fn ref_so_available() -> bool {
     ]
     .iter()
     .any(|path| path.is_file())
+}
+
+#[test]
+fn dev_new_git_init_identity_no_git_and_apply_skip() {
+    let temp = TempDir::new("git");
+    let server = temp.0.join("server");
+    fs::create_dir_all(&server).unwrap();
+    let s = server.to_str().unwrap();
+    let envs = isolated_git_env(&temp);
+
+    // 默认：init + main + 本地钩子/接收配置 + 初始提交；无身份时仅提交兜底。
+    let created = json(&dstjit_with_env(
+        &["dev", "new", "mod_a", "--dir", s, "--json"],
+        &envs,
+    ));
+    assert_eq!(created["git"]["initialized"], true, "{created}");
+    assert_eq!(created["git"]["branch"], "main", "{created}");
+    let commit = created["git"]["commit"].as_str().expect("commit sha");
+    assert_eq!(commit.len(), 40, "{commit}");
+    assert_eq!(created["git"]["local"], serde_json::json!({"name": "", "email": ""}));
+    let project = server.join("dev_mods/mod_a");
+    assert!(project.join(".git").is_dir());
+    assert_eq!(
+        String::from_utf8_lossy(
+            &git_in(&project, &["rev-parse", "--abbrev-ref", "HEAD"], &envs).stdout
+        )
+        .trim(),
+        "main"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(
+            &git_in(&project, &["config", "--local", "--get", "http.receivepack"], &envs).stdout
+        )
+        .trim(),
+        "true"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(
+            &git_in(
+                &project,
+                &["config", "--local", "--get", "receive.denyCurrentBranch"],
+                &envs
+            )
+            .stdout
+        )
+        .trim(),
+        "updateInstead"
+    );
+    let rev = git_in(&project, &["rev-parse", "HEAD"], &envs);
+    assert_eq!(String::from_utf8_lossy(&rev.stdout).trim(), commit);
+    let log = git_in(&project, &["log", "--oneline"], &envs);
+    assert!(String::from_utf8_lossy(&log.stdout).contains("init: mod_a"));
+    let author = git_in(&project, &["log", "-1", "--format=%an <%ae>"], &envs);
+    assert_eq!(
+        String::from_utf8_lossy(&author.stdout).trim(),
+        "dstjit <dstjit@local>"
+    );
+    let local_name = git_in(&project, &["config", "--local", "--get", "user.name"], &envs);
+    assert!(!local_name.status.success(), "fallback must not be written");
+
+    // 显式 --git-name / --git-email 写 repo-local。
+    let custom = json(&dstjit_with_env(
+        &[
+            "dev",
+            "new",
+            "mod_b",
+            "--dir",
+            s,
+            "--git-name",
+            "Alice",
+            "--git-email",
+            "alice@example.test",
+            "--json",
+        ],
+        &envs,
+    ));
+    assert_eq!(custom["git"]["initialized"], true, "{custom}");
+    assert_eq!(
+        custom["git"]["local"],
+        serde_json::json!({"name": "Alice", "email": "alice@example.test"})
+    );
+    let project_b = server.join("dev_mods/mod_b");
+    let author_b = git_in(&project_b, &["log", "-1", "--format=%an <%ae>"], &envs);
+    assert_eq!(
+        String::from_utf8_lossy(&author_b.stdout).trim(),
+        "Alice <alice@example.test>"
+    );
+
+    // 继承 global 身份：local 为空，提交用 global。
+    fs::write(
+        temp.0.join("gitconfig"),
+        "[user]\n\tname = Global User\n\temail = global@example.test\n",
+    )
+    .unwrap();
+    let inherited = json(&dstjit_with_env(
+        &["dev", "new", "mod_g", "--dir", s, "--json"],
+        &envs,
+    ));
+    assert_eq!(inherited["git"]["local"], serde_json::json!({"name": "", "email": ""}));
+    let project_g = server.join("dev_mods/mod_g");
+    let author_g = git_in(&project_g, &["log", "-1", "--format=%an <%ae>"], &envs);
+    assert_eq!(
+        String::from_utf8_lossy(&author_g.stdout).trim(),
+        "Global User <global@example.test>"
+    );
+
+    // --no-git：无 .git，JSON skipped。
+    let no_git = json(&dstjit_with_env(
+        &["dev", "new", "mod_c", "--dir", s, "--no-git", "--json"],
+        &envs,
+    ));
+    assert_eq!(
+        no_git["git"],
+        serde_json::json!({"initialized": false, "skipped": true})
+    );
+    assert!(!server.join("dev_mods/mod_c/.git").exists());
+
+    // dev files 不列 .git。
+    let files = json(&dstjit_with_env(
+        &["dev", "files", "mod_a", "--dir", s, "--json"],
+        &envs,
+    ));
+    assert!(
+        files["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| !entry["path"].as_str().unwrap().starts_with(".git")),
+        "{files}"
+    );
+
+    // dev apply 跳过 .git 与 node_modules。
+    fs::create_dir_all(project.join("node_modules/pkg")).unwrap();
+    fs::write(project.join("node_modules/pkg/index.js"), "x").unwrap();
+    let applied = json(&dstjit_with_env(
+        &["dev", "apply", "mod_a", "--dir", s, "--json"],
+        &envs,
+    ));
+    assert_eq!(applied["ok"], true, "{applied}");
+    let target = server.join("mods/mod_a");
+    assert!(target.join("modinfo.lua").is_file());
+    assert!(!target.join(".git").exists(), "target must not contain .git");
+    assert!(
+        !target.join("node_modules").exists(),
+        "target must not contain node_modules"
+    );
+
+    // 输入校验。
+    let long_name = "x".repeat(101);
+    let bad_name = dstjit_with_env(
+        &["dev", "new", "mod_bad1", "--dir", s, "--git-name", &long_name],
+        &envs,
+    );
+    assert_eq!(bad_name.status.code(), Some(2));
+    let bad_email = dstjit_with_env(
+        &[
+            "dev",
+            "new",
+            "mod_bad2",
+            "--dir",
+            s,
+            "--git-email",
+            "a\nb",
+        ],
+        &envs,
+    );
+    assert_eq!(bad_email.status.code(), Some(2));
+    assert!(!server.join("dev_mods/mod_bad1").exists());
+    assert!(!server.join("dev_mods/mod_bad2").exists());
+}
+
+#[test]
+fn dev_new_git_failure_keeps_generated_files() {
+    let temp = TempDir::new("gitfail");
+    let server = temp.0.join("server");
+    fs::create_dir_all(&server).unwrap();
+    let empty_path = temp.0.join("nobin");
+    fs::create_dir_all(&empty_path).unwrap();
+    let mut envs = isolated_git_env(&temp);
+    envs.push((
+        "PATH".to_string(),
+        empty_path.to_string_lossy().into_owned(),
+    ));
+    let output = dstjit_with_env(
+        &[
+            "dev",
+            "new",
+            "broken_mod",
+            "--dir",
+            server.to_str().unwrap(),
+            "--json",
+        ],
+        &envs,
+    );
+    assert!(!output.status.success(), "must fail without git");
+    assert_ne!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: Value = serde_json::from_str(stdout.trim()).expect("json on failure");
+    assert_eq!(value["ok"], false, "{value}");
+    assert!(
+        value["git"]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("git")),
+        "{value}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("git"), "{stderr}");
+    let project = server.join("dev_mods/broken_mod");
+    assert!(project.join("modinfo.lua").is_file());
+    assert!(project.join("modmain.lua").is_file());
 }
 
 fn write_cluster(server: &Path) {

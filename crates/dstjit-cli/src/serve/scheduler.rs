@@ -15,9 +15,9 @@ use tokio::sync::Notify;
 
 use crate::cluster;
 use crate::cmd;
+use crate::serve::db;
 use crate::serve::cli;
 use crate::serve::error::ApiError;
-use crate::serve::files;
 use crate::serve::state::AppState;
 use crate::util::ServerPaths;
 
@@ -26,7 +26,7 @@ const MAX_SCRIPT: usize = 8 * 1024;
 const MAX_COUNT: usize = 10;
 
 pub struct Scheduler {
-    path: PathBuf,
+    dir: PathBuf,
     records: Mutex<Vec<Value>>,
     notify: Notify,
 }
@@ -37,8 +37,11 @@ struct Execution {
 }
 
 impl Scheduler {
-    pub fn load(path: PathBuf) -> Arc<Self> {
-        let mut records = read_records(&path);
+    pub fn load(dir: PathBuf) -> Arc<Self> {
+        if let Err(error) = db::init(&dir) {
+            log::warn!("serve.sqlite3 init failed: {}", error.message);
+        }
+        let mut records = read_records(&dir);
         let now = Local::now();
         let mut changed = false;
         for record in &mut records {
@@ -63,11 +66,11 @@ impl Scheduler {
             }
         }
         let scheduler = Arc::new(Self {
-            path,
+            dir,
             records: Mutex::new(records),
             notify: Notify::new(),
         });
-        if changed && scheduler.path.is_file() {
+        if changed {
             let records = scheduler.records.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(err) = scheduler.persist_locked(&records) {
                 log::warn!("schedules startup rewrite failed: {}", err.message);
@@ -355,13 +358,22 @@ impl Scheduler {
     }
 
     fn persist_locked(&self, records: &[Value]) -> Result<(), ApiError> {
-        let text = format!(
-            "{}\n",
-            serde_json::to_string_pretty(&json!({ "schedules": records }))
-                .map_err(|err| ApiError::internal(format!("serialize schedules: {err}")))?
-        );
-        files::write_with_backup(&self.path, text.as_bytes())
-            .map_err(|err| ApiError::internal(format!("write {}: {err}", self.path.display())))?;
+        let mut conn = db::connect(&self.dir)?;
+        let tx = conn.transaction().map_err(db::sqlite_err)?;
+        tx.execute("DELETE FROM schedules", [])
+            .map_err(db::sqlite_err)?;
+        let now = db::now_ms();
+        for record in records {
+            let Some(id) = record.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            tx.execute(
+                "INSERT INTO schedules(id, record, updated_at) VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, record.to_string(), now],
+            )
+            .map_err(db::sqlite_err)?;
+        }
+        tx.commit().map_err(db::sqlite_err)?;
         Ok(())
     }
 }
@@ -595,23 +607,25 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-fn read_records(path: &std::path::Path) -> Vec<Value> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+fn read_records(dir: &std::path::Path) -> Vec<Value> {
+    let Ok(conn) = db::connect(dir) else {
         return Vec::new();
     };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        log::warn!("invalid schedules.json: {}", path.display());
+    let Ok(mut stmt) = conn.prepare("SELECT record FROM schedules ORDER BY rowid") else {
         return Vec::new();
     };
-    let array = if let Some(array) = value.as_array() {
-        array.clone()
-    } else if let Some(array) = value.get("schedules").and_then(Value::as_array) {
-        array.clone()
-    } else {
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
         return Vec::new();
     };
-    array
-        .into_iter()
-        .filter(|record| record.is_object())
-        .collect()
+    let mut records = Vec::new();
+    for row in rows {
+        let Ok(text) = row else {
+            continue;
+        };
+        match serde_json::from_str::<Value>(&text) {
+            Ok(value) if value.is_object() => records.push(value),
+            _ => log::warn!("invalid schedule record in serve.sqlite3: {text}"),
+        }
+    }
+    records
 }

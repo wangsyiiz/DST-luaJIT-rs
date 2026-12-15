@@ -480,6 +480,15 @@ struct DevNewArgs {
     /// 所有客户端必需（默认；client_only_mod=false, all_clients_require_mod=true）
     #[arg(long, conflicts_with = "server_only")]
     all_clients: bool,
+    /// 跳过 git 初始化（默认会建 main 分支并做初始提交）
+    #[arg(long)]
+    no_git: bool,
+    /// 写入 repo-local user.name（不传则继承 global）
+    #[arg(long = "git-name")]
+    git_name: Option<String>,
+    /// 写入 repo-local user.email（不传则继承 global）
+    #[arg(long = "git-email")]
+    git_email: Option<String>,
     /// 输出 JSON
     #[arg(long)]
     json: bool,
@@ -947,6 +956,9 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 author: args.author,
                 version: args.version,
                 server_only: args.server_only && !args.all_clients,
+                no_git: args.no_git,
+                git_name: args.git_name,
+                git_email: args.git_email,
                 json: args.json,
             }),
             DevCmd::Templates(args) => dev::run_templates(dev::TemplatesOptions {

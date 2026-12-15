@@ -16,6 +16,7 @@ use tokio::sync::Notify;
 
 use dstjit_host::config::ModsQueueConfig;
 
+use crate::serve::db;
 use crate::serve::error::ApiError;
 use crate::serve::mod_updates::ModUpdatesCache;
 use crate::serve::mods::{self, dstjit_bin};
@@ -88,7 +89,6 @@ pub struct ModQueue {
 
 struct Inner {
     dir: PathBuf,
-    persist_path: PathBuf,
     config: ModsQueueConfig,
     mod_updates: Arc<ModUpdatesCache>,
     state: Mutex<QueueState>,
@@ -101,15 +101,16 @@ impl ModQueue {
         let config = dstjit_host::config::load_path(&lib.join("dstjit.json"))
             .config
             .mods_queue;
-        let persist_path = lib.join("modqueue.json");
+        if let Err(error) = db::init(dir) {
+            log::warn!("serve.sqlite3 init failed: {}", error.message);
+        }
         let mut state = QueueState::default();
         if config.persist {
-            load_persisted(&persist_path, &mut state);
+            load_persisted(dir, &mut state);
         }
         Self {
             inner: Arc::new(Inner {
                 dir: dir.to_path_buf(),
-                persist_path,
                 config,
                 mod_updates,
                 state: Mutex::new(state),
@@ -470,6 +471,7 @@ impl ModQueue {
             running.percent = event.get("percent").and_then(Value::as_f64);
         }
         running.last_progress_at = unix_now_secs();
+        persist(&self.inner, &state);
     }
 }
 
@@ -477,69 +479,130 @@ fn persist(inner: &Inner, state: &QueueState) {
     if !inner.config.persist {
         return;
     }
-    let pending: Vec<Value> = state
-        .pending
-        .iter()
-        .map(|task| {
-            json!({
-                "id": task.id,
-                "action": task.action.as_str(),
-                "attempts": task.attempts,
-            })
-        })
-        .collect();
-    let recent: Vec<Value> = state
-        .recent
-        .iter()
-        .map(|recent| {
-            json!({
-                "id": recent.id,
-                "action": recent.action.as_str(),
-                "state": recent.state,
-                "error": recent.error,
-                "ended_at": recent.ended_at,
-            })
-        })
-        .collect();
-    let text = json!({
-        "pending": pending,
-        "recent": recent,
-        "stats": { "done": state.done, "failed": state.failed },
-    })
-    .to_string();
-    if let Some(parent) = inner.persist_path.parent() {
-        let _ = fs::create_dir_all(parent);
+    let result = (|| -> Result<(), ApiError> {
+        let mut conn = db::connect(&inner.dir)?;
+        let tx = conn.transaction().map_err(db::sqlite_err)?;
+        tx.execute("DELETE FROM modqueue_pending", [])
+            .map_err(db::sqlite_err)?;
+        tx.execute("DELETE FROM modqueue_running", [])
+            .map_err(db::sqlite_err)?;
+        tx.execute("DELETE FROM modqueue_recent", [])
+            .map_err(db::sqlite_err)?;
+        for (seq, task) in state.pending.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO modqueue_pending(seq, id, action, attempts) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![seq as i64, task.id, task.action.as_str(), task.attempts as i64],
+            )
+            .map_err(db::sqlite_err)?;
+        }
+        for (seq, running) in state.running.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO modqueue_running(seq, id, action, percent, started_at, last_progress_at, deadline)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    seq as i64,
+                    running.id,
+                    running.action.as_str(),
+                    running.percent,
+                    running.started_at as i64,
+                    running.last_progress_at as i64,
+                    running.deadline.map(|value| value as i64),
+                ],
+            )
+            .map_err(db::sqlite_err)?;
+        }
+        for (seq, recent) in state.recent.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO modqueue_recent(seq, id, action, state, error, ended_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    seq as i64,
+                    recent.id,
+                    recent.action.as_str(),
+                    recent.state,
+                    recent.error,
+                    recent.ended_at as i64,
+                ],
+            )
+            .map_err(db::sqlite_err)?;
+        }
+        tx.execute(
+            "INSERT INTO modqueue_stats(id, done, failed) VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET done = excluded.done, failed = excluded.failed",
+            rusqlite::params![state.done as i64, state.failed as i64],
+        )
+        .map_err(db::sqlite_err)?;
+        tx.commit().map_err(db::sqlite_err)?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        log::warn!("modqueue persist failed: {}", error.message);
     }
-    let _ = fs::write(&inner.persist_path, format!("{text}\n"));
 }
 
-fn load_persisted(path: &Path, state: &mut QueueState) {
-    let Ok(text) = fs::read_to_string(path) else {
+fn load_persisted(dir: &Path, state: &mut QueueState) {
+    let Ok(conn) = db::connect(dir) else {
         return;
     };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return;
-    };
-    if let Some(pending) = value.get("pending").and_then(Value::as_array) {
-        for item in pending {
-            let Some(id) = item.get("id").and_then(Value::as_str) else {
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT id, action, attempts FROM modqueue_pending ORDER BY seq")
+        && let Ok(rows) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+    {
+        for row in rows.flatten() {
+            let Some(action) = Action::parse(&row.1) else {
                 continue;
             };
-            let Some(action) = item
-                .get("action")
-                .and_then(Value::as_str)
-                .and_then(Action::parse)
-            else {
-                continue;
-            };
-            let attempts = item.get("attempts").and_then(Value::as_u64).unwrap_or(0) as u32;
             state.pending.push_back(Task {
-                id: id.to_string(),
+                id: row.0,
                 action,
-                attempts,
+                attempts: row.2.max(0) as u32,
             });
         }
     }
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id, action, state, error, ended_at FROM modqueue_recent ORDER BY seq",
+    ) && let Ok(rows) = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, i64>(4)?,
+        ))
+    }) {
+        for row in rows.flatten() {
+            let Some(action) = Action::parse(&row.1) else {
+                continue;
+            };
+            state.recent.push_back(Recent {
+                id: row.0,
+                action,
+                state: match row.2.as_str() {
+                    "succeeded" => "succeeded",
+                    _ => "failed",
+                },
+                error: row.3,
+                ended_at: row.4.max(0) as u64,
+            });
+        }
+    }
+    if let Ok((done, failed)) = conn.query_row(
+        "SELECT done, failed FROM modqueue_stats WHERE id = 1",
+        [],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+    ) {
+        state.done = done.max(0) as u64;
+        state.failed = failed.max(0) as u64;
+    }
+    // 沿用现有重启语义：上次 serve 生命周期内的 running 任务不自动续跑；
+    // 清掉数据库里的陈旧 running 行，只恢复 pending / recent / stats。
+    let _ = conn.execute("DELETE FROM modqueue_running", []);
 }
 
 fn cleanup_staging(dir: &Path, id: &str) {
