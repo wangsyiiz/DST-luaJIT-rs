@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffects } from '../app/effects'
 import { useIsDark } from '../app/useIsDark'
@@ -9,6 +9,7 @@ import {
   ExternalIcon,
   FolderIcon,
   PlusIcon,
+  SettingsIcon,
 } from '../components/icons'
 import Stepper, { Step } from '../components/rb/Stepper/Stepper'
 import { Badge } from '../components/ui/Badge'
@@ -26,9 +27,12 @@ import { api } from '../lib/api/endpoints'
 import type {
   DevProject,
   DevProjectCreateRequest,
+  DevProjectGitConfigRequest,
+  DevProjectGitConfigResponse,
   DevProjectType,
   DevProjectUpdateRequest,
   DevTemplate,
+  GitGlobalConfigResponse,
 } from '../lib/api/types'
 
 function emptyForm() {
@@ -45,6 +49,26 @@ function emptyForm() {
 }
 
 const TEMPLATE_NAME_ERROR = '必须匹配 [A-Za-z0-9_-]{1,64}'
+const GIT_NAME_MAX_CHARS = 100
+const GIT_EMAIL_MAX_CHARS = 200
+
+function validateGitIdentity(raw: string, required: boolean, label: string, max: number): string | null {
+  if (raw.includes('\0') || raw.includes('\n') || raw.includes('\r')) {
+    return `${label} 不能包含 NUL 或换行`
+  }
+  const trimmed = raw.trim()
+  if (required && !trimmed) return `${label} 不能为空`
+  if ([...trimmed].length > max) return `${label} 长度不能超过 ${max} 个字符`
+  return null
+}
+
+function validateGitName(raw: string, required: boolean): string | null {
+  return validateGitIdentity(raw, required, 'user.name', GIT_NAME_MAX_CHARS)
+}
+
+function validateGitEmail(raw: string, required: boolean): string | null {
+  return validateGitIdentity(raw, required, 'user.email', GIT_EMAIL_MAX_CHARS)
+}
 
 function defaultExtraName(kind: 'prefab' | 'ui' | 'character', folder: string): string {
   if (!folder) return ''
@@ -88,11 +112,19 @@ export function ModDevPage() {
       : template.id !== 'component' && template.id !== 'widget',
   )
   const [open, setOpen] = useState(false)
-  const [step, setStep] = useState<1 | 2>(1)
+  const [step, setStep] = useState<1 | 2 | 3>(1)
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null)
   const [form, setForm] = useState(emptyForm)
   const [nameError, setNameError] = useState<string | null>(null)
   const [extraErrors, setExtraErrors] = useState<Record<string, string>>({})
+  const [gitMode, setGitMode] = useState<'global' | 'custom'>('global')
+  const [gitName, setGitName] = useState('')
+  const [gitEmail, setGitEmail] = useState('')
+  const [gitErrors, setGitErrors] = useState<{ name?: string; email?: string }>({})
+  const [globalGit, setGlobalGit] = useState<GitGlobalConfigResponse | null>(null)
+  const [globalGitError, setGlobalGitError] = useState<string | null>(null)
+  const [globalGitReload, setGlobalGitReload] = useState(0)
+  const [gitProject, setGitProject] = useState<DevProject | null>(null)
   const [editing, setEditing] = useState<DevProject | null>(null)
   const [editForm, setEditForm] = useState(emptyForm)
   const [editNameError, setEditNameError] = useState<string | null>(null)
@@ -106,7 +138,35 @@ export function ModDevPage() {
     setForm(emptyForm())
     setNameError(null)
     setExtraErrors({})
+    setGitMode('global')
+    setGitName('')
+    setGitEmail('')
+    setGitErrors({})
+    setGlobalGit(null)
+    setGlobalGitError(null)
   }
+
+  useEffect(() => {
+    if (!open || step !== 3) return undefined
+    let cancelled = false
+    const controller = new AbortController()
+    api
+      .gitGlobalConfig(controller.signal)
+      .then((data) => {
+        if (!cancelled) setGlobalGit(data)
+      })
+      .catch((error) => {
+        if (cancelled) return
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setGlobalGitError(describeError(error))
+      })
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [open, step, globalGitReload])
+
+  const globalGitLoading = step === 3 && globalGit === null && globalGitError === null
 
   const create = useMutation({
     mutationFn: (body: DevProjectCreateRequest) => api.createDevProject(body),
@@ -200,14 +260,14 @@ export function ModDevPage() {
     setStep(2)
   }
 
-  function submitCreate() {
+  function validateInfoStep(): boolean {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(form.name)) {
       setNameError('名称必须匹配 [A-Za-z0-9_-]{1,64}')
-      return
+      return false
     }
     if (form.name.startsWith('workshop-')) {
       setNameError('名称不能以 workshop- 开头')
-      return
+      return false
     }
     setNameError(null)
     const errors: Record<string, string> = {}
@@ -221,7 +281,32 @@ export function ModDevPage() {
       errors.charName = TEMPLATE_NAME_ERROR
     }
     setExtraErrors(errors)
-    if (Object.keys(errors).length > 0) return
+    return Object.keys(errors).length === 0
+  }
+
+  function goInfoNext() {
+    if (!validateInfoStep()) return
+    setGlobalGit(null)
+    setGlobalGitError(null)
+    setStep(3)
+  }
+
+  function submitCreate() {
+    if (!validateInfoStep()) {
+      setStep(2)
+      return
+    }
+    if (gitMode === 'custom') {
+      const nameError = validateGitName(gitName, true)
+      const emailError = validateGitEmail(gitEmail, true)
+      setGitErrors({
+        name: nameError ?? undefined,
+        email: emailError ?? undefined,
+      })
+      if (nameError || emailError) return
+    } else {
+      setGitErrors({})
+    }
     const body: DevProjectCreateRequest = {
       folder: form.name,
       name: form.name,
@@ -234,6 +319,10 @@ export function ModDevPage() {
     if (selectedTemplate?.id === 'prefab') body.prefabName = form.prefabName
     if (selectedTemplate?.id === 'ui') body.widgetName = form.widgetName
     if (selectedTemplate?.id === 'character') body.charName = form.charName
+    if (gitMode === 'custom') {
+      body.gitName = gitName.trim()
+      body.gitEmail = gitEmail.trim()
+    }
     create.mutate(body)
   }
 
@@ -327,6 +416,7 @@ export function ModDevPage() {
                   project={project}
                   index={index}
                   onEdit={openEdit}
+                  onGit={setGitProject}
                 />
               ))
             )}
@@ -354,12 +444,32 @@ export function ModDevPage() {
                 下一步
               </Button>
             </>
-          ) : (
+          ) : step === 2 ? (
             <>
               <Button
                 variant="ghost"
                 onClick={() => setStep(1)}
                 disabled={create.isPending}
+                data-testid="dev-create-back"
+              >
+                上一步
+              </Button>
+              <Button
+                variant="primary"
+                onClick={goInfoNext}
+                disabled={create.isPending}
+                data-testid="dev-create-next"
+              >
+                下一步
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                variant="ghost"
+                onClick={() => setStep(2)}
+                disabled={create.isPending}
+                data-testid="dev-create-back"
               >
                 上一步
               </Button>
@@ -378,7 +488,7 @@ export function ModDevPage() {
         <div data-testid="dev-create-stepper" data-step={step}>
           <Stepper
             step={step}
-            onStepChange={(next) => setStep(next === 2 ? 2 : 1)}
+            onStepChange={(next) => setStep(next >= 3 ? 3 : next === 2 ? 2 : 1)}
             indicator="numbers"
             orientation="horizontal"
             transition={effects.motionEnabled ? 'slide' : 'none'}
@@ -548,9 +658,96 @@ export function ModDevPage() {
                 </Field>
               </div>
             </Step>
+            <Step title="Git 配置">
+              <div className="grid gap-3">
+                <Field label="模式">
+                  <SegmentedTabs
+                    ariaLabel="Git 配置模式"
+                    items={[
+                      { value: 'global', label: '使用全局配置' },
+                      { value: 'custom', label: '自定义' },
+                    ]}
+                    value={gitMode}
+                    onChange={(next) => {
+                      setGitMode(next as 'global' | 'custom')
+                      setGitErrors({})
+                    }}
+                    disabled={create.isPending}
+                  />
+                </Field>
+                {gitMode === 'global' ? (
+                  globalGitLoading ? (
+                    <LoadingBlock label="读取 Git 全局配置…" />
+                  ) : globalGitError ? (
+                    <ErrorState
+                      message={globalGitError}
+                      onRetry={() => {
+                        setGlobalGitError(null)
+                        setGlobalGitReload((count) => count + 1)
+                      }}
+                    />
+                  ) : (
+                    <div className="grid gap-3 sm:grid-cols-2" data-testid="dev-wizard-global-git">
+                      <Field label="user.name" readonly htmlFor="dev-wizard-global-name">
+                        <TextInput
+                          id="dev-wizard-global-name"
+                          value={globalGit?.name || '—'}
+                          readOnly
+                        />
+                      </Field>
+                      <Field label="user.email" readonly htmlFor="dev-wizard-global-email">
+                        <TextInput
+                          id="dev-wizard-global-email"
+                          value={globalGit?.email || '—'}
+                          readOnly
+                        />
+                      </Field>
+                    </div>
+                  )
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="user.name" htmlFor="dev-wizard-git-name" error={gitErrors.name}>
+                      <TextInput
+                        id="dev-wizard-git-name"
+                        value={gitName}
+                        onChange={(event) => {
+                          setGitName(event.target.value)
+                          if (gitErrors.name) setGitErrors((prev) => ({ ...prev, name: undefined }))
+                        }}
+                        disabled={create.isPending}
+                      />
+                    </Field>
+                    <Field label="user.email" htmlFor="dev-wizard-git-email" error={gitErrors.email}>
+                      <TextInput
+                        id="dev-wizard-git-email"
+                        value={gitEmail}
+                        onChange={(event) => {
+                          setGitEmail(event.target.value)
+                          if (gitErrors.email) {
+                            setGitErrors((prev) => ({ ...prev, email: undefined }))
+                          }
+                        }}
+                        disabled={create.isPending}
+                      />
+                    </Field>
+                  </div>
+                )}
+              </div>
+            </Step>
           </Stepper>
         </div>
       </Dialog>
+
+      {gitProject ? (
+        <ProjectGitDialog
+          key={gitProject.folder}
+          project={gitProject}
+          onClose={() => setGitProject(null)}
+          onSaved={async () => {
+            await queryClient.invalidateQueries({ queryKey: ['dev-projects'] })
+          }}
+        />
+      ) : null}
 
       <Dialog
         open={editing !== null}
@@ -634,6 +831,199 @@ export function ModDevPage() {
   )
 }
 
+function ProjectGitDialog({
+  project,
+  onClose,
+  onSaved,
+}: {
+  project: DevProject
+  onClose: () => void
+  onSaved: () => Promise<void>
+}) {
+  const [config, setConfig] = useState<DevProjectGitConfigResponse | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reload, setReload] = useState(0)
+  const [mode, setMode] = useState<'global' | 'custom'>('global')
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [errors, setErrors] = useState<{ name?: string; email?: string }>({})
+  const save = useMutation({
+    mutationFn: (body: DevProjectGitConfigRequest) =>
+      api.putDevProjectGitConfig(project.folder, body),
+    onSuccess: () => {
+      toast.success('Git 设置已保存')
+      void onSaved()
+      onClose()
+    },
+    onError: (error) => toast.error(describeError(error)),
+  })
+
+  useEffect(() => {
+    let cancelled = false
+    const controller = new AbortController()
+    api
+      .devProjectGitConfig(project.folder, controller.signal)
+      .then((data) => {
+        if (cancelled) return
+        setConfig(data)
+        setMode(!data.local.name && !data.local.email ? 'global' : 'custom')
+        setName(data.local.name)
+        setEmail(data.local.email)
+        setErrors({})
+      })
+      .catch((error) => {
+        if (cancelled) return
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setLoadError(describeError(error))
+      })
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [project.folder, reload])
+
+  const loading = config === null && loadError === null
+
+  function handleClose() {
+    if (!save.isPending) onClose()
+  }
+
+  function submit() {
+    if (!config) return
+    if (mode === 'global') {
+      setErrors({})
+      save.mutate({ useGlobal: true })
+      return
+    }
+    const nameError = validateGitName(name, false)
+    const emailError = validateGitEmail(email, false)
+    setErrors({
+      name: nameError ?? undefined,
+      email: emailError ?? undefined,
+    })
+    if (nameError || emailError) return
+    const trimmedName = name.trim()
+    const trimmedEmail = email.trim()
+    save.mutate({
+      name: trimmedName === '' ? null : trimmedName,
+      email: trimmedEmail === '' ? null : trimmedEmail,
+    })
+  }
+
+  return (
+    <Dialog
+      open
+      onClose={handleClose}
+      title="Git 设置"
+      footer={
+        <>
+          <Button variant="ghost" onClick={handleClose} disabled={save.isPending}>
+            取消
+          </Button>
+          <Button
+            variant="primary"
+            loading={save.isPending}
+            disabled={loading || !config || save.isPending}
+            onClick={submit}
+            data-testid="dev-git-save"
+          >
+            保存
+          </Button>
+        </>
+      }
+    >
+      <div
+        data-testid="dev-git-dialog"
+        className="grid w-full min-w-[min(28rem,calc(100vw-4rem))] max-w-full gap-3"
+      >
+        {loading ? (
+          <LoadingBlock label="读取 Git 配置…" />
+        ) : loadError ? (
+          <ErrorState
+            message={loadError}
+            onRetry={() => {
+              setLoadError(null)
+              setReload((count) => count + 1)
+            }}
+          />
+        ) : config ? (
+          <>
+            <div className="grid gap-2 rounded-lg border border-line p-3 text-sm sm:grid-cols-2">
+              <div className="grid gap-1" data-testid="dev-git-global">
+                <span className="text-xs text-faint">全局</span>
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5">
+                  <dt className="text-faint">name</dt>
+                  <dd className="truncate font-mono text-ink" title={config.global.name}>
+                    {config.global.name || '—'}
+                  </dd>
+                  <dt className="text-faint">email</dt>
+                  <dd className="truncate font-mono text-muted" title={config.global.email}>
+                    {config.global.email || '—'}
+                  </dd>
+                </dl>
+              </div>
+              <div className="grid gap-1" data-testid="dev-git-effective">
+                <span className="text-xs text-faint">生效</span>
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5">
+                  <dt className="text-faint">name</dt>
+                  <dd className="truncate font-mono text-ink" title={config.effective.name}>
+                    {config.effective.name || '—'}
+                  </dd>
+                  <dt className="text-faint">email</dt>
+                  <dd className="truncate font-mono text-muted" title={config.effective.email}>
+                    {config.effective.email || '—'}
+                  </dd>
+                </dl>
+              </div>
+            </div>
+            <Field label="模式">
+              <SegmentedTabs
+                ariaLabel="Git 配置模式"
+                items={[
+                  { value: 'global', label: '使用全局配置' },
+                  { value: 'custom', label: '自定义' },
+                ]}
+                value={mode}
+                onChange={(next) => {
+                  setMode(next as 'global' | 'custom')
+                  setErrors({})
+                }}
+                disabled={save.isPending}
+              />
+            </Field>
+            {mode === 'custom' ? (
+              <div className="grid gap-3">
+                <Field label="user.name" htmlFor="dev-project-git-name" error={errors.name}>
+                  <TextInput
+                    id="dev-project-git-name"
+                    value={name}
+                    onChange={(event) => {
+                      setName(event.target.value)
+                      if (errors.name) setErrors((prev) => ({ ...prev, name: undefined }))
+                    }}
+                    disabled={save.isPending}
+                  />
+                </Field>
+                <Field label="user.email" htmlFor="dev-project-git-email" error={errors.email}>
+                  <TextInput
+                    id="dev-project-git-email"
+                    value={email}
+                    onChange={(event) => {
+                      setEmail(event.target.value)
+                      if (errors.email) setErrors((prev) => ({ ...prev, email: undefined }))
+                    }}
+                    disabled={save.isPending}
+                  />
+                </Field>
+              </div>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+    </Dialog>
+  )
+}
+
 function TemplateCard({
   template,
   selected,
@@ -675,10 +1065,12 @@ function ProjectCard({
   project,
   index,
   onEdit,
+  onGit,
 }: {
   project: DevProject
   index: number
   onEdit: (project: DevProject) => void
+  onGit: (project: DevProject) => void
 }) {
   const typeLabel = project.all_clients_require_mod ? '所有客户端必需' : '仅服务端'
   const errors = project.errors.join('；')
@@ -736,7 +1128,22 @@ function ProjectCard({
           )}
         </div>
       </a>
-      <div className="absolute right-3 bottom-2.5 z-[2]">
+      <div className="absolute right-3 bottom-2.5 z-[2] flex items-center gap-1">
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={<SettingsIcon size={13} />}
+          aria-label="Git 设置"
+          title="Git 设置"
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            onGit(project)
+          }}
+          data-testid="dev-project-git"
+        >
+          Git 设置
+        </Button>
         <Button
           variant="ghost"
           size="sm"

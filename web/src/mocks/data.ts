@@ -1,8 +1,14 @@
 import type {
+  ApiToken,
   ConsoleCmdResponse,
   ConsoleShardsResponse,
+  CreateTokenResponse,
   DoctorCheck,
+  DevProject,
+  DevProjectGitConfigResponse,
+  DevTemplate,
   FieldSchema,
+  GitIdentity,
   Item,
   JsonValue,
   LogsResponse,
@@ -1203,4 +1209,319 @@ export function putConfigValues(values: Record<string, JsonValue>): WriteResult 
       ...backupPaths(CONFIG_PATH),
     },
   }
+}
+
+/* ── API Token / Git 配置 / 模组开发工程 ─────────────────────────────── */
+
+type MockError = { status: number; message: string }
+
+function mockHex(bytes: number): string {
+  let out = ''
+  for (let index = 0; index < bytes; index += 1) {
+    out += Math.floor(Math.random() * 256)
+      .toString(16)
+      .padStart(2, '0')
+  }
+  return out
+}
+
+const mockTokens: ApiToken[] = [
+  {
+    id: 'tok_laptop',
+    name: 'laptop',
+    created_at: nowSec() - 86400,
+    last_used_at: nowSec() - 3600,
+  },
+  {
+    id: 'tok_ci',
+    name: 'ci',
+    created_at: nowSec() - 7200,
+    last_used_at: null,
+  },
+]
+
+export function listMockTokens(): { tokens: ApiToken[] } {
+  return {
+    tokens: [...mockTokens].sort((left, right) => right.created_at - left.created_at),
+  }
+}
+
+export function createMockToken(rawName: unknown): {
+  result?: CreateTokenResponse
+  error?: MockError
+} {
+  if (typeof rawName !== 'string') {
+    return { error: { status: 400, message: 'name 必须是字符串' } }
+  }
+  if (rawName.includes('\0') || rawName.includes('\n') || rawName.includes('\r')) {
+    return { error: { status: 400, message: 'name 不能包含 NUL 或换行' } }
+  }
+  const name = rawName.trim()
+  if (!name) return { error: { status: 400, message: 'name 不能为空' } }
+  if ([...name].length > 64) {
+    return { error: { status: 400, message: 'name 长度不能超过 64 个字符' } }
+  }
+  if (mockTokens.some((token) => token.name === name)) {
+    return { error: { status: 409, message: `token 名称已存在: ${name}` } }
+  }
+  const maxCreated = Math.max(0, ...mockTokens.map((token) => token.created_at))
+  const created_at = Math.max(nowSec(), maxCreated + 1)
+  const id = `tok_${mockHex(8)}`
+  const token = `dst_${mockHex(32)}`
+  mockTokens.push({ id, name, created_at, last_used_at: null })
+  return { result: { id, name, token, created_at } }
+}
+
+export function deleteMockToken(id: string): { result?: { ok: true }; error?: MockError } {
+  const index = mockTokens.findIndex((token) => token.id === id)
+  if (index < 0) return { error: { status: 404, message: `token 不存在: ${id}` } }
+  mockTokens.splice(index, 1)
+  return { result: { ok: true } }
+}
+
+let mockGitGlobal: GitIdentity = {
+  name: 'Serve Dev',
+  email: 'serve@example.test',
+}
+
+function validateMockGitIdentity(
+  label: string,
+  raw: string,
+  max: number,
+): { value?: string; error?: string } {
+  if (raw.includes('\0') || raw.includes('\n') || raw.includes('\r')) {
+    return { error: `git ${label} 不能包含 NUL 或换行` }
+  }
+  const trimmed = raw.trim()
+  if ([...trimmed].length > max) {
+    return { error: `git ${label} 长度不能超过 ${max} 个字符` }
+  }
+  return { value: trimmed }
+}
+
+export function getMockGitGlobal(): GitIdentity {
+  return { ...mockGitGlobal }
+}
+
+export function putMockGitGlobal(body: unknown): {
+  result?: GitIdentity
+  error?: MockError
+} {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: { status: 400, message: '请求体必须是 JSON 对象' } }
+  }
+  const record = body as Record<string, unknown>
+  const next: GitIdentity = { ...mockGitGlobal }
+  const fields = [
+    ['name', 'user.name', 100],
+    ['email', 'user.email', 200],
+  ] as const
+  for (const [key, label, max] of fields) {
+    if (!(key in record)) continue
+    const raw = record[key]
+    if (raw === null) {
+      next[key] = ''
+      continue
+    }
+    if (typeof raw !== 'string') {
+      return { error: { status: 400, message: `${key} 必须是字符串或 null` } }
+    }
+    const validated = validateMockGitIdentity(label, raw, max)
+    if (validated.error) return { error: { status: 400, message: validated.error } }
+    next[key] = validated.value ?? ''
+  }
+  mockGitGlobal = next
+  return { result: { ...mockGitGlobal } }
+}
+
+type MockDevProject = {
+  project: DevProject
+  localGit: GitIdentity
+}
+
+const mockDevProjects: MockDevProject[] = [
+  {
+    project: {
+      folder: 'example_mod',
+      path: '/srv/dst/dev_mods/example_mod',
+      name: 'Example Mod',
+      description: '示例模组',
+      author: 'dev',
+      version: '0.1.0',
+      api_version: 10,
+      client_only_mod: false,
+      all_clients_require_mod: true,
+      valid: true,
+      errors: [],
+    },
+    localGit: { name: 'Local Dev', email: 'local@example.test' },
+  },
+]
+
+export const MOCK_DEV_TEMPLATES: DevTemplate[] = [
+  { id: 'blank', title: '空白', files: ['modmain.lua'], addable: true, creatable: true, fields: [] },
+  { id: 'server', title: '仅服务端', files: ['modmain.lua'], addable: true, creatable: true, fields: [] },
+  {
+    id: 'prefab',
+    title: 'Prefab',
+    files: ['scripts/prefabs/example.lua'],
+    addable: true,
+    creatable: true,
+    fields: ['prefabName'],
+  },
+  {
+    id: 'ui',
+    title: 'UI Widget',
+    files: ['scripts/widgets/example.lua'],
+    addable: true,
+    creatable: true,
+    fields: ['widgetName'],
+  },
+  {
+    id: 'character',
+    title: '角色',
+    files: ['scripts/prefabs/example.lua'],
+    addable: true,
+    creatable: true,
+    fields: ['charName'],
+  },
+]
+
+export function listMockDevProjects(): { projects: DevProject[] } {
+  return { projects: mockDevProjects.map((entry) => ({ ...entry.project })) }
+}
+
+export function createMockDevProject(body: unknown): {
+  result?: DevProject & { ok: true; git: DevProjectGitConfigResponse }
+  error?: MockError
+} {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: { status: 400, message: '请求体必须是 JSON 对象' } }
+  }
+  const record = body as Record<string, unknown>
+  const folder = typeof record.folder === 'string' ? record.folder : ''
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(folder)) {
+    return { error: { status: 400, message: 'folder 必须匹配 [A-Za-z0-9_-]{1,64}' } }
+  }
+  if (folder.startsWith('workshop-')) {
+    return { error: { status: 400, message: 'folder 不能以 workshop- 开头' } }
+  }
+  if (mockDevProjects.some((entry) => entry.project.folder === folder)) {
+    return { error: { status: 409, message: `模组工程已存在: ${folder}` } }
+  }
+  const type = record.type === 'server_only' ? 'server_only' : 'all_clients'
+  let localName = mockGitGlobal.name
+  let localEmail = mockGitGlobal.email
+  for (const [key, max, label] of [
+    ['gitName', 100, 'user.name'],
+    ['gitEmail', 200, 'user.email'],
+  ] as const) {
+    if (!(key in record)) continue
+    const raw = record[key]
+    if (raw !== null && typeof raw !== 'string') {
+      return { error: { status: 400, message: `${key} 必须是字符串或 null` } }
+    }
+    let value = ''
+    if (typeof raw === 'string') {
+      const validated = validateMockGitIdentity(label, raw, max)
+      if (validated.error) return { error: { status: 400, message: validated.error } }
+      value = validated.value ?? ''
+    }
+    if (key === 'gitName') localName = value
+    else localEmail = value
+  }
+  const text = (key: string) => (typeof record[key] === 'string' ? (record[key] as string) : '')
+  const project: DevProject = {
+    folder,
+    path: `/srv/dst/dev_mods/${folder}`,
+    name: text('name') || folder,
+    description: text('description'),
+    author: text('author'),
+    version: text('version') || '0.1.0',
+    api_version: 10,
+    client_only_mod: false,
+    all_clients_require_mod: type === 'all_clients',
+    valid: true,
+    errors: [],
+  }
+  mockDevProjects.push({ project, localGit: { name: localName, email: localEmail } })
+  const git = getMockProjectGitConfig(folder).result!
+  return { result: { ok: true, ...project, git } }
+}
+
+export function updateMockDevProject(
+  folder: string,
+  body: unknown,
+): { result?: DevProject & { ok: true }; error?: MockError } {
+  const entry = mockDevProjects.find((item) => item.project.folder === folder)
+  if (!entry) return { error: { status: 404, message: `模组工程不存在: ${folder}` } }
+  const record = (body ?? {}) as Record<string, unknown>
+  if (typeof record.name === 'string') entry.project.name = record.name
+  if (typeof record.description === 'string') entry.project.description = record.description
+  if (typeof record.author === 'string') entry.project.author = record.author
+  if (typeof record.version === 'string') entry.project.version = record.version
+  if (record.type === 'all_clients' || record.type === 'server_only') {
+    entry.project.all_clients_require_mod = record.type === 'all_clients'
+  }
+  return { result: { ok: true, ...entry.project } }
+}
+
+export function getMockProjectGitConfig(folder: string): {
+  result?: DevProjectGitConfigResponse
+  error?: MockError
+} {
+  const entry = mockDevProjects.find((item) => item.project.folder === folder)
+  if (!entry) return { error: { status: 404, message: `模组工程不存在: ${folder}` } }
+  const local = { ...entry.localGit }
+  const global = getMockGitGlobal()
+  return {
+    result: {
+      folder,
+      local,
+      global,
+      effective: {
+        name: local.name || global.name,
+        email: local.email || global.email,
+      },
+    },
+  }
+}
+
+export function putMockProjectGitConfig(
+  folder: string,
+  body: unknown,
+): { result?: DevProjectGitConfigResponse; error?: MockError } {
+  const entry = mockDevProjects.find((item) => item.project.folder === folder)
+  if (!entry) return { error: { status: 404, message: `模组工程不存在: ${folder}` } }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: { status: 400, message: '请求体必须是 JSON 对象' } }
+  }
+  const record = body as Record<string, unknown>
+  if (record.useGlobal !== undefined && typeof record.useGlobal !== 'boolean') {
+    return { error: { status: 400, message: 'useGlobal 必须是布尔值' } }
+  }
+  const updates: Partial<Record<'name' | 'email', string>> = {}
+  for (const [key, max, label] of [
+    ['name', 100, 'user.name'],
+    ['email', 200, 'user.email'],
+  ] as const) {
+    if (!(key in record)) continue
+    const raw = record[key]
+    if (raw === null) {
+      updates[key] = ''
+      continue
+    }
+    if (typeof raw !== 'string') {
+      return { error: { status: 400, message: `${key} 必须是字符串或 null` } }
+    }
+    const validated = validateMockGitIdentity(label, raw, max)
+    if (validated.error) return { error: { status: 400, message: validated.error } }
+    updates[key] = validated.value ?? ''
+  }
+  if (record.useGlobal === true) {
+    entry.localGit = getMockGitGlobal()
+  }
+  if ('name' in updates) entry.localGit.name = updates.name ?? ''
+  if ('email' in updates) entry.localGit.email = updates.email ?? ''
+  return getMockProjectGitConfig(folder)
 }

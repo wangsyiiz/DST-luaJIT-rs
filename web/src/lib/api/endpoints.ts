@@ -1,6 +1,8 @@
 import { request, requestUpload } from './client'
 import type {
   ActiveSaveResponse,
+  CreateTokenRequest,
+  CreateTokenResponse,
   DevAddTemplateRequest,
   DevAddTemplateResponse,
   ApplySaveResponse,
@@ -12,6 +14,8 @@ import type {
   DeleteModResponse,
   DevProjectCreateRequest,
   DevProjectCreateResponse,
+  DevProjectGitConfigRequest,
+  DevProjectGitConfigResponse,
   DevProjectsResponse,
   DevTemplatesResponse,
   DevProjectUpdateRequest,
@@ -23,6 +27,8 @@ import type {
   DevMkdirRequest,
   DevMkdirResponse,
   DoctorResponse,
+  GitGlobalConfigRequest,
+  GitGlobalConfigResponse,
   HealthResponse,
   ItemsResponse,
   InstallResponse,
@@ -56,6 +62,7 @@ import type {
   SaveModsResponse,
   SystemResponse,
   TickResponse,
+  TokensResponse,
   UploadSaveResponse,
   ValuesResponse,
   WriteResponse,
@@ -306,6 +313,22 @@ export const api = {
     )
   },
 
+  devProjectGitConfig(folder: string, signal?: AbortSignal) {
+    return request<DevProjectGitConfigResponse>(
+      'GET',
+      `/api/dev/projects/${encodeURIComponent(folder)}/git-config`,
+      { signal },
+    )
+  },
+
+  putDevProjectGitConfig(folder: string, body: DevProjectGitConfigRequest) {
+    return request<DevProjectGitConfigResponse>(
+      'PUT',
+      `/api/dev/projects/${encodeURIComponent(folder)}/git-config`,
+      { body },
+    )
+  },
+
   devFiles(folder: string, signal?: AbortSignal) {
     return request<DevFilesResponse>(
       'GET',
@@ -328,6 +351,26 @@ export const api = {
       `/api/dev/projects/${encodeURIComponent(folder)}/file`,
       { body },
     )
+  },
+
+  tokens(signal?: AbortSignal) {
+    return request<TokensResponse>('GET', '/api/tokens', { signal })
+  },
+
+  createToken(body: CreateTokenRequest) {
+    return request<CreateTokenResponse>('POST', '/api/tokens', { body })
+  },
+
+  deleteToken(id: string) {
+    return request<{ ok: boolean }>('DELETE', `/api/tokens/${encodeURIComponent(id)}`)
+  },
+
+  gitGlobalConfig(signal?: AbortSignal) {
+    return request<GitGlobalConfigResponse>('GET', '/api/git/global-config', { signal })
+  },
+
+  putGitGlobalConfig(body: GitGlobalConfigRequest) {
+    return request<GitGlobalConfigResponse>('PUT', '/api/git/global-config', { body })
   },
 
   players(signal?: AbortSignal) {

@@ -9,12 +9,23 @@ import {
   consoleShards,
   connectInfo,
   configValues,
+  createMockDevProject,
+  createMockToken,
+  deleteMockToken,
+  getMockGitGlobal,
+  getMockProjectGitConfig,
+  listMockDevProjects,
+  listMockTokens,
+  MOCK_DEV_TEMPLATES,
   MOCK_ITEMS,
   mockPlayers,
   mockSchedules,
+  putMockGitGlobal,
+  putMockProjectGitConfig,
   schedulePreview,
   createScheduleRecord,
   updateScheduleRecord,
+  updateMockDevProject,
   runScheduleRecord,
   logs,
   metrics,
@@ -385,6 +396,66 @@ export async function mockRequest(
 
   if (group === 'plugins' && method === 'GET') {
     return ok({ plugins: [] })
+  }
+
+  if (group === 'tokens') {
+    if (rest.length === 0 && method === 'GET') {
+      return ok(listMockTokens())
+    }
+    if (rest.length === 0 && method === 'POST') {
+      const record = (body ?? {}) as Record<string, unknown>
+      const result = createMockToken(record.name)
+      if (result.error) return err(result.error.status, result.error.message)
+      return { status: 201, body: result.result }
+    }
+    if (rest.length === 1 && method === 'DELETE') {
+      const result = deleteMockToken(decodeURIComponent(rest[0]))
+      if (result.error) return err(result.error.status, result.error.message)
+      return ok(result.result)
+    }
+  }
+
+  if (group === 'git' && rest[0] === 'global-config') {
+    if (method === 'GET') return ok(getMockGitGlobal())
+    if (method === 'PUT') {
+      const result = putMockGitGlobal(body)
+      if (result.error) return err(result.error.status, result.error.message)
+      return ok(result.result)
+    }
+  }
+
+  if (group === 'dev') {
+    if (rest[0] === 'templates' && method === 'GET') {
+      return ok({ templates: MOCK_DEV_TEMPLATES })
+    }
+    if (rest[0] === 'projects') {
+      if (rest.length === 1 && method === 'GET') {
+        return ok(listMockDevProjects())
+      }
+      if (rest.length === 1 && method === 'POST') {
+        const result = createMockDevProject(body)
+        if (result.error) return err(result.error.status, result.error.message)
+        return { status: 201, body: result.result }
+      }
+      const folder = rest[1] ? decodeURIComponent(rest[1]) : ''
+      if (rest.length === 2 && method === 'PATCH') {
+        const result = updateMockDevProject(folder, body)
+        if (result.error) return err(result.error.status, result.error.message)
+        return ok(result.result)
+      }
+      if (rest.length === 3 && rest[2] === 'git-config') {
+        if (method === 'GET') {
+          const result = getMockProjectGitConfig(folder)
+          if (result.error) return err(result.error.status, result.error.message)
+          return ok(result.result)
+        }
+        if (method === 'PUT') {
+          const result = putMockProjectGitConfig(folder, body)
+          if (result.error) return err(result.error.status, result.error.message)
+          return ok(result.result)
+        }
+      }
+    }
   }
 
   if (group === 'players') {

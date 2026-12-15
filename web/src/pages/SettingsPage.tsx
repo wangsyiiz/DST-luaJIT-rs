@@ -4,7 +4,7 @@ import { useConfigQuery } from '../app/queries'
 import { useTheme } from '../app/theme-context'
 import { useEffects } from '../app/effects'
 import { useCursorFx } from '../app/cursorFx'
-import { PlugIcon, RefreshIcon, SettingsIcon } from '../components/icons'
+import { CopyIcon, PlugIcon, PlusIcon, RefreshIcon, SettingsIcon, TrashIcon } from '../components/icons'
 import {
   DangerConfirmDialog,
   SchemaForm,
@@ -14,17 +14,25 @@ import { useSchemaDraft } from '../lib/useSchemaDraft'
 import { Badge, type Tone } from '../components/ui/Badge'
 import { Button, IconButton } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
+import { Dialog } from '../components/ui/Dialog'
 import { PageHeader } from '../components/ui/PageHeader'
-import { Toggle } from '../components/ui/Field'
+import { Field, TextInput, Toggle } from '../components/ui/Field'
 import Stepper, { Step } from '../components/rb/Stepper/Stepper'
-import { ErrorState, LoadingBlock, SkeletonRows } from '../components/ui/State'
+import { EmptyState, ErrorState, LoadingBlock, SkeletonRows } from '../components/ui/State'
 import { Spinner } from '../components/ui/Spinner'
-import { cn } from '../lib/format'
+import { cn, formatUnixTime } from '../lib/format'
 import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { api } from '../lib/api/endpoints'
 import { describeError } from '../lib/api/client'
-import type { DoctorLevel, WriteResponse } from '../lib/api/types'
+import type {
+  ApiToken,
+  CreateTokenResponse,
+  DoctorLevel,
+  GitGlobalConfigRequest,
+  GitGlobalConfigResponse,
+  WriteResponse,
+} from '../lib/api/types'
 
 const DOCTOR_TONE: Record<DoctorLevel, Tone> = {
   ok: 'success',
@@ -401,6 +409,9 @@ export function SettingsPage() {
             </div>
           </Card>
 
+          <GitGlobalSettingsCard />
+          <ApiTokensCard />
+
         </div>
       </div>
 
@@ -414,6 +425,352 @@ export function SettingsPage() {
         onConfirm={() => void submit()}
       />
     </div>
+  )
+}
+
+function formatTokenTime(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—'
+  // 契约是 Unix 秒；若后端返回毫秒也兼容，避免显示成异常年份。
+  const seconds = value > 1e12 ? Math.floor(value / 1000) : value
+  return formatUnixTime(seconds)
+}
+
+async function writeClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch {
+      // 非安全上下文或权限被拒时退回 execCommand。
+    }
+  }
+  const area = document.createElement('textarea')
+  area.value = text
+  area.setAttribute('readonly', '')
+  area.style.position = 'fixed'
+  area.style.top = '-1000px'
+  document.body.appendChild(area)
+  area.select()
+  try {
+    if (!document.execCommand('copy')) throw new Error('浏览器拒绝复制')
+  } finally {
+    document.body.removeChild(area)
+  }
+}
+
+function GitGlobalSettingsCard() {
+  const query = useQuery({
+    queryKey: ['git-global-config'],
+    queryFn: ({ signal }) => api.gitGlobalConfig(signal),
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+  return (
+    <Card enterIndex={3} className="overflow-hidden">
+      <CardHeader
+        title={
+          <span className="inline-flex items-center gap-2">
+            <SettingsIcon size={14} className="text-faint" />
+            Git 全局设置
+          </span>
+        }
+      />
+      <div className="p-3.5" aria-live="polite" aria-busy={query.isFetching}>
+        {query.isPending ? (
+          <LoadingBlock label="读取 Git 全局设置…" />
+        ) : query.error && !query.data ? (
+          <ErrorState
+            message={describeError(query.error)}
+            onRetry={() => void query.refetch()}
+          />
+        ) : query.data ? (
+          <GitGlobalSettingsForm initial={query.data} />
+        ) : null}
+      </div>
+    </Card>
+  )
+}
+
+function GitGlobalSettingsForm({ initial }: { initial: GitGlobalConfigResponse }) {
+  const queryClient = useQueryClient()
+  const [name, setName] = useState(initial.name)
+  const [email, setEmail] = useState(initial.email)
+  const save = useMutation({
+    mutationFn: (body: GitGlobalConfigRequest) => api.putGitGlobalConfig(body),
+    onSuccess: (data) => {
+      const next = { name: data.name ?? '', email: data.email ?? '' }
+      setName(next.name)
+      setEmail(next.email)
+      queryClient.setQueryData(['git-global-config'], next)
+      toast.success('Git 全局设置已保存')
+    },
+    onError: (error) => toast.error(describeError(error)),
+  })
+
+  function submit() {
+    const trimmedName = name.trim()
+    const trimmedEmail = email.trim()
+    save.mutate({
+      name: trimmedName === '' ? null : trimmedName,
+      email: trimmedEmail === '' ? null : trimmedEmail,
+    })
+  }
+
+  return (
+    <form
+      className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end"
+      onSubmit={(event) => {
+        event.preventDefault()
+        submit()
+      }}
+    >
+      <Field label="user.name" htmlFor="settings-git-name">
+        <TextInput
+          id="settings-git-name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          disabled={save.isPending}
+          autoComplete="off"
+        />
+      </Field>
+      <Field label="user.email" htmlFor="settings-git-email">
+        <TextInput
+          id="settings-git-email"
+          value={email}
+          onChange={(event) => setEmail(event.target.value)}
+          disabled={save.isPending}
+          autoComplete="off"
+        />
+      </Field>
+      <Button
+        type="submit"
+        variant="primary"
+        loading={save.isPending}
+        disabled={save.isPending}
+        data-testid="settings-git-save"
+      >
+        保存
+      </Button>
+    </form>
+  )
+}
+
+function ApiTokensCard() {
+  const queryClient = useQueryClient()
+  const tokensQuery = useQuery({
+    queryKey: ['api-tokens'],
+    queryFn: ({ signal }) => api.tokens(signal),
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+  const [createOpen, setCreateOpen] = useState(false)
+  const [tokenName, setTokenName] = useState('')
+  const [tokenNameError, setTokenNameError] = useState<string | null>(null)
+  const [createdToken, setCreatedToken] = useState<CreateTokenResponse | null>(null)
+  const [revokingId, setRevokingId] = useState<string | null>(null)
+
+  const create = useMutation({
+    mutationFn: (name: string) => api.createToken({ name }),
+    onSuccess: (data) => {
+      setCreatedToken(data)
+      setTokenName('')
+      setTokenNameError(null)
+    },
+    onError: (error) => toast.error(describeError(error)),
+  })
+
+  const tokens = tokensQuery.data?.tokens ?? []
+
+  function openCreate() {
+    create.reset()
+    setTokenName('')
+    setTokenNameError(null)
+    setCreatedToken(null)
+    setCreateOpen(true)
+  }
+
+  function closeCreate() {
+    if (create.isPending) return
+    const shouldRefresh = createdToken !== null
+    setCreateOpen(false)
+    setCreatedToken(null)
+    setTokenName('')
+    setTokenNameError(null)
+    create.reset()
+    if (shouldRefresh) void queryClient.invalidateQueries({ queryKey: ['api-tokens'] })
+  }
+
+  function submitCreate() {
+    const trimmed = tokenName.trim()
+    if (!trimmed) {
+      setTokenNameError('名称不能为空')
+      return
+    }
+    setTokenNameError(null)
+    create.mutate(trimmed)
+  }
+
+  async function copyToken() {
+    if (!createdToken) return
+    try {
+      await writeClipboard(createdToken.token)
+      toast.success('Token 已复制')
+    } catch (error) {
+      toast.error(`复制失败：${describeError(error)}`)
+    }
+  }
+
+  async function revoke(token: ApiToken) {
+    if (revokingId) return
+    setRevokingId(token.id)
+    try {
+      await api.deleteToken(token.id)
+      toast.success(`已撤销 ${token.name}`)
+      await queryClient.invalidateQueries({ queryKey: ['api-tokens'] })
+    } catch (error) {
+      toast.error(describeError(error))
+    } finally {
+      setRevokingId(null)
+    }
+  }
+
+  return (
+    <>
+      <Card enterIndex={4} className="overflow-hidden">
+        <CardHeader
+          title={
+            <span className="inline-flex items-center gap-2">
+              <PlugIcon size={14} className="text-faint" />
+              API Token
+            </span>
+          }
+          aside={
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<PlusIcon size={13} />}
+              onClick={openCreate}
+              data-testid="token-create-open"
+            >
+              创建 Token
+            </Button>
+          }
+        />
+        <div aria-live="polite" aria-busy={tokensQuery.isFetching}>
+          {tokensQuery.isPending ? (
+            <SkeletonRows rows={3} />
+          ) : tokensQuery.error && !tokensQuery.data ? (
+            <ErrorState
+              message={describeError(tokensQuery.error)}
+              onRetry={() => void tokensQuery.refetch()}
+            />
+          ) : tokens.length === 0 ? (
+            <EmptyState title="还没有 API Token" />
+          ) : (
+            <div className="divide-y divide-line">
+              {tokens.map((token) => (
+                <div
+                  key={token.id}
+                  data-testid="token-row"
+                  data-token-id={token.id}
+                  className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3.5 py-2.5"
+                >
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">
+                    {token.name}
+                  </span>
+                  <span className="text-xs whitespace-nowrap text-faint">
+                    创建{' '}
+                    <span className="font-mono text-muted">{formatTokenTime(token.created_at)}</span>
+                  </span>
+                  <span className="text-xs whitespace-nowrap text-faint">
+                    最近使用{' '}
+                    <span className="font-mono text-muted">
+                      {formatTokenTime(token.last_used_at)}
+                    </span>
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    icon={<TrashIcon size={12} />}
+                    loading={revokingId === token.id}
+                    disabled={revokingId !== null}
+                    onClick={() => void revoke(token)}
+                    data-testid="token-revoke"
+                  >
+                    撤销
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Card>
+
+      <Dialog
+        open={createOpen}
+        onClose={closeCreate}
+        title="创建 Token"
+        footer={
+          createdToken ? (
+            <>
+              <Button
+                variant="secondary"
+                icon={<CopyIcon size={13} />}
+                onClick={() => void copyToken()}
+                data-testid="token-copy"
+              >
+                复制
+              </Button>
+              <Button variant="primary" onClick={closeCreate} data-testid="token-close">
+                关闭
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button variant="ghost" onClick={closeCreate} disabled={create.isPending}>
+                取消
+              </Button>
+              <Button
+                variant="primary"
+                loading={create.isPending}
+                onClick={submitCreate}
+                data-testid="token-create-submit"
+              >
+                创建
+              </Button>
+            </>
+          )
+        }
+      >
+        {createdToken ? (
+          <code
+            data-testid="token-plaintext"
+            className="block max-h-40 w-full overflow-auto rounded-lg border border-line bg-canvas p-2.5 font-mono text-sm break-all text-ink select-all"
+          >
+            {createdToken.token}
+          </code>
+        ) : (
+          <Field label="名称" htmlFor="token-name" error={tokenNameError}>
+            <TextInput
+              id="token-name"
+              value={tokenName}
+              onChange={(event) => {
+                setTokenName(event.target.value)
+                if (tokenNameError) setTokenNameError(null)
+              }}
+              disabled={create.isPending}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  submitCreate()
+                }
+              }}
+              autoComplete="off"
+            />
+          </Field>
+        )}
+      </Dialog>
+    </>
   )
 }
 
