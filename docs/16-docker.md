@@ -144,6 +144,10 @@ Compose 使用三个命名卷（不单独挂 `/server/mods` 与 `/server/ugc_mod
 | `DSTJIT_REF_JSON` | `/usr/local/lib/dstjit/release/ref-functions-gcc9.json` |
 | `DSTJIT_REF_SO` | `/usr/local/lib/dstjit/release/liblua51ref-gcc9.so` |
 | `DSTJIT_CLUES` | `/usr/local/lib/dstjit/release/clues_server.json` |
+| `DSTJIT_LUAJIT_LIB` | `/server/bin64/lib64/dstjit/libluajit-p1a-p4-p6a.so` |
+| `DSTJIT_PUC_LIB` | `/server/bin64/lib64/dstjit/liblua51ref-gcc9.so` |
+
+`DSTJIT_LUAJIT_LIB` 与 `DSTJIT_PUC_LIB` 用于 host 运行期 dlopen LuaJIT 与 PUC dump 参考库。
 
 ## 用同一镜像执行 CLI
 
