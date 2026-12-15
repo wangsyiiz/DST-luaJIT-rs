@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Number, Value, json};
 
+use crate::release;
+use crate::util::{ServerPaths, default_dir};
+
 type LuaState = *mut c_void;
 type LuaDebug = *mut c_void;
 
@@ -181,8 +184,16 @@ pub struct PucLua {
 }
 
 impl PucLua {
+    #[allow(dead_code)]
     pub fn load(explicit: Option<&Path>) -> Result<Self, String> {
-        let path = resolve_ref_so(explicit).ok_or_else(|| {
+        Self::load_with_dir(explicit, None)
+    }
+
+    pub fn load_with_dir(
+        explicit: Option<&Path>,
+        server_dir: Option<&Path>,
+    ) -> Result<Self, String> {
+        let path = resolve_ref_so_in(explicit, server_dir).ok_or_else(|| {
             "找不到 liblua51ref-gcc9.so（可用 --ref-so 或 DSTJIT_REF_SO 指定）".to_string()
         })?;
         Ok(Self {
@@ -680,7 +691,7 @@ pub fn run_info(opts: InfoOptions) -> Result<(), crate::util::CliError> {
         }
     };
 
-    let puc = PucLua::load(opts.ref_so.as_deref())
+    let puc = PucLua::load_with_dir(opts.ref_so.as_deref(), Some(dir.as_path()))
         .map_err(|error| crate::util::CliError::usage(format!("mod info: {error}")))?;
     let infos: Vec<ModInfo> = ids
         .iter()
@@ -731,7 +742,15 @@ pub struct InfoOptions {
     pub ref_so: Option<PathBuf>,
 }
 
+#[allow(dead_code)]
 pub fn resolve_ref_so(explicit: Option<&Path>) -> Option<PathBuf> {
+    resolve_ref_so_in(explicit, None)
+}
+
+pub fn resolve_ref_so_in(
+    explicit: Option<&Path>,
+    server_dir: Option<&Path>,
+) -> Option<PathBuf> {
     if let Some(path) = explicit
         && path.is_file()
     {
@@ -742,17 +761,26 @@ pub fn resolve_ref_so(explicit: Option<&Path>) -> Option<PathBuf> {
     {
         return Some(path);
     }
-    let mut candidates = vec![
-        PathBuf::from("artifacts/liblua51ref-gcc9.so"),
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/liblua51ref-gcc9.so"),
-        PathBuf::from(
-            "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/liblua51ref-gcc9.so",
-        ),
-    ];
+    let mut candidates = Vec::new();
+    if let Some(dir) = server_dir {
+        candidates.push(ServerPaths::new(dir).lib.join(release::LUA51REF_NAME));
+    }
+    let default_server = default_dir(None);
+    candidates.push(ServerPaths::new(&default_server).lib.join(release::LUA51REF_NAME));
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
     {
-        candidates.insert(0, parent.join("liblua51ref-gcc9.so"));
+        candidates.push(parent.join(release::LUA51REF_NAME));
     }
+    if let Ok(home) = release::dstjit_home() {
+        candidates.push(home.join(release::LUA51REF_NAME));
+    }
+    candidates.push(PathBuf::from("artifacts/liblua51ref-gcc9.so"));
+    candidates.push(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/liblua51ref-gcc9.so"),
+    );
+    candidates.push(PathBuf::from(
+        "/home/jerry/orca/workspaces/DST-luaJIT-rs/refbuild/artifacts/liblua51ref-gcc9.so",
+    ));
     candidates.into_iter().find(|path| path.is_file())
 }

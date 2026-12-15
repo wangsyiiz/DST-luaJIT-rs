@@ -355,7 +355,7 @@ pub fn run_list(opts: ListOptions) -> Result<(), CliError> {
         Err(e) => return Err(e),
     };
     let modids = list_modids(&mods)?;
-    let puc = PucLua::load(None).ok();
+    let puc = PucLua::load_with_dir(None, Some(dir.as_path())).ok();
 
     if opts.json {
         let setup = setup_ids(&mods);
@@ -527,7 +527,7 @@ pub fn run_search(opts: SearchOptions) -> Result<(), CliError> {
     let dir = default_dir(opts.dir);
     let mods = dir.join("mods");
     let keyword = opts.keyword.trim().to_ascii_lowercase();
-    let puc = PucLua::load(None).ok();
+    let puc = PucLua::load_with_dir(None, Some(dir.as_path())).ok();
     let mut local = Vec::new();
     let mut local_records = Vec::new();
     for modid in list_modids(&mods)? {
@@ -1109,7 +1109,8 @@ pub(crate) fn list_modids(mods: &Path) -> Result<Vec<String>, CliError> {
 }
 
 fn load_name(mod_dir: &Path, id: &str) -> String {
-    PucLua::load(None)
+    let server_dir = mod_dir.parent().and_then(Path::parent);
+    PucLua::load_with_dir(None, server_dir)
         .ok()
         .map(|puc| puc.read(mod_dir, id, "en"))
         .and_then(|info| info.ok.then_some(info.name.unwrap_or_default()))

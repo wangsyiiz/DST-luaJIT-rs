@@ -1780,7 +1780,7 @@ fn update_project(dir: &Path, opts: &UpdateOptions) -> Result<Value, CliError> {
         })?;
     }
 
-    let (puc, load_error) = match PucLua::load(None) {
+    let (puc, load_error) = match PucLua::load_with_dir(None, Some(dir)) {
         Ok(puc) => (Some(puc), None),
         Err(error) => (None, Some(error)),
     };
@@ -1914,7 +1914,7 @@ fn collect_projects(dir: &Path) -> Vec<Value> {
         .collect();
     folders.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let (puc, load_error) = match PucLua::load(None) {
+    let (puc, load_error) = match PucLua::load_with_dir(None, Some(dir)) {
         Ok(puc) => (Some(puc), None),
         Err(error) => (None, Some(error)),
     };

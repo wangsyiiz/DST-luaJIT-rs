@@ -386,7 +386,20 @@ pub(crate) fn sign_and_check(real: &Path, lib: &Path, log: &CliLog) -> Result<()
         .unwrap_or_else(|| PathBuf::from(DEFAULT_REF_JSON));
     let ref_so = std::env::var_os("DSTJIT_REF_SO")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_REF_SO));
+        .unwrap_or_else(|| {
+            let home_ref = crate::release::dstjit_home()
+                .ok()
+                .map(|home| home.join(crate::release::LUA51REF_NAME));
+            [
+                Some(lib.join(crate::release::LUA51REF_NAME)),
+                home_ref,
+                Some(PathBuf::from(DEFAULT_REF_SO)),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_REF_SO))
+        });
     let clues = std::env::var_os("DSTJIT_CLUES")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("clues_server.json"));
