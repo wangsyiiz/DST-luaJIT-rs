@@ -428,6 +428,8 @@ export type DevProjectCreateRequest = {
   prefabName?: string
   widgetName?: string
   charName?: string
+  gitName?: string
+  gitEmail?: string
 }
 
 export type DevProjectCreateResponse = {
@@ -506,6 +508,57 @@ export type DevFileWriteResponse = {
   ok: boolean
   path: string
   size: number
+}
+
+export type ApiToken = {
+  id: string
+  name: string
+  /** Unix 秒。 */
+  created_at: number
+  /** Unix 秒；从未使用为 null。 */
+  last_used_at: number | null
+}
+
+export type TokensResponse = {
+  tokens: ApiToken[]
+}
+
+export type CreateTokenRequest = {
+  name: string
+}
+
+export type CreateTokenResponse = {
+  id: string
+  name: string
+  /** 明文只在创建响应返回一次。 */
+  token: string
+  /** Unix 秒。 */
+  created_at: number
+}
+
+export type GitIdentity = {
+  name: string
+  email: string
+}
+
+export type GitGlobalConfigResponse = GitIdentity
+
+export type GitGlobalConfigRequest = {
+  name?: string | null
+  email?: string | null
+}
+
+export type DevProjectGitConfigResponse = {
+  folder: string
+  local: GitIdentity
+  global: GitIdentity
+  effective: GitIdentity
+}
+
+export type DevProjectGitConfigRequest = {
+  name?: string | null
+  email?: string | null
+  useGlobal?: boolean
 }
 
 export type Player = {
