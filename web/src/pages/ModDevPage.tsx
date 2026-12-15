@@ -215,51 +215,54 @@ export function ModDevPage() {
 function ProjectCard({ project, index }: { project: DevProject; index: number }) {
   const typeLabel = project.all_clients_require_mod ? '所有客户端必需' : '仅服务端'
   const errors = project.errors.join('；')
+  const href = `#/dev/project/${encodeURIComponent(project.folder)}`
 
   return (
-    <Card enterIndex={index} className="overflow-hidden">
-      <CardHeader
-        title={
-          <span className="inline-flex min-w-0 items-center gap-2">
-            <FolderIcon size={15} className="shrink-0 text-faint" />
-            <span className="truncate">{project.name || project.folder}</span>
-          </span>
-        }
-        subtitle={<span className="font-mono">{project.folder}</span>}
-        aside={
-          <div className="flex items-center gap-1.5">
-            {project.valid ? null : <Badge tone="danger">无效</Badge>}
-            <Badge tone={project.all_clients_require_mod ? 'info' : 'neutral'}>
-              {typeLabel}
-            </Badge>
+    <a href={href} target="_blank" rel="noopener noreferrer" className="block h-full">
+      <Card enterIndex={index} className="h-full overflow-hidden">
+        <CardHeader
+          title={
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <FolderIcon size={15} className="shrink-0 text-faint" />
+              <span className="truncate">{project.name || project.folder}</span>
+            </span>
+          }
+          subtitle={<span className="font-mono">{project.folder}</span>}
+          aside={
+            <div className="flex items-center gap-1.5">
+              {project.valid ? null : <Badge tone="danger">无效</Badge>}
+              <Badge tone={project.all_clients_require_mod ? 'info' : 'neutral'}>
+                {typeLabel}
+              </Badge>
+            </div>
+          }
+        />
+        <div className="grid gap-2 p-3.5 text-sm">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-faint">
+            <span className="inline-flex items-center gap-1">
+              版本
+              <span className="font-mono text-ink">{project.version || '—'}</span>
+            </span>
+            <span className="inline-flex min-w-0 items-center gap-1">
+              作者
+              <span className="truncate text-ink">{project.author || '—'}</span>
+            </span>
           </div>
-        }
-      />
-      <div className="grid gap-2 p-3.5 text-sm">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-faint">
-          <span className="inline-flex items-center gap-1">
-            版本
-            <span className="font-mono text-ink">{project.version || '—'}</span>
-          </span>
-          <span className="inline-flex min-w-0 items-center gap-1">
-            作者
-            <span className="truncate text-ink">{project.author || '—'}</span>
-          </span>
-        </div>
-        <p className="break-words whitespace-pre-wrap text-sm text-muted">
-          {project.description || '—'}
-        </p>
-        {project.valid ? null : (
-          <p
-            className="flex items-start gap-1.5 text-sm text-danger-text"
-            title={errors}
-            role="alert"
-          >
-            <AlertIcon size={13} className="mt-0.5 shrink-0" />
-            <span className="break-words">{errors || 'modinfo 无效'}</span>
+          <p className="break-words whitespace-pre-wrap text-sm text-muted">
+            {project.description || '—'}
           </p>
-        )}
-      </div>
-    </Card>
+          {project.valid ? null : (
+            <p
+              className="flex items-start gap-1.5 text-sm text-danger-text"
+              title={errors}
+              role="alert"
+            >
+              <AlertIcon size={13} className="mt-0.5 shrink-0" />
+              <span className="break-words">{errors || 'modinfo 无效'}</span>
+            </p>
+          )}
+        </div>
+      </Card>
+    </a>
   )
 }

@@ -1,8 +1,9 @@
 //! `dstjit dev`：new / list / apply 的 CLI 契约与隔离验证。
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -35,6 +36,23 @@ fn dstjit(args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("run dstjit")
+}
+
+fn dstjit_with_stdin(args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn dstjit");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input)
+        .expect("write stdin");
+    child.wait_with_output().expect("wait dstjit")
 }
 
 fn json(output: &Output) -> Value {
@@ -192,4 +210,118 @@ fn dev_new_list_apply_keeps_mod_list_isolated() {
         !mods_after.to_string().contains("sample_mod"),
         "{mods_after}"
     );
+}
+
+#[test]
+fn dev_files_read_write_and_path_validation() {
+    let temp = TempDir::new("files");
+    let server = temp.0.join("server");
+    fs::create_dir_all(&server).unwrap();
+    let s = server.to_str().unwrap();
+
+    let created = json(&dstjit(&["dev", "new", "editor_demo", "--dir", s, "--json"]));
+    assert_eq!(created["ok"], true);
+    let project = server.join("dev_mods/editor_demo");
+    fs::create_dir_all(project.join("scripts/prefabs")).unwrap();
+    fs::write(project.join("scripts/prefabs/demo.lua"), "-- demo\n").unwrap();
+    fs::create_dir_all(project.join(".git")).unwrap();
+    fs::write(project.join(".git/HEAD"), "ref\n").unwrap();
+
+    let listed = json(&dstjit(&["dev", "files", "editor_demo", "--dir", s, "--json"]));
+    let files = listed["files"].as_array().expect("files");
+    let paths: Vec<&str> = files
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            "modinfo.lua",
+            "modmain.lua",
+            "scripts",
+            "scripts/prefabs",
+            "scripts/prefabs/demo.lua",
+        ]
+    );
+    assert!(!listed.to_string().contains(".git"));
+
+    let read = json(&dstjit(&[
+        "dev",
+        "read",
+        "editor_demo",
+        "modinfo.lua",
+        "--dir",
+        s,
+        "--json",
+    ]));
+    let original = read["content"].as_str().unwrap().to_string();
+    assert!(original.contains("api_version = 10"), "{read}");
+
+    let updated = format!("{original}-- edited by test\n");
+    let written = json(&dstjit_with_stdin(
+        &[
+            "dev",
+            "write",
+            "editor_demo",
+            "modinfo.lua",
+            "--dir",
+            s,
+            "--content-file",
+            "-",
+            "--json",
+        ],
+        updated.as_bytes(),
+    ));
+    assert_eq!(written["ok"], true);
+    assert_eq!(written["path"], "modinfo.lua");
+    assert_eq!(written["size"], updated.len());
+
+    let read_back = json(&dstjit(&[
+        "dev",
+        "read",
+        "editor_demo",
+        "modinfo.lua",
+        "--dir",
+        s,
+        "--json",
+    ]));
+    assert_eq!(read_back["content"], updated);
+
+    for bad in ["../x", "/etc/passwd", "a/../../b"] {
+        let output = dstjit(&["dev", "read", "editor_demo", bad, "--dir", s, "--json"]);
+        assert_eq!(output.status.code(), Some(2), "bad path {bad}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("dstjit:"), "{stderr}");
+    }
+
+    fs::write(project.join("binary.bin"), b"abc\0def").unwrap();
+    let binary = dstjit(&[
+        "dev",
+        "read",
+        "editor_demo",
+        "binary.bin",
+        "--dir",
+        s,
+        "--json",
+    ]);
+    assert_eq!(binary.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&binary.stderr).contains("NUL"));
+
+    let big = vec![b'a'; 512 * 1024 + 1];
+    fs::write(project.join("big.lua"), &big).unwrap();
+    let big_read = dstjit(&[
+        "dev",
+        "read",
+        "editor_demo",
+        "big.lua",
+        "--dir",
+        s,
+        "--json",
+    ]);
+    assert_eq!(big_read.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&big_read.stderr).contains("512KB"));
+
+    let unknown = dstjit(&["dev", "files", "missing_mod", "--dir", s, "--json"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("不存在"));
 }
