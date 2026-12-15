@@ -7,8 +7,10 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import { lua } from '@codincod/codemirror-lang-lua'
 import { useIsDark } from '../app/useIsDark'
-import { ArrowLeftIcon, FolderIcon } from '../components/icons'
+import { ArrowLeftIcon, FolderIcon, SearchIcon, XIcon } from '../components/icons'
+import { Topbar } from '../components/Topbar'
 import { Button } from '../components/ui/Button'
+import { TextInput } from '../components/ui/Field'
 import { EmptyState, ErrorState, LoadingBlock, SkeletonRows } from '../components/ui/State'
 import { toast } from '../components/ui/toast'
 import { describeError } from '../lib/api/client'
@@ -120,6 +122,16 @@ function ModDevEditor({ folder }: { folder: string }) {
   }, [files])
   const [pickedPath, setPickedPath] = useState<string | null>(null)
   const selectedPath = pickedPath ?? defaultPath
+  const [search, setSearch] = useState('')
+  const normalizedSearch = search.trim().toLowerCase()
+  const filteredFiles = useMemo(() => {
+    if (!normalizedSearch) return files
+    return files.filter((entry) => entry.path.toLowerCase().includes(normalizedSearch))
+  }, [files, normalizedSearch])
+  const firstMatchingFile = useMemo(
+    () => filteredFiles.find((entry) => entry.type === 'file') ?? null,
+    [filteredFiles],
+  )
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
 
@@ -219,103 +231,156 @@ function ModDevEditor({ folder }: { folder: string }) {
   }, [saveCurrent])
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex min-h-11 shrink-0 items-center gap-2.5 border-b border-line px-3 py-2">
-        <Link
-          to="/dev"
-          aria-label="返回模组开发"
-          title="返回模组开发"
-          className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover/40 hover:text-ink"
-        >
-          <ArrowLeftIcon size={15} />
-        </Link>
-        <div className="flex min-w-0 items-center gap-1.5">
-          <FolderIcon size={14} className="shrink-0 text-faint" />
-          <span
-            className="truncate font-mono text-md font-semibold text-ink"
-            data-testid="dev-editor-folder"
-          >
-            {folder}
-          </span>
-        </div>
-        <div className="flex min-w-0 items-center gap-1.5 text-sm text-muted">
-          {selectedPath ? (
-            <span className="truncate font-mono" data-testid="dev-editor-path">
-              {selectedPath}
-            </span>
-          ) : null}
-          {dirty ? (
-            <span
-              data-testid="dev-dirty-indicator"
-              title="有未保存修改"
-              aria-label="有未保存修改"
-              className="size-1.5 shrink-0 rounded-full bg-warn"
+    <div className="flex h-screen flex-col gap-2 bg-canvas p-2">
+      <Topbar
+        brandTo="/dev"
+        brandLabel="返回模组开发"
+        testId="dev-editor-topbar"
+        middle={
+          <div className="relative w-full max-w-[420px]">
+            <SearchIcon
+              size={14}
+              className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-faint"
             />
-          ) : null}
-        </div>
-        <Button
-          variant="primary"
-          size="sm"
-          className="ml-auto"
-          loading={saving}
-          disabled={!hasDoc || !dirty || saving}
-          onClick={() => void saveCurrent()}
-          data-testid="dev-save-button"
-        >
-          保存
-        </Button>
-      </header>
+            <TextInput
+              type="text"
+              value={search}
+              placeholder="搜索文件…"
+              aria-label="搜索文件"
+              className="pr-8 pl-8"
+              onChange={(event) => setSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  if (firstMatchingFile) setPickedPath(firstMatchingFile.path)
+                } else if (event.key === 'Escape') {
+                  setSearch('')
+                }
+              }}
+              data-testid="dev-file-search"
+            />
+            {search ? (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                title="清空搜索"
+                onClick={() => setSearch('')}
+                className="absolute top-1/2 right-1.5 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-faint hover:bg-hover/30 hover:text-ink"
+              >
+                <XIcon size={13} />
+              </button>
+            ) : null}
+          </div>
+        }
+      />
 
-      <div className="flex min-h-0 flex-1">
-        <aside className="scroll-slim w-56 shrink-0 overflow-y-auto border-r border-line p-2">
-          {filesQuery.isLoading ? (
-            <SkeletonRows rows={5} />
-          ) : filesQuery.error ? (
-            <EmptyState title="无法读取文件列表" />
-          ) : files.length === 0 ? (
-            <EmptyState title="工程为空" />
-          ) : (
-            <div className="flex flex-col gap-0.5" data-testid="dev-file-tree">
-              {files.map((entry) => (
-                <FileTreeRow
-                  key={entry.path}
-                  entry={entry}
-                  selected={entry.path === selectedPath}
-                  dirty={isDirty(entry.path)}
-                  onSelect={setPickedPath}
-                />
-              ))}
+      <div className="relative z-10 flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-line bg-transparent">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <header className="flex min-h-11 shrink-0 items-center gap-2.5 border-b border-line px-3 py-2">
+            <Link
+              to="/dev"
+              aria-label="返回模组开发"
+              title="返回模组开发"
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover/40 hover:text-ink"
+            >
+              <ArrowLeftIcon size={15} />
+            </Link>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <FolderIcon size={14} className="shrink-0 text-faint" />
+              <span
+                className="truncate font-mono text-md font-semibold text-ink"
+                data-testid="dev-editor-folder"
+              >
+                {folder}
+              </span>
             </div>
-          )}
-        </aside>
+            <div className="flex min-w-0 items-center gap-1.5 text-sm text-muted">
+              {selectedPath ? (
+                <span className="truncate font-mono" data-testid="dev-editor-path">
+                  {selectedPath}
+                </span>
+              ) : null}
+              {dirty ? (
+                <span
+                  data-testid="dev-dirty-indicator"
+                  title="有未保存修改"
+                  aria-label="有未保存修改"
+                  className="size-1.5 shrink-0 rounded-full bg-warn"
+                />
+              ) : null}
+            </div>
+            <Button
+              variant="primary"
+              size="sm"
+              className="ml-auto"
+              loading={saving}
+              disabled={!hasDoc || !dirty || saving}
+              onClick={() => void saveCurrent()}
+              data-testid="dev-save-button"
+            >
+              保存
+            </Button>
+          </header>
 
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {filesQuery.isLoading ? (
-            <LoadingBlock />
-          ) : filesQuery.error ? (
-            <ErrorState
-              message={describeError(filesQuery.error)}
-              onRetry={() => void filesQuery.refetch()}
-            />
-          ) : files.length === 0 ? (
-            <EmptyState title="工程为空" />
-          ) : !selectedPath ? (
-            <EmptyState title="未选择文件" />
-          ) : fileQuery.error && !hasDoc ? (
-            <ErrorState
-              message={describeError(fileQuery.error)}
-              onRetry={() => void fileQuery.refetch()}
-            />
-          ) : !hasDoc ? (
-            <LoadingBlock />
-          ) : (
-            <div
-              ref={editorHostRef}
-              className="min-h-0 flex-1 overflow-hidden"
-              data-testid="dev-editor"
-            />
-          )}
-        </section>
+          <div className="flex min-h-0 flex-1">
+            <aside className="scroll-slim w-56 shrink-0 overflow-y-auto border-r border-line p-2">
+              {filesQuery.isLoading ? (
+                <SkeletonRows rows={5} />
+              ) : filesQuery.error ? (
+                <EmptyState title="无法读取文件列表" />
+              ) : files.length === 0 ? (
+                <EmptyState title="工程为空" />
+              ) : filteredFiles.length === 0 ? (
+                <div
+                  className="px-2 py-4 text-center text-sm text-faint"
+                  data-testid="dev-file-tree-empty"
+                >
+                  无匹配文件
+                </div>
+              ) : (
+                <div className="flex flex-col gap-0.5" data-testid="dev-file-tree">
+                  {filteredFiles.map((entry) => (
+                    <FileTreeRow
+                      key={entry.path}
+                      entry={entry}
+                      selected={entry.path === selectedPath}
+                      dirty={isDirty(entry.path)}
+                      onSelect={setPickedPath}
+                    />
+                  ))}
+                </div>
+              )}
+            </aside>
+
+            <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {filesQuery.isLoading ? (
+                <LoadingBlock />
+              ) : filesQuery.error ? (
+                <ErrorState
+                  message={describeError(filesQuery.error)}
+                  onRetry={() => void filesQuery.refetch()}
+                />
+              ) : files.length === 0 ? (
+                <EmptyState title="工程为空" />
+              ) : !selectedPath ? (
+                <EmptyState title="未选择文件" />
+              ) : fileQuery.error && !hasDoc ? (
+                <ErrorState
+                  message={describeError(fileQuery.error)}
+                  onRetry={() => void fileQuery.refetch()}
+                />
+              ) : !hasDoc ? (
+                <LoadingBlock />
+              ) : (
+                <div
+                  ref={editorHostRef}
+                  className="min-h-0 flex-1 overflow-hidden"
+                  data-testid="dev-editor"
+                />
+              )}
+            </section>
+          </div>
+        </div>
       </div>
     </div>
   )
@@ -338,6 +403,7 @@ function FileTreeRow({
   if (entry.type === 'dir') {
     return (
       <div
+        data-testid="dev-file-tree-row"
         className="flex h-7 items-center gap-1.5 rounded-md text-sm text-muted"
         style={{ paddingLeft }}
       >
@@ -353,6 +419,7 @@ function FileTreeRow({
       onClick={() => onSelect(entry.path)}
       aria-current={selected ? 'true' : undefined}
       data-file-path={entry.path}
+      data-testid="dev-file-tree-row"
       className={cn(
         'flex h-7 w-full items-center gap-1.5 rounded-md text-left font-mono text-sm transition-colors',
         selected

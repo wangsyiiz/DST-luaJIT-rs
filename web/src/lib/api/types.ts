@@ -427,6 +427,18 @@ export type DevProjectCreateResponse = {
   all_clients_require_mod?: boolean
 }
 
+export type DevProjectUpdateRequest = {
+  name?: string
+  description?: string
+  author?: string
+  version?: string
+  type?: DevProjectType
+}
+
+export type DevProjectUpdateResponse = DevProject & {
+  ok: boolean
+}
+
 export type DevFileEntry = {
   path: string
   type: 'file' | 'dir'

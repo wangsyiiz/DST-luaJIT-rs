@@ -17,12 +17,12 @@ export function AppRouter() {
   return (
     <HashRouter>
       <Routes>
+        <Route path="dev/project/:folder" element={<ModDevEditorPage />} />
         <Route element={<AppShell />}>
           <Route index element={<MonitorPage />} />
           <Route path="control" element={<Navigate to="/" replace />} />
           <Route path="mods" element={<ModsPage />} />
           <Route path="dev" element={<ModDevPage />} />
-          <Route path="dev/project/:folder" element={<ModDevEditorPage />} />
           <Route path="saves" element={<SavesPage />} />
           <Route path="schedules" element={<SchedulesPage />} />
           <Route path="plugins" element={<PluginsPage />} />

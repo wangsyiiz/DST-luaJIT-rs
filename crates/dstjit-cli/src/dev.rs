@@ -72,6 +72,18 @@ pub struct WriteOptions {
     pub json: bool,
 }
 
+pub struct UpdateOptions {
+    pub folder: String,
+    pub dir: Option<PathBuf>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub author: Option<String>,
+    pub version: Option<String>,
+    /// `None` = 不改类型；`Some(false)` = server-only；`Some(true)` = all-clients。
+    pub all_clients_require: Option<bool>,
+    pub json: bool,
+}
+
 pub fn validate_folder(folder: &str) -> Result<(), CliError> {
     let valid = !folder.is_empty()
         && folder.chars().count() <= 64
@@ -546,6 +558,441 @@ fn create_project(dir: &Path, opts: &NewOptions) -> Result<Value, CliError> {
     }))
 }
 
+const TRACKED_INFO_KEYS: [&str; 6] = [
+    "name",
+    "description",
+    "author",
+    "version",
+    "client_only_mod",
+    "all_clients_require_mod",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    If,
+    Function,
+    Loop,
+    LoopAwaitDo,
+    Do,
+    Repeat,
+}
+
+#[derive(Clone, Default)]
+struct LexState {
+    brace: i32,
+    paren: i32,
+    bracket: i32,
+    long_level: Option<usize>,
+    blocks: Vec<BlockKind>,
+}
+
+impl LexState {
+    fn at_top_level(&self) -> bool {
+        self.brace == 0
+            && self.paren == 0
+            && self.bracket == 0
+            && self.long_level.is_none()
+            && self.blocks.is_empty()
+    }
+
+    fn has_unclosed_construct(&self) -> bool {
+        !self.at_top_level()
+    }
+}
+
+#[derive(Default)]
+struct LineScan {
+    last_code_char: Option<u8>,
+    last_code_word: Option<String>,
+}
+
+/// 若 `bytes[pos..]` 是 Lua 长括号开头 `[=*[`，返回 (等号数, 内容起点)。
+fn long_bracket_open(bytes: &[u8], pos: usize) -> Option<(usize, usize)> {
+    if bytes.get(pos) != Some(&b'[') {
+        return None;
+    }
+    let mut index = pos + 1;
+    let mut level = 0;
+    while bytes.get(index) == Some(&b'=') {
+        level += 1;
+        index += 1;
+    }
+    if bytes.get(index) == Some(&b'[') {
+        Some((level, index + 1))
+    } else {
+        None
+    }
+}
+
+/// 降低一整行 Lua 代码，更新括号/块/长字符串状态，并记录行尾代码 token。
+fn scan_lua_line(line: &str, state: &mut LexState) -> LineScan {
+    let bytes = line.as_bytes();
+    let mut index = 0;
+    let mut out = LineScan::default();
+
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(level) = state.long_level {
+            if byte == b']' {
+                let mut cursor = index + 1;
+                let mut equals = 0;
+                while bytes.get(cursor) == Some(&b'=') {
+                    equals += 1;
+                    cursor += 1;
+                }
+                if equals == level && bytes.get(cursor) == Some(&b']') {
+                    state.long_level = None;
+                    out.last_code_char = Some(b']');
+                    out.last_code_word = None;
+                    index = cursor + 1;
+                    continue;
+                }
+            }
+            index += 1;
+            continue;
+        }
+
+        if byte == b'-' && bytes.get(index + 1) == Some(&b'-') {
+            if let Some((level, after)) = long_bracket_open(bytes, index + 2) {
+                state.long_level = Some(level);
+                index = after;
+                continue;
+            }
+            // 行注释：行尾内容不参与代码扫描。
+            break;
+        }
+
+        if byte == b'"' || byte == b'\'' {
+            let quote = byte;
+            index += 1;
+            while index < bytes.len() {
+                if bytes[index] == b'\\' {
+                    index += 2;
+                    continue;
+                }
+                if bytes[index] == quote {
+                    index += 1;
+                    break;
+                }
+                index += 1;
+            }
+            out.last_code_char = Some(quote);
+            out.last_code_word = None;
+            continue;
+        }
+
+        if byte == b'[' {
+            if let Some((level, after)) = long_bracket_open(bytes, index) {
+                state.long_level = Some(level);
+                out.last_code_char = Some(b'[');
+                out.last_code_word = None;
+                index = after;
+                continue;
+            }
+            state.bracket += 1;
+            out.last_code_char = Some(byte);
+            out.last_code_word = None;
+            index += 1;
+            continue;
+        }
+
+        if byte == b'_' || byte.is_ascii_alphabetic() {
+            let start = index;
+            while index < bytes.len()
+                && (bytes[index] == b'_' || bytes[index].is_ascii_alphanumeric())
+            {
+                index += 1;
+            }
+            let word = &line[start..index];
+            match word {
+                "if" => state.blocks.push(BlockKind::If),
+                "function" => state.blocks.push(BlockKind::Function),
+                "for" | "while" => state.blocks.push(BlockKind::LoopAwaitDo),
+                "do" => {
+                    if matches!(state.blocks.last(), Some(BlockKind::LoopAwaitDo)) {
+                        if let Some(top) = state.blocks.last_mut() {
+                            *top = BlockKind::Loop;
+                        }
+                    } else {
+                        state.blocks.push(BlockKind::Do);
+                    }
+                }
+                "repeat" => state.blocks.push(BlockKind::Repeat),
+                "end" | "until" => {
+                    state.blocks.pop();
+                }
+                _ => {}
+            }
+            out.last_code_word = Some(word.to_string());
+            out.last_code_char = None;
+            continue;
+        }
+
+        if byte.is_ascii_whitespace() {
+            index += 1;
+            continue;
+        }
+
+        match byte {
+            b'{' => state.brace += 1,
+            b'}' => state.brace -= 1,
+            b'(' => state.paren += 1,
+            b')' => state.paren -= 1,
+            b']' => state.bracket -= 1,
+            _ => {}
+        }
+        out.last_code_char = Some(byte);
+        out.last_code_word = None;
+        index += 1;
+    }
+
+    out
+}
+
+fn match_top_level_info_key(line: &str) -> Option<(&'static str, &str)> {
+    let trimmed = line.trim_start();
+    for key in TRACKED_INFO_KEYS {
+        let Some(rest) = trimmed.strip_prefix(key) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(expr) = rest.strip_prefix('=') else {
+            continue;
+        };
+        if expr.starts_with('=') {
+            continue;
+        }
+        return Some((key, expr));
+    }
+    None
+}
+
+fn expression_complete(state: &LexState, scan: &LineScan, expr_is_empty: bool) -> bool {
+    if state.has_unclosed_construct() {
+        return false;
+    }
+    if let Some(word) = scan.last_code_word.as_deref()
+        && (word == "and" || word == "or")
+    {
+        return false;
+    }
+    if let Some(byte) = scan.last_code_char {
+        if matches!(
+            byte,
+            b'.' | b'+' | b'-' | b'*' | b'/' | b'%' | b'^' | b'=' | b','
+        ) {
+            return false;
+        }
+    } else if expr_is_empty {
+        return false;
+    }
+    true
+}
+
+enum LineAction {
+    Keep,
+    Replace(String),
+    Delete,
+}
+
+/// 只改写顶层目标字段的赋值语句，保留其余行（注释、configuration_options 等）。
+fn apply_modinfo_updates(
+    original: &str,
+    updates: &[(&'static str, String)],
+) -> Result<String, CliError> {
+    let lines: Vec<&str> = original.split_inclusive('\n').collect();
+    let mut state = LexState::default();
+    let mut ranges: std::collections::HashMap<&'static str, Vec<(usize, usize)>> =
+        std::collections::HashMap::new();
+    let mut pending: Option<(&'static str, usize)> = None;
+
+    for (index, raw) in lines.iter().enumerate() {
+        let content = raw.strip_suffix('\n').unwrap_or(raw);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+
+        if let Some((key, start)) = pending {
+            let scan = scan_lua_line(content, &mut state);
+            if expression_complete(&state, &scan, false) {
+                ranges.entry(key).or_default().push((start, index + 1));
+                pending = None;
+            }
+            continue;
+        }
+
+        if state.at_top_level()
+            && let Some((key, expr)) = match_top_level_info_key(content)
+        {
+            let scan = scan_lua_line(content, &mut state);
+            let complete = expression_complete(&state, &scan, expr.trim().is_empty());
+            if complete {
+                ranges.entry(key).or_default().push((index, index + 1));
+            } else {
+                pending = Some((key, index));
+            }
+            continue;
+        }
+
+        scan_lua_line(content, &mut state);
+    }
+
+    if let Some((key, start)) = pending {
+        if state.has_unclosed_construct() {
+            return Err(CliError::usage(
+                "modinfo.lua 语法不完整，无法安全更新",
+            ));
+        }
+        ranges.entry(key).or_default().push((start, lines.len()));
+    }
+
+    let default_eol = if original.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut actions: Vec<LineAction> = lines.iter().map(|_| LineAction::Keep).collect();
+    let mut append: Vec<(&'static str, String)> = Vec::new();
+
+    for (key, rhs) in updates {
+        let rendered = format!("{key} = {rhs}");
+        match ranges.get(key) {
+            Some(found) if !found.is_empty() => {
+                for (order, &(start, end)) in found.iter().enumerate() {
+                    if order > 0 {
+                        for action in actions.iter_mut().take(end).skip(start) {
+                            *action = LineAction::Delete;
+                        }
+                        continue;
+                    }
+                    let last_raw = lines[end - 1];
+                    let line_eol = if last_raw.ends_with("\r\n") {
+                        "\r\n"
+                    } else if last_raw.ends_with('\n') {
+                        "\n"
+                    } else {
+                        ""
+                    };
+                    actions[start] = LineAction::Replace(format!("{rendered}{line_eol}"));
+                    for action in actions.iter_mut().take(end).skip(start + 1) {
+                        *action = LineAction::Delete;
+                    }
+                }
+            }
+            _ => append.push((*key, rhs.clone())),
+        }
+    }
+
+    let mut output = String::with_capacity(original.len() + 64);
+    for (index, raw) in lines.iter().enumerate() {
+        match &actions[index] {
+            LineAction::Keep => output.push_str(raw),
+            LineAction::Replace(text) => output.push_str(text),
+            LineAction::Delete => {}
+        }
+    }
+
+    if !append.is_empty() {
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push_str(default_eol);
+        }
+        for (key, rhs) in append {
+            output.push_str(&format!("{key} = {rhs}{default_eol}"));
+        }
+    }
+
+    Ok(output)
+}
+
+fn update_project(dir: &Path, opts: &UpdateOptions) -> Result<Value, CliError> {
+    validate_folder(&opts.folder)?;
+    for (label, value, max) in [
+        ("name", &opts.name, MAX_NAME_CHARS),
+        ("description", &opts.description, MAX_DESCRIPTION_CHARS),
+        ("author", &opts.author, MAX_AUTHOR_CHARS),
+        ("version", &opts.version, MAX_VERSION_CHARS),
+    ] {
+        if let Some(text) = value {
+            check_len(label, text, max)?;
+            if text.trim().is_empty() {
+                return Err(CliError::usage(format!("{label} 不能为空")));
+            }
+        }
+    }
+
+    let (root, _) = project_root(dir, &opts.folder)?;
+    let path = root.join("modinfo.lua");
+    let original = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CliError::usage(format!(
+                "dev 工程缺少 modinfo.lua: {}",
+                path.display()
+            )));
+        }
+        Err(e) => {
+            return Err(CliError::install(format!(
+                "读取 {} 失败: {e}",
+                path.display()
+            )));
+        }
+    };
+
+    let mut updates: Vec<(&'static str, String)> = Vec::new();
+    if let Some(value) = &opts.name {
+        updates.push(("name", lua_string(value)));
+    }
+    if let Some(value) = &opts.description {
+        updates.push(("description", lua_string(value)));
+    }
+    if let Some(value) = &opts.author {
+        updates.push(("author", lua_string(value)));
+    }
+    if let Some(value) = &opts.version {
+        updates.push(("version", lua_string(value)));
+    }
+    if let Some(all_clients) = opts.all_clients_require {
+        updates.push(("client_only_mod", "false".to_string()));
+        updates.push((
+            "all_clients_require_mod",
+            if all_clients { "true" } else { "false" }.to_string(),
+        ));
+    }
+
+    if !updates.is_empty() {
+        let updated = apply_modinfo_updates(&original, &updates)?;
+        if updated.len() > MAX_WRITE_BYTES {
+            return Err(CliError::usage(format!(
+                "内容超过 {}KB 上限",
+                MAX_WRITE_BYTES / 1024
+            )));
+        }
+        write_atomic(&path, updated.as_bytes()).map_err(|e| {
+            CliError::install(format!("写入 {} 失败: {e}", path.display()))
+        })?;
+    }
+
+    let (puc, load_error) = match PucLua::load(None) {
+        Ok(puc) => (Some(puc), None),
+        Err(error) => (None, Some(error)),
+    };
+    let mut record = project_record(&opts.folder, &root, puc.as_ref(), load_error.as_deref());
+    if puc.is_none() {
+        if let Some(value) = &opts.name {
+            record["name"] = json!(value);
+        }
+        if let Some(value) = &opts.description {
+            record["description"] = json!(value);
+        }
+        if let Some(value) = &opts.author {
+            record["author"] = json!(value);
+        }
+        if let Some(value) = &opts.version {
+            record["version"] = json!(value);
+        }
+        if let Some(all_clients) = opts.all_clients_require {
+            record["client_only_mod"] = json!(false);
+            record["all_clients_require_mod"] = json!(all_clients);
+        }
+    }
+    record["ok"] = json!(true);
+    Ok(record)
+}
+
 fn validate_info(info: &crate::mod_info::ModInfo) -> Vec<String> {
     let mut errors = Vec::new();
     if !info.ok {
@@ -1009,6 +1456,21 @@ pub fn run_write(opts: WriteOptions) -> Result<(), CliError> {
     Ok(())
 }
 
+pub fn run_update(opts: UpdateOptions) -> Result<(), CliError> {
+    let dir = default_dir(opts.dir.clone());
+    let result = update_project(&dir, &opts)?;
+    if opts.json {
+        println!("{result}");
+    } else {
+        println!(
+            "updated folder={} name={}",
+            opts.folder,
+            result["name"].as_str().unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1391,5 +1853,169 @@ mod tests {
         .unwrap_err();
         assert!(write_err.message.contains("越界"), "{}", write_err.message);
         assert_eq!(fs::read_to_string(&outside).unwrap(), "secret\n");
+    }
+
+    fn update_opts(folder: &str) -> UpdateOptions {
+        UpdateOptions {
+            folder: folder.to_string(),
+            dir: None,
+            name: None,
+            description: None,
+            author: None,
+            version: None,
+            all_clients_require: None,
+            json: true,
+        }
+    }
+
+    #[test]
+    fn update_rewrites_fields_preserves_comments_and_configuration_options() {
+        let temp = TempDir::new("update");
+        let project = setup_project(&temp, "edit_me");
+        let original = concat!(
+            "-- header comment must stay\n",
+            "name = \"Old Name\"\n",
+            "description = \"old desc\"\n",
+            "author = \"Old Author\"\n",
+            "version = \"0.1.0\"\n",
+            "api_version = 10\n",
+            "client_only_mod = false\n",
+            "all_clients_require_mod = true\n",
+            "\n",
+            "-- configuration comment must stay\n",
+            "configuration_options =\n",
+            "{\n",
+            "    {\n",
+            "        name = \"difficulty\",\n",
+            "        label = \"Difficulty\",\n",
+            "        options = {\n",
+            "            { description = \"Easy\", data = 1 },\n",
+            "            { description = \"Hard\", data = 2 },\n",
+            "        },\n",
+            "        default = 1,\n",
+            "    },\n",
+            "}\n",
+        );
+        fs::write(project.join("modinfo.lua"), original).unwrap();
+
+        let mut opts = update_opts("edit_me");
+        opts.name = Some("New \"Quoted\" Name".to_string());
+        opts.description = Some("new desc\nsecond line".to_string());
+        opts.author = Some("New Author".to_string());
+        opts.version = Some("2.0.0".to_string());
+        opts.all_clients_require = Some(true);
+        let result = update_project(&temp.0, &opts).expect("update project");
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["folder"], "edit_me");
+        assert_eq!(result["name"], "New \"Quoted\" Name");
+        assert_eq!(result["description"], "new desc\nsecond line");
+        assert_eq!(result["author"], "New Author");
+        assert_eq!(result["version"], "2.0.0");
+        assert_eq!(result["client_only_mod"], false);
+        assert_eq!(result["all_clients_require_mod"], true);
+
+        let updated = fs::read_to_string(project.join("modinfo.lua")).unwrap();
+        assert!(updated.contains("-- header comment must stay\n"), "{updated}");
+        assert!(updated.contains("-- configuration comment must stay\n"), "{updated}");
+        assert!(updated.contains("configuration_options =\n{\n"), "{updated}");
+        assert!(updated.contains("name = \"difficulty\","), "{updated}");
+        assert!(updated.contains("description = \"Easy\""), "{updated}");
+        assert!(updated.contains("name = \"New \\\"Quoted\\\" Name\""), "{updated}");
+        assert!(updated.contains("description = \"new desc\\nsecond line\""), "{updated}");
+        assert!(updated.contains("author = \"New Author\""), "{updated}");
+        assert!(updated.contains("version = \"2.0.0\""), "{updated}");
+        assert!(updated.contains("client_only_mod = false"), "{updated}");
+        assert!(updated.contains("all_clients_require_mod = true"), "{updated}");
+        assert_eq!(updated.matches("name = \"difficulty\"").count(), 1, "{updated}");
+
+        if ref_so_available() {
+            let puc = PucLua::load(None).unwrap();
+            let info = puc.read(&project, "edit_me", "en");
+            assert!(info.ok, "{:?}", info.error);
+            assert_eq!(info.name.as_deref(), Some("New \"Quoted\" Name"));
+            assert_eq!(info.description.as_deref(), Some("new desc\nsecond line"));
+            assert_eq!(info.author.as_deref(), Some("New Author"));
+            assert_eq!(info.version.as_deref(), Some("2.0.0"));
+            assert_eq!(info.client_only_mod, Some(Value::Bool(false)));
+            assert_eq!(info.all_clients_require_mod, Some(Value::Bool(true)));
+            assert_ne!(info.configuration_options, Value::Null);
+        }
+    }
+
+    #[test]
+    fn update_appends_missing_fields_and_switches_boolean_flags() {
+        let temp = TempDir::new("update_append");
+        let project = setup_project(&temp, "append_me");
+        fs::write(
+            project.join("modinfo.lua"),
+            concat!(
+                "-- only some fields exist\n",
+                "name = \"Partial\"\n",
+                "api_version = 10\n",
+                "configuration_options = { { name = \"nested_name\", default = 1 } }\n",
+            ),
+        )
+        .unwrap();
+
+        let mut opts = update_opts("append_me");
+        opts.description = Some("Added description".to_string());
+        opts.author = Some("Added Author".to_string());
+        opts.version = Some("0.2.0".to_string());
+        opts.all_clients_require = Some(false);
+        let result = update_project(&temp.0, &opts).expect("update project");
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["name"], "Partial");
+        assert_eq!(result["description"], "Added description");
+        assert_eq!(result["client_only_mod"], false);
+        assert_eq!(result["all_clients_require_mod"], false);
+
+        let updated = fs::read_to_string(project.join("modinfo.lua")).unwrap();
+        assert!(updated.contains("name = \"Partial\""), "{updated}");
+        assert!(updated.contains("description = \"Added description\""), "{updated}");
+        assert!(updated.contains("author = \"Added Author\""), "{updated}");
+        assert!(updated.contains("version = \"0.2.0\""), "{updated}");
+        assert!(updated.contains("client_only_mod = false"), "{updated}");
+        assert!(updated.contains("all_clients_require_mod = false"), "{updated}");
+        assert!(updated.contains("name = \"nested_name\""), "{updated}");
+
+        let mut switch = update_opts("append_me");
+        switch.all_clients_require = Some(true);
+        update_project(&temp.0, &switch).expect("switch type");
+        let switched = fs::read_to_string(project.join("modinfo.lua")).unwrap();
+        assert!(switched.contains("client_only_mod = false"), "{switched}");
+        assert!(switched.contains("all_clients_require_mod = true"), "{switched}");
+
+        if ref_so_available() {
+            let puc = PucLua::load(None).unwrap();
+            let info = puc.read(&project, "append_me", "en");
+            assert!(info.ok, "{:?}", info.error);
+            assert_eq!(info.all_clients_require_mod, Some(Value::Bool(true)));
+            assert_eq!(info.name.as_deref(), Some("Partial"));
+            assert_eq!(info.description.as_deref(), Some("Added description"));
+        }
+    }
+
+    #[test]
+    fn update_rejects_unknown_empty_and_overlong() {
+        let temp = TempDir::new("update_bad");
+        setup_project(&temp, "edit_me");
+
+        let mut unknown = update_opts("missing");
+        unknown.name = Some("X".to_string());
+        let err = update_project(&temp.0, &unknown).unwrap_err();
+        assert!(err.message.contains("不存在"), "{}", err.message);
+        assert_eq!(err.code, 2);
+
+        let mut empty = update_opts("edit_me");
+        empty.name = Some("   ".to_string());
+        let err = update_project(&temp.0, &empty).unwrap_err();
+        assert!(err.message.contains("name 不能为空"), "{}", err.message);
+        assert_eq!(err.code, 2);
+
+        let mut long = update_opts("edit_me");
+        long.name = Some("x".repeat(MAX_NAME_CHARS + 1));
+        let err = update_project(&temp.0, &long).unwrap_err();
+        assert!(err.message.contains("长度"), "{}", err.message);
+        assert_eq!(err.code, 2);
     }
 }

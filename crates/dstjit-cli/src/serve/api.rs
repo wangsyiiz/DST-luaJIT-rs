@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
@@ -80,6 +80,7 @@ pub fn router() -> StateRouter {
             "/api/dev/projects",
             get(list_dev_projects).post(create_dev_project),
         )
+        .route("/api/dev/projects/{folder}", patch(update_dev_project))
         .route("/api/dev/projects/{folder}/files", get(list_dev_files))
         .route(
             "/api/dev/projects/{folder}/file",
@@ -304,6 +305,14 @@ async fn create_dev_project(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (status, value) = dev::create(&state, &body)?;
     Ok((status, Json(value)))
+}
+
+async fn update_dev_project(
+    State(state): State<AppState>,
+    Path(folder): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(dev::update(&state, &folder, &body)?))
 }
 
 async fn list_dev_files(

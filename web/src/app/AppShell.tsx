@@ -5,13 +5,12 @@ import {
   ArchiveIcon,
   ClockIcon,
   DevIcon,
-  LogoMark,
   MonitorIcon,
   PlugIcon,
   PuzzleIcon,
   SettingsIcon,
 } from '../components/icons'
-import { ThemeSwitch } from '../components/ui/ThemeSwitch'
+import { Topbar } from '../components/Topbar'
 import { CursorBackdrop } from '../components/ui/CursorBackdrop'
 import { cn } from '../lib/format'
 import { MOCK_ENABLED, MOCK_CHANGED_EVENT, isMockFailEnabled, setMockFailEnabled } from '../mocks/control'
@@ -30,41 +29,16 @@ export function AppShell() {
   return (
     <div className="grid h-screen grid-cols-1 grid-rows-[52px_auto_minmax(0,1fr)] gap-2 bg-canvas p-2 min-[901px]:grid-cols-[232px_minmax(0,1fr)] min-[901px]:grid-rows-[52px_minmax(0,1fr)]">
       <CursorBackdrop />
-      <Topbar />
+      <Topbar
+        className="col-span-1 min-[901px]:col-span-2"
+        right={MOCK_ENABLED ? <MockChip /> : null}
+      />
       <Sidebar />
       <MobileNav />
       <main className="relative z-10 min-h-0 min-w-0 overflow-hidden rounded-xl border border-line bg-transparent">
         <Outlet />
       </main>
     </div>
-  )
-}
-
-function Brand() {
-  return (
-    <NavLink
-      to="/"
-      className="flex min-w-0 items-center gap-2.5 whitespace-nowrap text-ink"
-      aria-label="DSTJIT Console 首页"
-    >
-      <LogoMark size={24} className="shrink-0 text-ink" />
-      <span className="min-w-0 truncate text-md font-semibold tracking-[0.16em]">DSTJIT</span>
-      <span className="min-w-0 truncate text-xs font-medium tracking-[0.18em] text-faint uppercase">
-        CONSOLE
-      </span>
-    </NavLink>
-  )
-}
-
-function Topbar() {
-  return (
-    <header className="relative z-10 col-span-1 flex min-w-0 items-center gap-3 rounded-xl border border-line bg-transparent px-3 min-[901px]:col-span-2">
-      <Brand />
-      <div className="ml-auto flex shrink-0 items-center gap-1.5">
-        {MOCK_ENABLED ? <MockChip /> : null}
-        <ThemeSwitch />
-      </div>
-    </header>
   )
 }
 
