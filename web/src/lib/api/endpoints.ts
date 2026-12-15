@@ -1,6 +1,8 @@
 import { request, requestUpload } from './client'
 import type {
   ActiveSaveResponse,
+  DevAddTemplateRequest,
+  DevAddTemplateResponse,
   ApplySaveResponse,
   ConfigValuesResponse,
   ConsoleCmdRequest,
@@ -11,6 +13,7 @@ import type {
   DevProjectCreateRequest,
   DevProjectCreateResponse,
   DevProjectsResponse,
+  DevTemplatesResponse,
   DevProjectUpdateRequest,
   DevProjectUpdateResponse,
   DevFileResponse,
@@ -269,8 +272,20 @@ export const api = {
     return request<DevProjectsResponse>('GET', '/api/dev/projects', { signal })
   },
 
+  devTemplates(signal?: AbortSignal) {
+    return request<DevTemplatesResponse>('GET', '/api/dev/templates', { signal })
+  },
+
   createDevProject(body: DevProjectCreateRequest) {
     return request<DevProjectCreateResponse>('POST', '/api/dev/projects', { body })
+  },
+
+  addDevTemplate(folder: string, body: DevAddTemplateRequest) {
+    return request<DevAddTemplateResponse>(
+      'POST',
+      `/api/dev/projects/${encodeURIComponent(folder)}/templates`,
+      { body },
+    )
   },
 
   updateDevProject(folder: string, body: DevProjectUpdateRequest) {

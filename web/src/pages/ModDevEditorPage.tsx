@@ -1,21 +1,36 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useParams } from 'react-router-dom'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate, useParams } from 'react-router-dom'
 import { basicSetup } from 'codemirror'
 import { EditorView } from '@codemirror/view'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import { lua } from '@codincod/codemirror-lang-lua'
+import { LSPClient, languageServerExtensions } from '@codemirror/lsp-client'
 import { useIsDark } from '../app/useIsDark'
-import { ArrowLeftIcon, FolderIcon, SearchIcon, XIcon } from '../components/icons'
+import {
+  ArrowLeftIcon,
+  ExternalIcon,
+  FolderIcon,
+  SearchIcon,
+  XIcon,
+} from '../components/icons'
 import { Topbar } from '../components/Topbar'
 import { Button } from '../components/ui/Button'
-import { TextInput } from '../components/ui/Field'
+import { Dialog } from '../components/ui/Dialog'
+import { Field, TextInput } from '../components/ui/Field'
 import { EmptyState, ErrorState, LoadingBlock, SkeletonRows } from '../components/ui/State'
 import { toast } from '../components/ui/toast'
 import { describeError } from '../lib/api/client'
 import { api } from '../lib/api/endpoints'
-import type { DevFileEntry, DevFileResponse } from '../lib/api/types'
+import type { DevFileEntry, DevFileResponse, DevTemplate } from '../lib/api/types'
 import { cn } from '../lib/format'
 
 const luaHighlightStyle = HighlightStyle.define([
@@ -100,6 +115,50 @@ function baseName(path: string): string {
   return index >= 0 ? path.slice(index + 1) : path
 }
 
+const ADD_ORDER = [
+  'prefab',
+  'component',
+  'widget',
+  'character',
+  'worldgen',
+  'recipe',
+  'hook',
+  'server',
+] as const
+
+const ADD_LABELS: Record<string, string> = {
+  prefab: 'Prefab',
+  component: 'Component',
+  widget: 'Widget',
+  character: '角色',
+  worldgen: '世界生成',
+  recipe: '配方',
+  hook: 'Hook',
+  server: '服务端 RPC',
+}
+
+const NAME_REQUIRED_TEMPLATES = new Set(['prefab', 'component', 'widget', 'character'])
+
+function defaultTemplateName(templateId: string, folder: string): string {
+  return templateId === 'widget' ? `${folder}_widget` : folder
+}
+
+function toFileUri(root: string, relPath: string): string {
+  const base = root.replace(/\/+$/, '')
+  return `file://${encodeURI(`${base}/${relPath}`)}`
+}
+
+function lspSocketUrl(folder: string): string | null {
+  try {
+    const url = new URL('/api/dev/lsp', window.location.href)
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+    url.searchParams.set('folder', folder)
+    return url.toString()
+  } catch {
+    return null
+  }
+}
+
 export function ModDevEditorPage() {
   const { folder: rawFolder = '' } = useParams()
   return <ModDevEditor key={rawFolder} folder={rawFolder} />
@@ -108,9 +167,18 @@ export function ModDevEditorPage() {
 function ModDevEditor({ folder }: { folder: string }) {
   const dark = useIsDark()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const filesQuery = useQuery({
     queryKey: ['dev-files', folder],
     queryFn: ({ signal }) => api.devFiles(folder, signal),
+  })
+  const projectsQuery = useQuery({
+    queryKey: ['dev-projects'],
+    queryFn: ({ signal }) => api.devProjects(signal),
+  })
+  const templatesQuery = useQuery({
+    queryKey: ['dev-templates'],
+    queryFn: ({ signal }) => api.devTemplates(signal),
   })
   const files = useMemo(() => filesQuery.data?.files ?? [], [filesQuery.data])
   const defaultPath = useMemo(() => {
@@ -134,6 +202,123 @@ function ModDevEditor({ folder }: { folder: string }) {
   )
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
+
+  const rootPath = useMemo(() => {
+    if (projectsQuery.data) {
+      const listed = projectsQuery.data.projects.find((item) => item.folder === folder)
+      return listed?.path ?? `/dev_mods/${folder}`
+    }
+    if (projectsQuery.isError) return `/dev_mods/${folder}`
+    return null
+  }, [folder, projectsQuery.data, projectsQuery.isError])
+
+  const lspRef = useRef<{ client: LSPClient; root: string } | null>(null)
+  const [lspReady, setLspReady] = useState(false)
+
+  useEffect(() => {
+    if (!rootPath) return undefined
+    let disposed = false
+    const client = new LSPClient({
+      rootUri: `file://${encodeURI(rootPath)}`,
+      extensions: languageServerExtensions(),
+      notificationHandlers: {
+        'window/logMessage': () => true,
+        'window/showMessage': () => true,
+      },
+    })
+    lspRef.current = { client, root: rootPath }
+
+    const url = lspSocketUrl(folder)
+    let socket: WebSocket | null = null
+    if (url) {
+      try {
+        socket = new WebSocket(url)
+      } catch {
+        socket = null
+      }
+    }
+
+    const handleDown = () => {
+      if (disposed) return
+      setLspReady(false)
+      try {
+        client.disconnect()
+      } catch {
+        // 连接已不可用时忽略，编辑器继续以本地模式工作。
+      }
+    }
+
+    if (socket) {
+      socket.onopen = () => {
+        if (disposed || !socket) return
+        const activeSocket = socket
+        const handlers = new Set<(value: string) => void>()
+        const transport = {
+          send(message: string) {
+            if (activeSocket.readyState !== WebSocket.OPEN) {
+              throw new Error('LSP socket closed')
+            }
+            activeSocket.send(message)
+          },
+          subscribe(handler: (value: string) => void) {
+            handlers.add(handler)
+          },
+          unsubscribe(handler: (value: string) => void) {
+            handlers.delete(handler)
+          },
+        }
+        activeSocket.onmessage = (event) => {
+          if (typeof event.data !== 'string') return
+          for (const handler of [...handlers]) {
+            try {
+              handler(event.data)
+            } catch {
+              // 无法解析的消息直接忽略，避免影响编辑器。
+            }
+          }
+        }
+        try {
+          client.connect(transport)
+        } catch {
+          return
+        }
+        client.initializing
+          .then(
+            () => {
+              if (!disposed) setLspReady(true)
+            },
+            () => {
+              handleDown()
+            },
+          )
+          .catch(() => {})
+      }
+      socket.onerror = handleDown
+      socket.onclose = handleDown
+    }
+
+    return () => {
+      disposed = true
+      setLspReady(false)
+      lspRef.current = null
+      if (socket) {
+        socket.onopen = null
+        socket.onmessage = null
+        socket.onerror = null
+        socket.onclose = null
+        try {
+          socket.close()
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        client.disconnect()
+      } catch {
+        // ignore
+      }
+    }
+  }, [folder, rootPath])
 
   const fileQuery = useQuery({
     queryKey: ['dev-file', folder, selectedPath],
@@ -163,6 +348,10 @@ function ModDevEditor({ folder }: { folder: string }) {
 
   const dirty = selectedPath ? isDirty(selectedPath) : false
 
+  const fileUri = selectedPath
+    ? toFileUri(rootPath ?? `/dev_mods/${folder}`, selectedPath)
+    : null
+
   const editorHostRef = useRef<HTMLDivElement | null>(null)
   const docContentRef = useRef('')
   useEffect(() => {
@@ -171,6 +360,7 @@ function ModDevEditor({ folder }: { folder: string }) {
 
   useEffect(() => {
     if (!selectedPath || !hasDoc || !editorHostRef.current) return undefined
+    const lsp = lspRef.current
     const view = new EditorView({
       doc: docContentRef.current,
       parent: editorHostRef.current,
@@ -179,6 +369,7 @@ function ModDevEditor({ folder }: { folder: string }) {
         lua(),
         editorTheme(dark),
         syntaxHighlighting(luaHighlightStyle),
+        lspReady && lsp && fileUri ? lsp.client.plugin(fileUri, 'lua') : [],
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             const text = update.state.doc.toString()
@@ -188,7 +379,7 @@ function ModDevEditor({ folder }: { folder: string }) {
       ],
     })
     return () => view.destroy()
-  }, [selectedPath, hasDoc, dark])
+  }, [selectedPath, hasDoc, dark, lspReady, fileUri])
 
   const saveCurrent = useCallback(async () => {
     if (!selectedPath || saving) return
@@ -229,6 +420,154 @@ function ModDevEditor({ folder }: { folder: string }) {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [saveCurrent])
+
+  const addableTemplates = useMemo(() => {
+    const known = templatesQuery.data?.templates
+    const addable = new Map(
+      (known ?? []).filter((template) => template.addable).map((template) => [template.id, template]),
+    )
+    return ADD_ORDER.flatMap((id) => {
+      const label = ADD_LABELS[id] ?? id
+      if (known) {
+        const template = addable.get(id)
+        return template ? [{ template, label }] : []
+      }
+      return [
+        {
+          template: { id, title: label, files: [], addable: true, fields: [] } as DevTemplate,
+          label,
+        },
+      ]
+    })
+  }, [templatesQuery.data])
+
+  const [treeMenu, setTreeMenu] = useState<{ x: number; y: number } | null>(null)
+  const [menuIndex, setMenuIndex] = useState(0)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const [nameDialog, setNameDialog] = useState<{
+    template: DevTemplate
+    label: string
+    name: string
+    error: string | null
+  } | null>(null)
+
+  const addTemplate = useMutation({
+    mutationFn: (input: { template: string; name?: string }) =>
+      api.addDevTemplate(
+        folder,
+        input.name
+          ? { template: input.template, name: input.name }
+          : { template: input.template },
+      ),
+    onSuccess: async (result) => {
+      setNameDialog(null)
+      setTreeMenu(null)
+      await queryClient.invalidateQueries({ queryKey: ['dev-files', folder] })
+      if (result.open) setPickedPath(result.open)
+      toast.success(
+        result.name ? `已添加 ${result.template} ${result.name}` : `已添加 ${result.template}`,
+      )
+    },
+    onError: (error) => toast.error(describeError(error)),
+  })
+
+  function chooseTemplate(template: DevTemplate) {
+    setTreeMenu(null)
+    if (NAME_REQUIRED_TEMPLATES.has(template.id)) {
+      setNameDialog({
+        template,
+        label: templateNameLabel(template.id),
+        name: defaultTemplateName(template.id, folder),
+        error: null,
+      })
+      return
+    }
+    addTemplate.mutate({ template: template.id })
+  }
+
+  const chooseTemplateRef = useRef(chooseTemplate)
+  useEffect(() => {
+    chooseTemplateRef.current = chooseTemplate
+  })
+
+  function openTreeMenu(event: ReactMouseEvent) {
+    event.preventDefault()
+    event.stopPropagation()
+    const menuWidth = 190
+    const menuHeight = addableTemplates.length * 34 + 16
+    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8))
+    const y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8))
+    setMenuIndex(0)
+    setTreeMenu({ x, y })
+  }
+
+  useEffect(() => {
+    if (!treeMenu) return undefined
+    menuRef.current?.focus()
+    function onPointerDown(event: PointerEvent) {
+      const target = event.target as Node | null
+      if (target && menuRef.current?.contains(target)) return
+      setTreeMenu(null)
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setTreeMenu(null)
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        setMenuIndex((prev) => (prev + 1) % Math.max(1, addableTemplates.length))
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        setMenuIndex(
+          (prev) =>
+            (prev - 1 + Math.max(1, addableTemplates.length)) %
+            Math.max(1, addableTemplates.length),
+        )
+      } else if (event.key === 'Enter') {
+        const entry = addableTemplates[menuIndex]
+        if (entry) {
+          event.preventDefault()
+          chooseTemplateRef.current(entry.template)
+        }
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [treeMenu, addableTemplates, menuIndex])
+
+  function submitTemplateName() {
+    if (!nameDialog || addTemplate.isPending) return
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(nameDialog.name)) {
+      setNameDialog({ ...nameDialog, error: '必须匹配 [A-Za-z0-9_-]{1,64}' })
+      return
+    }
+    addTemplate.mutate({ template: nameDialog.template.id, name: nameDialog.name })
+  }
+
+  function goBack() {
+    const opener = window.opener as Window | null
+    if (opener && !opener.closed) {
+      try {
+        opener.focus()
+      } catch {
+        // ignore
+      }
+      try {
+        window.close()
+      } catch {
+        // ignore
+      }
+      window.setTimeout(() => {
+        if (!window.closed) navigate('/dev')
+      }, 80)
+      return
+    }
+    navigate('/dev')
+  }
 
   return (
     <div className="flex h-screen flex-col gap-2 bg-canvas p-2">
@@ -277,14 +616,16 @@ function ModDevEditor({ folder }: { folder: string }) {
       <div className="relative z-10 flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-line bg-transparent">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <header className="flex min-h-11 shrink-0 items-center gap-2.5 border-b border-line px-3 py-2">
-            <Link
-              to="/dev"
+            <button
+              type="button"
               aria-label="返回模组开发"
               title="返回模组开发"
+              onClick={goBack}
+              data-testid="dev-editor-back"
               className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover/40 hover:text-ink"
             >
               <ArrowLeftIcon size={15} />
-            </Link>
+            </button>
             <div className="flex min-w-0 items-center gap-1.5">
               <FolderIcon size={14} className="shrink-0 text-faint" />
               <span
@@ -309,10 +650,17 @@ function ModDevEditor({ folder }: { folder: string }) {
                 />
               ) : null}
             </div>
+            <a
+              href="steam://install/245850"
+              data-testid="dev-official-tools-link"
+              className="ml-auto inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-[color:var(--action-control-border)] bg-[var(--action-control-bg)] px-2.5 text-sm font-medium whitespace-nowrap text-ink transition-colors hover:bg-[var(--action-control-hover)]"
+            >
+              <ExternalIcon size={13} />
+              官方模组工具
+            </a>
             <Button
               variant="primary"
               size="sm"
-              className="ml-auto"
               loading={saving}
               disabled={!hasDoc || !dirty || saving}
               onClick={() => void saveCurrent()}
@@ -323,7 +671,11 @@ function ModDevEditor({ folder }: { folder: string }) {
           </header>
 
           <div className="flex min-h-0 flex-1">
-            <aside className="scroll-slim w-56 shrink-0 overflow-y-auto border-r border-line p-2">
+            <aside
+              className="scroll-slim w-56 shrink-0 overflow-y-auto border-r border-line p-2"
+              data-testid="dev-file-tree-panel"
+              onContextMenu={openTreeMenu}
+            >
               {filesQuery.isLoading ? (
                 <SkeletonRows rows={5} />
               ) : filesQuery.error ? (
@@ -382,8 +734,92 @@ function ModDevEditor({ folder }: { folder: string }) {
           </div>
         </div>
       </div>
+
+      {treeMenu ? (
+        <div
+          ref={menuRef}
+          role="menu"
+          tabIndex={-1}
+          data-testid="dev-file-tree-menu"
+          style={{ left: treeMenu.x, top: treeMenu.y }}
+          className="overlay-glass fixed z-50 min-w-[180px] overflow-hidden rounded-lg p-1 outline-none"
+        >
+          {addableTemplates.map((entry, index) => (
+            <button
+              key={entry.template.id}
+              type="button"
+              role="menuitem"
+              data-testid="dev-tree-menu-item"
+              data-template-id={entry.template.id}
+              onMouseEnter={() => setMenuIndex(index)}
+              onClick={() => chooseTemplate(entry.template)}
+              className={cn(
+                'block w-full rounded-md px-3 py-1.5 text-left text-sm text-ink transition-colors',
+                index === menuIndex ? 'bg-hover' : 'hover:bg-hover',
+              )}
+            >
+              {entry.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      <Dialog
+        open={nameDialog !== null}
+        onClose={() => {
+          if (!addTemplate.isPending) setNameDialog(null)
+        }}
+        title="添加模板"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => setNameDialog(null)}
+              disabled={addTemplate.isPending}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              loading={addTemplate.isPending}
+              onClick={submitTemplateName}
+              data-testid="dev-add-template-confirm"
+            >
+              确认
+            </Button>
+          </>
+        }
+      >
+        {nameDialog ? (
+          <Field label={nameDialog.label} htmlFor="dev-add-template-name" error={nameDialog.error}>
+            <TextInput
+              id="dev-add-template-name"
+              value={nameDialog.name}
+              autoFocus
+              onChange={(event) =>
+                setNameDialog({ ...nameDialog, name: event.target.value, error: null })
+              }
+            />
+          </Field>
+        ) : null}
+      </Dialog>
     </div>
   )
+}
+
+function templateNameLabel(templateId: string): string {
+  switch (templateId) {
+    case 'prefab':
+      return 'Prefab 名称'
+    case 'component':
+      return 'Component 名称'
+    case 'widget':
+      return 'Widget 名称'
+    case 'character':
+      return '角色名'
+    default:
+      return '名称'
+  }
 }
 
 function FileTreeRow({

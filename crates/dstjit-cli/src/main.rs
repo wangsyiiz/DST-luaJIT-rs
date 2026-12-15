@@ -56,7 +56,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ModCmd,
     },
-    /// 本地模组开发：new / update / list / apply / files / read / write（工程在 dev_mods/，与 mods/ 隔离）
+    /// 本地模组开发：new / templates / add / update / list / apply / files / read / write（工程在 dev_mods/，与 mods/ 隔离）
     Dev {
         #[command(subcommand)]
         cmd: DevCmd,
@@ -417,6 +417,10 @@ struct ModCheckUpdatesArgs {
 enum DevCmd {
     /// 在 <server>/dev_mods/<folder>/ 生成最小工程骨架
     New(DevNewArgs),
+    /// 列出可用模板（blank / prefab / hook / recipe / worldgen / ui / server / character / component / widget）
+    Templates(DevTemplatesArgs),
+    /// 向已有工程追加模板文件或示例代码块
+    Add(DevAddArgs),
     /// 更新 <server>/dev_mods/<folder>/modinfo.lua 的顶层字段
     Update(DevUpdateArgs),
     /// 列出 <server>/dev_mods/*/ 开发工程
@@ -438,6 +442,18 @@ struct DevNewArgs {
     /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
     #[arg(long)]
     dir: Option<PathBuf>,
+    /// 模板（缺省 blank）
+    #[arg(long, default_value = "blank")]
+    template: String,
+    /// prefab 模板的 prefab 名（缺省同 folder）
+    #[arg(long = "prefab-name")]
+    prefab_name: Option<String>,
+    /// ui 模板的 widget 名（缺省 <folder>_widget）
+    #[arg(long = "widget-name")]
+    widget_name: Option<String>,
+    /// character 模板的角色名（缺省同 folder）
+    #[arg(long = "char-name")]
+    char_name: Option<String>,
     /// 模组显示名称
     #[arg(long)]
     name: Option<String>,
@@ -456,6 +472,33 @@ struct DevNewArgs {
     /// 所有客户端必需（默认；client_only_mod=false, all_clients_require_mod=true）
     #[arg(long, conflicts_with = "server_only")]
     all_clients: bool,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct DevTemplatesArgs {
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct DevAddArgs {
+    /// 工程文件夹名
+    folder: String,
+    /// 模板：prefab / component / widget / character / worldgen / recipe / hook / server
+    template: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// 追加的文件/模板名（缺省同 folder；widget 缺省 <folder>_widget）
+    #[arg(long)]
+    name: Option<String>,
     /// 输出 JSON
     #[arg(long)]
     json: bool,
@@ -793,6 +836,13 @@ fn command_aliases(key: &str) -> &'static [(char, &'static str)] {
         "dev new" => &[
             ('d', "--dir"),
             ('n', "--name"),
+            ('t', "--template"),
+            ('j', "--json"),
+        ],
+        "dev templates" => &[('d', "--dir"), ('j', "--json")],
+        "dev add" => &[
+            ('d', "--dir"),
+            ('n', "--name"),
             ('j', "--json"),
         ],
         "dev update" => &[('d', "--dir"), ('j', "--json")],
@@ -865,11 +915,26 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             DevCmd::New(args) => dev::run_new(dev::NewOptions {
                 folder: args.folder,
                 dir: args.dir,
+                template: args.template,
+                prefab_name: args.prefab_name,
+                widget_name: args.widget_name,
+                char_name: args.char_name,
                 name: args.name,
                 description: args.description,
                 author: args.author,
                 version: args.version,
                 server_only: args.server_only && !args.all_clients,
+                json: args.json,
+            }),
+            DevCmd::Templates(args) => dev::run_templates(dev::TemplatesOptions {
+                dir: args.dir,
+                json: args.json,
+            }),
+            DevCmd::Add(args) => dev::run_add(dev::AddOptions {
+                folder: args.folder,
+                template: args.template,
+                dir: args.dir,
+                name: args.name,
                 json: args.json,
             }),
             DevCmd::Update(args) => dev::run_update(dev::UpdateOptions {

@@ -7,12 +7,14 @@ use crate::serve::cli;
 use crate::serve::cli::CliRun;
 use crate::serve::error::ApiError;
 use crate::serve::state::AppState;
+use crate::dev::{ADD_TEMPLATES, CREATE_TEMPLATES};
 
 const MAX_NAME_CHARS: usize = 128;
 const MAX_DESCRIPTION_CHARS: usize = 1024;
 const MAX_AUTHOR_CHARS: usize = 128;
 const MAX_VERSION_CHARS: usize = 32;
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
+const MAX_TEMPLATE_NAME_CHARS: usize = 64;
 
 fn validate_folder(folder: &str) -> Result<(), ApiError> {
     let valid = !folder.is_empty()
@@ -43,6 +45,20 @@ fn validate_rel_path(path: &str) -> Result<(), ApiError> {
         if segment.is_empty() || segment == "." || segment == ".." {
             return Err(ApiError::bad_request("path 不能包含 .、.. 或空段"));
         }
+    }
+    Ok(())
+}
+
+fn validate_template_name(key: &str, value: &str) -> Result<(), ApiError> {
+    let valid = !value.is_empty()
+        && value.chars().count() <= MAX_TEMPLATE_NAME_CHARS
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !valid {
+        return Err(ApiError::bad_request(format!(
+            "{key} 必须匹配 [A-Za-z0-9_-]{{1,{MAX_TEMPLATE_NAME_CHARS}}}"
+        )));
     }
     Ok(())
 }
@@ -112,6 +128,57 @@ fn patch_text(body: &Value, key: &str, max: usize) -> Result<Option<String>, Api
     }
 }
 
+fn optional_template_name(body: &Value, keys: &[&str]) -> Result<Option<String>, ApiError> {
+    for key in keys {
+        match body.get(*key) {
+            None | Some(Value::Null) => continue,
+            Some(Value::String(text)) => {
+                if text.trim().is_empty() {
+                    continue;
+                }
+                validate_template_name(key, text)?;
+                return Ok(Some(text.clone()));
+            }
+            Some(_) => {
+                return Err(ApiError::bad_request(format!("{key} 必须是字符串")));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn requested_create_template(body: &Value) -> Result<&'static str, ApiError> {
+    match body.get("template") {
+        None | Some(Value::Null) => Ok("blank"),
+        Some(Value::String(raw)) if raw.is_empty() => Ok("blank"),
+        Some(Value::String(raw)) => CREATE_TEMPLATES
+            .iter()
+            .find(|id| **id == raw.as_str())
+            .copied()
+            .ok_or_else(|| {
+                ApiError::bad_request(format!(
+                    "未知模板: {raw}（可选 {}）",
+                    CREATE_TEMPLATES.join(" / ")
+                ))
+            }),
+        Some(_) => Err(ApiError::bad_request("template 必须是字符串")),
+    }
+}
+
+fn requested_add_template(body: &Value) -> Result<String, ApiError> {
+    let raw = body
+        .get("template")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request("缺少 template（字符串）"))?;
+    if !ADD_TEMPLATES.contains(&raw) {
+        return Err(ApiError::bad_request(format!(
+            "模板 {raw} 不支持 dev add（可选 {}）",
+            ADD_TEMPLATES.join(" / ")
+        )));
+    }
+    Ok(raw.to_string())
+}
+
 pub fn list(state: &AppState) -> Result<Value, ApiError> {
     let args = vec![
         "dev".to_string(),
@@ -133,6 +200,27 @@ pub fn list(state: &AppState) -> Result<Value, ApiError> {
     Ok(value)
 }
 
+pub fn templates(state: &AppState) -> Result<Value, ApiError> {
+    let args = vec![
+        "dev".to_string(),
+        "templates".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+        "--json".to_string(),
+    ];
+    let run = cli::run(&args, None)?;
+    if !run.success {
+        return Err(cli_failure(run, "dstjit dev templates"));
+    }
+    let value = run.json()?;
+    if value.get("templates").and_then(Value::as_array).is_none() {
+        return Err(ApiError::internal(
+            "dstjit dev templates --json 缺少 templates 数组",
+        ));
+    }
+    Ok(value)
+}
+
 pub fn create(state: &AppState, body: &Value) -> Result<(StatusCode, Value), ApiError> {
     if !body.is_object() {
         return Err(ApiError::bad_request("请求体必须是 JSON 对象"));
@@ -147,6 +235,10 @@ pub fn create(state: &AppState, body: &Value) -> Result<(StatusCode, Value), Api
     let author = optional_text(body, "author", MAX_AUTHOR_CHARS)?;
     let version = optional_text(body, "version", MAX_VERSION_CHARS)?;
     let kind = requested_type(body)?;
+    let template = requested_create_template(body)?;
+    let prefab_name = optional_template_name(body, &["prefabName", "prefab_name"])?;
+    let widget_name = optional_template_name(body, &["widgetName", "widget_name"])?;
+    let char_name = optional_template_name(body, &["charName", "char_name"])?;
 
     let mut args = vec![
         "dev".to_string(),
@@ -160,6 +252,17 @@ pub fn create(state: &AppState, body: &Value) -> Result<(StatusCode, Value), Api
         ("--description", description),
         ("--author", author),
         ("--version", version),
+    ] {
+        if let Some(value) = value {
+            args.push(format!("{flag}={value}"));
+        }
+    }
+    args.push("--template".to_string());
+    args.push(template.to_string());
+    for (flag, value) in [
+        ("--prefab-name", prefab_name),
+        ("--widget-name", widget_name),
+        ("--char-name", char_name),
     ] {
         if let Some(value) = value {
             args.push(format!("{flag}={value}"));
@@ -201,6 +304,42 @@ pub fn create(state: &AppState, body: &Value) -> Result<(StatusCode, Value), Api
         return Err(ApiError::internal("dstjit dev new --json 缺少 folder"));
     }
     Ok((StatusCode::CREATED, value))
+}
+
+pub fn add_template(
+    state: &AppState,
+    folder: &str,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    validate_folder(folder)?;
+    if !body.is_object() {
+        return Err(ApiError::bad_request("请求体必须是 JSON 对象"));
+    }
+    let template = requested_add_template(body)?;
+    let name = optional_template_name(body, &["name"])?;
+    let mut args = vec![
+        "dev".to_string(),
+        "add".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+        "--json".to_string(),
+    ];
+    if let Some(name) = &name {
+        args.push(format!("--name={name}"));
+    }
+    args.push("--".to_string());
+    args.push(folder.to_string());
+    args.push(template);
+
+    let run = cli::run(&args, None)?;
+    if !run.success {
+        return Err(cli_failure(run, "dstjit dev add"));
+    }
+    let value = run.json()?;
+    if value.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(ApiError::internal("dstjit dev add --json 缺少 ok=true"));
+    }
+    Ok(value)
 }
 
 pub fn update(state: &AppState, folder: &str, body: &Value) -> Result<Value, ApiError> {
@@ -274,6 +413,8 @@ fn cli_failure(run: CliRun, action: &str) -> ApiError {
     if run.code == Some(2) {
         return if message.contains("不存在") {
             ApiError::not_found(message)
+        } else if message.contains("已存在") {
+            ApiError::conflict(message)
         } else {
             ApiError::bad_request(message)
         };
@@ -426,5 +567,49 @@ mod tests {
         for bad in ["", "../x", "/etc/passwd", "a/../../b", "a//b", "./x", "a\0b"] {
             assert!(validate_rel_path(bad).is_err(), "should reject {bad:?}");
         }
+    }
+
+    #[test]
+    fn template_validation_accepts_known_ids_and_names() {
+        assert_eq!(requested_create_template(&json!({})).unwrap(), "blank");
+        assert_eq!(
+            requested_create_template(&json!({"template": "prefab"})).unwrap(),
+            "prefab"
+        );
+        assert!(requested_create_template(&json!({"template": "component"})).is_err());
+        assert!(requested_create_template(&json!({"template": "bogus"})).is_err());
+        assert!(requested_create_template(&json!({"template": 1})).is_err());
+
+        assert_eq!(
+            requested_add_template(&json!({"template": "component"})).unwrap(),
+            "component"
+        );
+        assert!(requested_add_template(&json!({})).is_err());
+        assert!(requested_add_template(&json!({"template": "blank"})).is_err());
+        assert!(requested_add_template(&json!({"template": "bogus"})).is_err());
+
+        assert_eq!(
+            optional_template_name(&json!({"prefabName": "sword"}), &["prefabName", "prefab_name"])
+                .unwrap(),
+            Some("sword".to_string())
+        );
+        assert_eq!(
+            optional_template_name(&json!({"prefab_name": "sword"}), &["prefabName", "prefab_name"])
+                .unwrap(),
+            Some("sword".to_string())
+        );
+        assert_eq!(
+            optional_template_name(&json!({"widgetName": "  "}), &["widgetName"]).unwrap(),
+            None
+        );
+        assert!(optional_template_name(&json!({"charName": "bad/name"}), &["charName"]).is_err());
+        assert!(
+            optional_template_name(
+                &json!({"charName": "x".repeat(65)}),
+                &["charName"]
+            )
+            .is_err()
+        );
+        assert!(optional_template_name(&json!({"charName": 3}), &["charName"]).is_err());
     }
 }

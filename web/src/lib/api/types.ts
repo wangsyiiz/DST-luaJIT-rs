@@ -402,6 +402,19 @@ export type DevProjectsResponse = {
   projects: DevProject[]
 }
 
+export type DevTemplate = {
+  id: string
+  title: string
+  files: string[]
+  addable: boolean
+  creatable?: boolean
+  fields: string[]
+}
+
+export type DevTemplatesResponse = {
+  templates: DevTemplate[]
+}
+
 export type DevProjectType = 'all_clients' | 'server_only'
 
 export type DevProjectCreateRequest = {
@@ -411,6 +424,10 @@ export type DevProjectCreateRequest = {
   author?: string
   version?: string
   type: DevProjectType
+  template?: string
+  prefabName?: string
+  widgetName?: string
+  charName?: string
 }
 
 export type DevProjectCreateResponse = {
@@ -437,6 +454,22 @@ export type DevProjectUpdateRequest = {
 
 export type DevProjectUpdateResponse = DevProject & {
   ok: boolean
+}
+
+export type DevAddTemplateRequest = {
+  template: string
+  name?: string
+}
+
+export type DevAddTemplateResponse = {
+  ok: boolean
+  folder: string
+  template: string
+  name?: string
+  path: string
+  files: string[]
+  open?: string
+  modmain_updated?: boolean
 }
 
 export type DevFileEntry = {
