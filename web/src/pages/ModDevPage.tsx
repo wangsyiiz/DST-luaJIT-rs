@@ -100,11 +100,20 @@ export function ModDevPage() {
             className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
           >
             {projects.length === 0 ? (
-              <EmptyState
-                className="col-span-full"
-                icon={<DevIcon size={40} />}
-                title="还没有模组工程"
-              />
+              <div className="col-span-full flex flex-col items-center gap-3">
+                <EmptyState
+                  className="w-full"
+                  icon={<DevIcon size={40} />}
+                  title="还没有模组工程"
+                />
+                <Button
+                  variant="primary"
+                  icon={<PlusIcon size={14} />}
+                  onClick={openCreate}
+                >
+                  创建模组
+                </Button>
+              </div>
             ) : (
               projects.map((project, index) => (
                 <ProjectCard key={project.folder} project={project} index={index} />
@@ -118,6 +127,7 @@ export function ModDevPage() {
         open={open}
         onClose={closeCreate}
         title="创建模组"
+        size="wide"
         footer={
           <>
             <Button variant="ghost" onClick={closeCreate} disabled={create.isPending}>
