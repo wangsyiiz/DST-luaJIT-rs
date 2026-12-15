@@ -121,30 +121,46 @@ dstjit mod search test --dir /srv/dst --json
 ```text
 docker/Dockerfile
 docker/build.sh
+docker-compose.yml
+.dockerignore
+.github/workflows/docker.yml
 docs/16-docker.md
 ```
 
-构建上下文是仓库根目录（builder 需要 `crates/` 与 `Cargo.lock`）：
+构建上下文是仓库根目录（web-builder 需要 `web/`，builder 需要 `crates/` 与 `Cargo.lock`）：
 
 ```sh
 sh docker/build.sh
-# 等价：docker build -t dstjit:local -f docker/Dockerfile .
+# 可设 DSTJIT_IMAGE / DSTJIT_VERSION / DSTJIT_GIT_COMMIT；脚本会传入
+# --build-arg DSTJIT_VERSION / DSTJIT_GIT_COMMIT。
 ```
 
 镜像要点：
 
-- builder：`rust:1-bookworm`，`cargo build --release -p dstjit-cli --bin dstjit`。
-- runner：`debian:bookworm-slim` + `lib32gcc-s1 lib32stdc++6 libstdc++6 ca-certificates
-  curl tar xz-utils`；steamcmd 装到 `/opt/steamcmd` 并软链 `/usr/local/bin/steamcmd`。
-- `ENTRYPOINT ["/usr/local/bin/dstjit"]`，`CMD ["--help"]`。
+- all-in-one 运行时：SteamCMD、DST 专服（app 343050，`/server`）、`dstjit` CLI、JIT 产物与
+  签名/参考/线索输入、Web 前端 dist 都随镜像携带。
+- `web-builder`：`node:22-bookworm-slim`，`npm ci && npm run build` → `/src/web/dist`。
+- `builder`：`rust:1-bookworm`，执行 `tools/fetch-vendor.sh`、`tools/build-ref.sh`、
+  `tools/build-luajit.sh --with-patches p1a,p4,p6a`，再
+  `cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim`。
+- runner：`debian:bookworm-slim` + `lib32gcc-s1 lib32stdc++6 libc6-i386 libstdc++6
+  libcurl3-gnutls ca-certificates curl tar xz-utils`；steamcmd 装到 `/opt/steamcmd` 并软链
+  `/usr/local/bin/steamcmd`；以 `steam` 用户安装专服并执行
+  `dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm jit`。
+- `ENTRYPOINT ["/usr/local/bin/dstjit"]`，默认 `CMD` 为
+  `serve --dir /server --lan --mcp --static-dir /usr/local/share/dstjit/web --saves-root /home/steam/.klei/DoNotStarveTogether`。
 - 非 root 用户 `steam`（uid/gid 1000），`HOME=/home/steam`。
-- 卷：`/server`、`/home/steam/.steam`、`/config`。
-- 基线签名：`/usr/local/lib/dstjit/release/signatures_server.json`。
-- 镜像不含游戏本体与存档，不做 HEALTHCHECK，不自我更新；只支持 `linux/amd64`。
+- 端口：`8087/tcp`、`10999/udp`、`10998/udp`。
+- compose 命名卷：`dstjit-server:/server`、`dstjit-saves:/home/steam/.klei`、
+  `dstjit-steam:/home/steam/.steam`；`/server/mods` 与 `/server/ugc_mods` 位于 `/server` 卷内。
+  Dockerfile 不声明 `/server` VOLUME，避免一次性 CLI 复制游戏目录。
+- GHCR：`.github/workflows/docker.yml` 在 tag push 或 workflow_dispatch 时构建
+  `linux/amd64` 镜像并推送 `ghcr.io/wangsyiiz/dst-luajit-rs:<tag>` 与 `:latest`，
+  随后 `smoke` job 拉取并冒烟（CLI、install 产物、`serve` 的 `/api/health` 与 `/`）。
+- 构建期不执行 `dstjit sign`；签名由运行时按需处理。只支持 `linux/amd64`。
 
-本机验证：安装了 docker CLI（29.9.2），但 docker daemon socket 不可用
-（`/var/run/docker.sock` 不存在 / permission denied），因此**未真 build**；
-Dockerfile 与 build.sh 已按上述上下文写成，可评读。
+本机无可用 Docker daemon，本次只做静态检查（`docker compose config` 等）；镜像构建、
+推送与容器冒烟由 GitHub Actions 执行。
 
 ## 4. 验收结果
 

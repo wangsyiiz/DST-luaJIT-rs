@@ -1,0 +1,10 @@
+.git
+target/
+web/node_modules/
+web/dist/
+vendor/
+build/
+dist-release/
+artifacts/*.so
+artifacts/dstjit14/
+*.log
