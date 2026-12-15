@@ -345,6 +345,7 @@ dependencies = [
  "dstjit-sig",
  "dstjit-vm",
  "env_logger",
+ "futures-core",
  "libc",
  "log",
  "png",
