@@ -327,7 +327,7 @@ steamcmd 原始输出全文进日志（`steamcmd:` 前缀）。日志不轮转�
         与 cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim；
         运行层用 debian:bookworm-slim，装 SteamCMD 32 位依赖（lib32gcc-s1 lib32stdc++6
         libc6-i386）与 DST 64 位依赖（libstdc++6 libcurl3-gnutls ca-certificates curl tar xz-utils）。
-steamcmd：安装到 /opt/steamcmd，软链 /usr/local/bin/steamcmd；下载包校验 SHA256。
+steamcmd：安装到 /opt/steamcmd，包装脚本 /usr/local/bin/steamcmd（exec /opt/steamcmd/steamcmd.sh "$@"）；下载包校验 SHA256。
 DST 专服：构建期以 steam 用户执行 app_update 343050 validate 到 /server。
 dstjit：/usr/local/bin/dstjit；JIT 产物、签名与参考/线索输入在 /usr/local/lib/dstjit/release/。
 前端：/usr/local/share/dstjit/web。

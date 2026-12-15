@@ -144,8 +144,8 @@ sh docker/build.sh
   `tools/build-luajit.sh --with-patches p1a,p4,p6a`，再
   `cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim`。
 - runner：`debian:bookworm-slim` + `lib32gcc-s1 lib32stdc++6 libc6-i386 libstdc++6
-  libcurl3-gnutls ca-certificates curl tar xz-utils`；steamcmd 装到 `/opt/steamcmd` 并软链
-  `/usr/local/bin/steamcmd`；以 `steam` 用户安装专服并执行
+  libcurl3-gnutls ca-certificates curl tar xz-utils`；steamcmd 装到 `/opt/steamcmd` 并生成
+  包装脚本 `/usr/local/bin/steamcmd`（`exec /opt/steamcmd/steamcmd.sh "$@"`）；以 `steam` 用户安装专服并执行
   `dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm jit`。
 - `ENTRYPOINT ["/usr/local/bin/dstjit"]`，默认 `CMD` 为
   `serve --dir /server --lan --mcp --static-dir /usr/local/share/dstjit/web --saves-root /home/steam/.klei/DoNotStarveTogether`。
