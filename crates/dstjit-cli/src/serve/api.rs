@@ -13,8 +13,8 @@ use crate::serve::error::ApiError;
 use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
 use crate::serve::{
-    config_api, connect, console, install, items, mod_icons, mod_options, modqueue, mods, players,
-    mod_updates, plugins, save_config, saves, scheduler, static_files, system, upload,
+    config_api, connect, console, dev, install, items, mod_icons, mod_options, modqueue, mods,
+    mod_updates, players, plugins, save_config, saves, scheduler, static_files, system, upload,
 };
 
 pub fn router() -> StateRouter {
@@ -76,6 +76,10 @@ pub fn router() -> StateRouter {
         )
         .route("/api/schedules/{id}/run", post(run_schedule))
         .route("/api/plugins", get(list_plugins))
+        .route(
+            "/api/dev/projects",
+            get(list_dev_projects).post(create_dev_project),
+        )
         .route("/", get(static_files::index))
         .fallback(static_files::fallback)
 }
@@ -283,6 +287,18 @@ async fn mod_icon(
 
 async fn list_plugins() -> Json<Value> {
     Json(json!({ "plugins": plugins::names() }))
+}
+
+async fn list_dev_projects(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(dev::list(&state)?))
+}
+
+async fn create_dev_project(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let (status, value) = dev::create(&state, &body)?;
+    Ok((status, Json(value)))
 }
 
 async fn list_saves(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {

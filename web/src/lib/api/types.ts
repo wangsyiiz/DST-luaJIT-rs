@@ -384,6 +384,49 @@ export type PluginsResponse = {
   plugins: string[]
 }
 
+export type DevProject = {
+  folder: string
+  path: string
+  name: string
+  description: string
+  author: string
+  version: string
+  api_version: number | string | null
+  client_only_mod: boolean
+  all_clients_require_mod: boolean
+  valid: boolean
+  errors: string[]
+}
+
+export type DevProjectsResponse = {
+  projects: DevProject[]
+}
+
+export type DevProjectType = 'all_clients' | 'server_only'
+
+export type DevProjectCreateRequest = {
+  folder: string
+  name?: string
+  description?: string
+  author?: string
+  version?: string
+  type: DevProjectType
+}
+
+export type DevProjectCreateResponse = {
+  ok: boolean
+  folder: string
+  path: string
+  files: string[]
+  name?: string
+  description?: string
+  author?: string
+  version?: string
+  api_version?: number
+  client_only_mod?: boolean
+  all_clients_require_mod?: boolean
+}
+
 export type Player = {
   shard: string
   userid: string

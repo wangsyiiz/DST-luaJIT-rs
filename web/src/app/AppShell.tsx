@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import {
   ArchiveIcon,
   ClockIcon,
+  DevIcon,
   LogoMark,
   MonitorIcon,
   PlugIcon,
@@ -19,6 +20,7 @@ import { useEffects } from './effects'
 const NAV = [
   { to: '/', label: '监控', icon: MonitorIcon, end: true },
   { to: '/mods', label: '模组', icon: PuzzleIcon },
+  { to: '/dev', label: '模组开发', icon: DevIcon },
   { to: '/saves', label: '存档', icon: ArchiveIcon },
   { to: '/schedules', label: '定时任务', icon: ClockIcon },
   { to: '/plugins', label: '插件', icon: PlugIcon },

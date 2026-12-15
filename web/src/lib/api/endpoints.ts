@@ -8,6 +8,9 @@ import type {
   ConsoleShardsResponse,
   ConnectResponse,
   DeleteModResponse,
+  DevProjectCreateRequest,
+  DevProjectCreateResponse,
+  DevProjectsResponse,
   DoctorResponse,
   HealthResponse,
   ItemsResponse,
@@ -254,6 +257,14 @@ export const api = {
 
   plugins(signal?: AbortSignal) {
     return request<PluginsResponse>('GET', '/api/plugins', { signal })
+  },
+
+  devProjects(signal?: AbortSignal) {
+    return request<DevProjectsResponse>('GET', '/api/dev/projects', { signal })
+  },
+
+  createDevProject(body: DevProjectCreateRequest) {
+    return request<DevProjectCreateResponse>('POST', '/api/dev/projects', { body })
   },
 
   players(signal?: AbortSignal) {
