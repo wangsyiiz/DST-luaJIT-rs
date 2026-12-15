@@ -583,6 +583,59 @@ pub fn write(state: &AppState, folder: &str, body: &Value) -> Result<Value, ApiE
     Ok(value)
 }
 
+/// `dstjit dev apply <folder>`：把开发工程同步到 `mods/`，可选合并 modoverrides。
+pub fn apply(state: &AppState, body: &Value) -> Result<Value, ApiError> {
+    if !body.is_object() {
+        return Err(ApiError::bad_request("请求体必须是 JSON 对象"));
+    }
+    let folder = body
+        .get("folder")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request("缺少 folder（字符串）"))?;
+    validate_folder(folder)?;
+    let cluster = match body
+        .get("cluster")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        Some(name) => Some(state.resolve_cluster(Some(name))?),
+        None => None,
+    };
+    let shard = body
+        .get("shard")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let mut args = vec![
+        "dev".to_string(),
+        "apply".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+        "--json".to_string(),
+    ];
+    if let Some(cluster) = &cluster {
+        args.push("--cluster".to_string());
+        args.push(cluster.root.to_string_lossy().into_owned());
+    }
+    if let Some(shard) = shard {
+        args.push("--shard".to_string());
+        args.push(shard.to_string());
+    }
+    args.push("--".to_string());
+    args.push(folder.to_string());
+
+    let run = cli::run(&args, None)?;
+    if !run.success {
+        return Err(cli_failure(run, "dstjit dev apply"));
+    }
+    let value = run.json()?;
+    if value.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(ApiError::internal("dstjit dev apply --json 缺少 ok=true"));
+    }
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

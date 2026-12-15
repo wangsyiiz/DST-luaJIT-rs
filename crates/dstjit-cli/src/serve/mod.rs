@@ -15,6 +15,7 @@ mod files;
 mod ini;
 mod install;
 mod items;
+mod mcp;
 mod metrics;
 mod mod_icons;
 mod mod_meta;
@@ -38,7 +39,7 @@ mod upload;
 #[allow(unused_imports)]
 pub use plugins::{ConsolePlugin, register_plugin};
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,6 +54,10 @@ const DEFAULT_HISTORY: usize = 600;
 pub struct ServeOptions {
     pub dir: PathBuf,
     pub bind: Option<String>,
+    /// 覆盖监听 host 为 `0.0.0.0`（端口沿用 `--bind` 或 8087）。
+    pub lan: bool,
+    /// 是否启用内置 MCP 服务（`/mcp`，缺省关闭）。
+    pub mcp: bool,
     pub static_dir: Option<PathBuf>,
     pub saves_root: Option<PathBuf>,
     pub advertise_ip: Option<String>,
@@ -74,7 +79,7 @@ pub fn run(opts: ServeOptions) -> Result<(), CliError> {
 
 async fn serve(opts: ServeOptions) -> Result<(), CliError> {
     let raw_bind = opts.bind.unwrap_or_else(|| DEFAULT_BIND.to_string());
-    let addr = parse_bind(&raw_bind)?;
+    let addr = resolve_bind(&raw_bind, opts.lan)?;
     if !addr.ip().is_loopback() {
         process::warn_line(&format!(
             "serve: 绑定非回环地址 {addr}（无登录，局域网内任何人都能控制专服）"
@@ -118,7 +123,7 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
     scheduler.spawn_loop(state.clone());
     state.queue.spawn_loop();
 
-    let mut router = api::router();
+    let mut router = api::router(opts.mcp);
     plugins::apply(&mut router);
     let app = router.with_state(state.clone());
 
@@ -150,6 +155,15 @@ fn parse_bind(raw: &str) -> Result<SocketAddr, CliError> {
     )))
 }
 
+/// `--lan` 只覆盖 host 为 `0.0.0.0`，端口继续取自 `--bind`（缺省 8087）。
+fn resolve_bind(raw: &str, lan: bool) -> Result<SocketAddr, CliError> {
+    let mut addr = parse_bind(raw)?;
+    if lan {
+        addr.set_ip(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    }
+    Ok(addr)
+}
+
 async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -172,4 +186,30 @@ async fn shutdown_signal() {
     }
     // graceful shutdown 之后 stop 需要一点时间，先让 axum 停止接收。
     tokio::time::sleep(Duration::from_millis(10)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_bind;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn resolve_bind_respects_lan_and_keeps_port() {
+        assert_eq!(
+            resolve_bind("127.0.0.1:18098", false).unwrap(),
+            "127.0.0.1:18098".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolve_bind("127.0.0.1:18099", true).unwrap(),
+            "0.0.0.0:18099".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolve_bind("127.0.0.1", true).unwrap(),
+            "0.0.0.0:8087".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolve_bind("0.0.0.0:9000", false).unwrap(),
+            "0.0.0.0:9000".parse::<SocketAddr>().unwrap()
+        );
+    }
 }

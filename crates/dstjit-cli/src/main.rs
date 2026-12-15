@@ -130,6 +130,12 @@ enum Cmd {
         /// 监听地址（缺省 127.0.0.1:8087；对外需显式 0.0.0.0:...）
         #[arg(long)]
         bind: Option<String>,
+        /// 监听局域网（host 改为 0.0.0.0，端口沿用 --bind 或 8087）
+        #[arg(long)]
+        lan: bool,
+        /// 启用内置 MCP 服务（/mcp，缺省关闭）
+        #[arg(long)]
+        mcp: bool,
         /// 前端 dist 目录
         #[arg(long = "static-dir")]
         static_dir: Option<PathBuf>,
@@ -1051,6 +1057,8 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         Cmd::Serve {
             dir,
             bind,
+            lan,
+            mcp,
             static_dir,
             saves_root,
             advertise_ip,
@@ -1061,6 +1069,8 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         } => serve::run(serve::ServeOptions {
             dir,
             bind,
+            lan,
+            mcp,
             static_dir,
             saves_root,
             advertise_ip,
