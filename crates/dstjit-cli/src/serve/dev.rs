@@ -1,0 +1,179 @@
+//! 模组开发 API：只做输入校验与 `dstjit dev` 子进程封装，不直接写文件。
+
+use axum::http::StatusCode;
+use serde_json::Value;
+
+use crate::serve::cli;
+use crate::serve::error::ApiError;
+use crate::serve::state::AppState;
+
+const MAX_NAME_CHARS: usize = 128;
+const MAX_DESCRIPTION_CHARS: usize = 1024;
+const MAX_AUTHOR_CHARS: usize = 128;
+const MAX_VERSION_CHARS: usize = 32;
+
+fn validate_folder(folder: &str) -> Result<(), ApiError> {
+    let valid = !folder.is_empty()
+        && folder.chars().count() <= 64
+        && folder
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !valid {
+        return Err(ApiError::bad_request("folder 必须匹配 [A-Za-z0-9_-]{1,64}"));
+    }
+    if folder.starts_with("workshop-") {
+        return Err(ApiError::bad_request("folder 不能以 workshop- 开头"));
+    }
+    Ok(())
+}
+
+fn optional_text(body: &Value, key: &str, max: usize) -> Result<Option<String>, ApiError> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            if text.chars().count() > max {
+                return Err(ApiError::bad_request(format!(
+                    "{key} 长度不能超过 {max} 个字符"
+                )));
+            }
+            if text.trim().is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(text.clone()))
+            }
+        }
+        Some(_) => Err(ApiError::bad_request(format!("{key} 必须是字符串"))),
+    }
+}
+
+fn requested_type(body: &Value) -> Result<&'static str, ApiError> {
+    match body.get("type") {
+        None | Some(Value::Null) => Ok("all_clients"),
+        Some(Value::String(raw)) => match raw.as_str() {
+            "all_clients" | "all-clients" | "all" => Ok("all_clients"),
+            "server_only" | "server-only" | "server" => Ok("server_only"),
+            other => Err(ApiError::bad_request(format!(
+                "未知 type: {other}（可选 all_clients / server_only）"
+            ))),
+        },
+        Some(_) => Err(ApiError::bad_request("type 必须是字符串")),
+    }
+}
+
+pub fn list(state: &AppState) -> Result<Value, ApiError> {
+    let args = vec![
+        "dev".to_string(),
+        "list".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+        "--json".to_string(),
+    ];
+    let run = cli::run(&args, None)?;
+    if !run.success {
+        return Err(run.failure("dstjit dev list"));
+    }
+    let value = run.json()?;
+    if value.get("projects").and_then(Value::as_array).is_none() {
+        return Err(ApiError::internal(
+            "dstjit dev list --json 缺少 projects 数组",
+        ));
+    }
+    Ok(value)
+}
+
+pub fn create(state: &AppState, body: &Value) -> Result<(StatusCode, Value), ApiError> {
+    if !body.is_object() {
+        return Err(ApiError::bad_request("请求体必须是 JSON 对象"));
+    }
+    let folder = body
+        .get("folder")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request("缺少 folder（字符串）"))?;
+    validate_folder(folder)?;
+    let name = optional_text(body, "name", MAX_NAME_CHARS)?;
+    let description = optional_text(body, "description", MAX_DESCRIPTION_CHARS)?;
+    let author = optional_text(body, "author", MAX_AUTHOR_CHARS)?;
+    let version = optional_text(body, "version", MAX_VERSION_CHARS)?;
+    let kind = requested_type(body)?;
+
+    let mut args = vec![
+        "dev".to_string(),
+        "new".to_string(),
+        "--dir".to_string(),
+        state.dir.to_string_lossy().into_owned(),
+        "--json".to_string(),
+    ];
+    for (flag, value) in [
+        ("--name", name),
+        ("--description", description),
+        ("--author", author),
+        ("--version", version),
+    ] {
+        if let Some(value) = value {
+            args.push(format!("{flag}={value}"));
+        }
+    }
+    if kind == "server_only" {
+        args.push("--server-only".to_string());
+    } else {
+        args.push("--all-clients".to_string());
+    }
+    args.push("--".to_string());
+    args.push(folder.to_string());
+
+    let run = cli::run(&args, None)?;
+    if !run.success {
+        let tail = run.stderr_tail();
+        let message = if tail.is_empty() {
+            format!("dstjit dev new 退出码 {:?}", run.code)
+        } else {
+            tail
+        };
+        let message = message
+            .strip_prefix("dstjit:")
+            .map(str::trim_start)
+            .unwrap_or(message.as_str())
+            .to_string();
+        return if run.code == Some(2) {
+            if message.contains("已存在") {
+                Err(ApiError::conflict(message))
+            } else {
+                Err(ApiError::bad_request(message))
+            }
+        } else {
+            Err(ApiError::internal(format!("dstjit dev new 失败: {message}")))
+        };
+    }
+    let value = run.json()?;
+    if value.get("folder").and_then(Value::as_str).is_none() {
+        return Err(ApiError::internal("dstjit dev new --json 缺少 folder"));
+    }
+    Ok((StatusCode::CREATED, value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn folder_validation_rejects_bad_names() {
+        assert!(validate_folder("my_mod-1").is_ok());
+        assert!(validate_folder("").is_err());
+        assert!(validate_folder("a/b").is_err());
+        assert!(validate_folder("..").is_err());
+        assert!(validate_folder("workshop-123").is_err());
+        assert!(validate_folder(&"x".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn optional_text_enforces_type_and_length() {
+        assert!(optional_text(&json!({}), "name", 4).unwrap().is_none());
+        assert_eq!(
+            optional_text(&json!({"name": "abcd"}), "name", 4).unwrap(),
+            Some("abcd".to_string())
+        );
+        assert!(optional_text(&json!({"name": "abcde"}), "name", 4).is_err());
+        assert!(optional_text(&json!({"name": 1}), "name", 4).is_err());
+    }
+}

@@ -197,10 +197,15 @@ impl PucLua {
                 id: id.to_string(),
                 ok: true,
                 error: None,
-                name: Some(metadata.name),
+                name: metadata.name,
+                description: metadata.description,
+                author: metadata.author,
+                version: metadata.version,
                 configuration_options: metadata.configuration_options,
                 api_version: metadata.api_version,
                 dst_compatible: metadata.dst_compatible,
+                client_only_mod: metadata.client_only_mod,
+                all_clients_require_mod: metadata.all_clients_require_mod,
                 locale: locale.to_string(),
             },
             Err(error) => ModInfo::failure(id, error, locale),
@@ -286,39 +291,58 @@ impl Drop for StateGuard<'_> {
 }
 
 struct Metadata {
-    name: String,
+    name: Option<String>,
+    description: Option<String>,
+    author: Option<String>,
+    version: Option<String>,
     configuration_options: Value,
     api_version: Option<Value>,
     dst_compatible: Option<Value>,
+    client_only_mod: Option<Value>,
+    all_clients_require_mod: Option<Value>,
 }
 
 unsafe fn read_metadata(api: &PucApi, state: LuaState) -> Result<Metadata, String> {
     unsafe {
-        let name = read_name(api, state)?;
+        let name = read_string_opt(api, state, "name")?;
+        let description = read_string_opt(api, state, "description")?;
+        let author = read_string_opt(api, state, "author")?;
+        let version = read_string_opt(api, state, "version")?;
         let configuration_options = read_options(api, state)?;
         let api_version = read_number_or_string(api, state, "api_version")?;
         let dst_compatible = read_bool(api, state, "dst_compatible")?;
+        let client_only_mod = read_bool(api, state, "client_only_mod")?;
+        let all_clients_require_mod = read_bool(api, state, "all_clients_require_mod")?;
         Ok(Metadata {
             name,
+            description,
+            author,
+            version,
             configuration_options,
             api_version,
             dst_compatible,
+            client_only_mod,
+            all_clients_require_mod,
         })
     }
 }
 
-unsafe fn read_name(api: &PucApi, state: LuaState) -> Result<String, String> {
-    let field = CString::new("name").unwrap();
+unsafe fn read_string_opt(
+    api: &PucApi,
+    state: LuaState,
+    name: &str,
+) -> Result<Option<String>, String> {
+    let field = CString::new(name).unwrap();
     unsafe {
         (api.lua_settop)(state, 0);
         (api.lua_getfield)(state, LUA_GLOBALSINDEX, field.as_ptr());
         let ty = (api.lua_type)(state, -1);
         let value = match ty {
-            LUA_TNIL => String::new(),
-            LUA_TSTRING => top_string(api, state)?,
+            LUA_TNIL => None,
+            LUA_TSTRING => Some(top_string(api, state)?),
             _ => {
                 (api.lua_settop)(state, 0);
-                return Err(format!("name 类型不是字符串（lua_type={ty}）"));
+                return Err(format!("{name} 类型不是字符串（lua_type={ty}）"));
             }
         };
         (api.lua_settop)(state, 0);
@@ -588,9 +612,14 @@ pub struct ModInfo {
     pub ok: bool,
     pub error: Option<String>,
     pub name: Option<String>,
+    pub description: Option<String>,
+    pub author: Option<String>,
+    pub version: Option<String>,
     pub configuration_options: Value,
     pub api_version: Option<Value>,
     pub dst_compatible: Option<Value>,
+    pub client_only_mod: Option<Value>,
+    pub all_clients_require_mod: Option<Value>,
     pub locale: String,
 }
 
@@ -601,9 +630,14 @@ impl ModInfo {
             ok: false,
             error: Some(error.into()),
             name: None,
+            description: None,
+            author: None,
+            version: None,
             configuration_options: Value::Null,
             api_version: None,
             dst_compatible: None,
+            client_only_mod: None,
+            all_clients_require_mod: None,
             locale: locale.to_string(),
         }
     }

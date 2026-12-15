@@ -8,6 +8,7 @@ mod cli;
 mod config_api;
 mod connect;
 mod console;
+mod dev;
 mod doctor;
 mod error;
 mod files;

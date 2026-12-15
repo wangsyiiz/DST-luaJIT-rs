@@ -281,6 +281,15 @@ export function PlugIcon(props: IconProps) {
   )
 }
 
+export function DevIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m8 7-5 5 5 5M16 7l5 5-5 5" />
+      <path d="m13.5 4-3 16" />
+    </Svg>
+  )
+}
+
 export function SendIcon(props: IconProps) {
   return (
     <Svg {...props}>

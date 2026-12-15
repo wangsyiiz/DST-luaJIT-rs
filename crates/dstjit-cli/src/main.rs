@@ -8,6 +8,7 @@
 mod acf;
 mod cluster;
 mod cmd;
+mod dev;
 mod doctor;
 mod install;
 mod log;
@@ -54,6 +55,11 @@ enum Cmd {
     Mod {
         #[command(subcommand)]
         cmd: ModCmd,
+    },
+    /// 本地模组开发：new / list / apply（工程在 dev_mods/，与 mods/ 隔离）
+    Dev {
+        #[command(subcommand)]
+        cmd: DevCmd,
     },
     /// 按 shard 前台起服，聚合日志并建立控制台通道
     Run {
@@ -408,6 +414,74 @@ struct ModCheckUpdatesArgs {
 }
 
 #[derive(Subcommand, Debug)]
+enum DevCmd {
+    /// 在 <server>/dev_mods/<folder>/ 生成最小工程骨架
+    New(DevNewArgs),
+    /// 列出 <server>/dev_mods/*/ 开发工程
+    List(DevListArgs),
+    /// 把开发工程同步到 mods/<folder>/，可选合并 modoverrides.lua
+    Apply(DevApplyArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct DevNewArgs {
+    /// 工程文件夹名（[A-Za-z0-9_-]{1,64}，不能以 workshop- 开头）
+    folder: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// 模组显示名称
+    #[arg(long)]
+    name: Option<String>,
+    /// 模组描述
+    #[arg(long)]
+    description: Option<String>,
+    /// 作者
+    #[arg(long)]
+    author: Option<String>,
+    /// 版本
+    #[arg(long)]
+    version: Option<String>,
+    /// 仅服务端（client_only_mod=false, all_clients_require_mod=false）
+    #[arg(long, conflicts_with = "all_clients")]
+    server_only: bool,
+    /// 所有客户端必需（默认；client_only_mod=false, all_clients_require_mod=true）
+    #[arg(long, conflicts_with = "server_only")]
+    all_clients: bool,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct DevListArgs {
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct DevApplyArgs {
+    /// 工程文件夹名
+    folder: String,
+    /// 服务器根目录（缺省 $DSTJIT_DIR 或当前目录）
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// cluster 名或 cluster 目录；给出时合并写入 modoverrides.lua
+    #[arg(long)]
+    cluster: Option<String>,
+    /// shard 名 / master / all（缺省 all）
+    #[arg(long)]
+    shard: Option<String>,
+    /// 输出 JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Subcommand, Debug)]
 enum SteamCmd {
     /// 首次安装专服文件
     Install(SteamArgs),
@@ -484,7 +558,7 @@ fn normalize_argv(argv: Vec<OsString>) -> Vec<OsString> {
     out
 }
 
-/// 第一个非选项参数，`mod`/`steam` 再看第二个非选项参数。
+/// 第一个非选项参数，`mod`/`steam`/`dev` 再看第二个非选项参数。
 fn command_key(argv: &[OsString]) -> String {
     let mut first: Option<(usize, String)> = None;
     for (index, arg) in argv.iter().enumerate().skip(1) {
@@ -503,7 +577,7 @@ fn command_key(argv: &[OsString]) -> String {
     let Some((index, first)) = first else {
         return String::new();
     };
-    if first == "mod" || first == "steam" {
+    if first == "mod" || first == "steam" || first == "dev" {
         for arg in &argv[index + 1..] {
             let Some(text) = arg.to_str() else {
                 continue;
@@ -635,6 +709,13 @@ fn command_aliases(key: &str) -> &'static [(char, &'static str)] {
         ],
         "mod search" => &[('l', "--local-only"), ('a', "--api-key"), ('j', "--json")],
         "mod check-updates" => &[('d', "--dir"), ('c', "--cluster"), ('j', "--json")],
+        "dev new" => &[
+            ('d', "--dir"),
+            ('n', "--name"),
+            ('j', "--json"),
+        ],
+        "dev list" => &[('d', "--dir"), ('j', "--json")],
+        "dev apply" => &[('d', "--dir"), ('c', "--cluster"), ('s', "--shard"), ('j', "--json")],
         _ => &[],
     }
 }
@@ -695,6 +776,29 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             ModCmd::CheckUpdates(args) => mod_updates::run(mod_updates::CheckUpdatesOptions {
                 dir: args.dir,
                 cluster: args.cluster,
+                json: args.json,
+            }),
+        },
+        Cmd::Dev { cmd } => match cmd {
+            DevCmd::New(args) => dev::run_new(dev::NewOptions {
+                folder: args.folder,
+                dir: args.dir,
+                name: args.name,
+                description: args.description,
+                author: args.author,
+                version: args.version,
+                server_only: args.server_only && !args.all_clients,
+                json: args.json,
+            }),
+            DevCmd::List(args) => dev::run_list(dev::ListOptions {
+                dir: args.dir,
+                json: args.json,
+            }),
+            DevCmd::Apply(args) => dev::run_apply(dev::ApplyOptions {
+                folder: args.folder,
+                dir: args.dir,
+                cluster: args.cluster,
+                shard: args.shard,
                 json: args.json,
             }),
         },

@@ -34,6 +34,9 @@ mod list:    -d=--dir -c=--cluster -j=--json
 mod remove:  -d=--dir -p=--purge-overrides -s=--shard -j=--json
 mod search:  -l=--local-only -a=--api-key -j=--json
 mod check-updates: -d=--dir -c=--cluster -j=--json
+dev new:     -d=--dir -n=--name -j=--json
+dev list:    -d=--dir -j=--json
+dev apply:   -d=--dir -c=--cluster -s=--shard -j=--json
 ```
 
 steam 的 `-d/-a/-b/-v/-s/-u/-y` 对 `steam install` 与 `steam update` 都适用。
@@ -47,7 +50,7 @@ steam 的 `-d/-a/-b/-v/-s/-u/-y` 对 `steam install` 与 `steam update` 都适�
 
 1. 只处理 `-x` 与 `-x=value`（x 为单个 ASCII 字母）；命中当前子命令表就换成 `--long` /
    `--long=value`。
-2. 当前子命令 = 第一个非选项参数（跳过全局 `-h`/`-v`）；`mod` / `steam` 再看第二个
+2. 当前子命令 = 第一个非选项参数（跳过全局 `-h`/`-v`）；`mod` / `steam` / `dev` 再看第二个
    非选项参数。子命令应写在参数最前面，例如 `dstjit mod add ...`。
 3. `--` 之后一律原样透传：`dstjit run -- -s foo` 的 `-s foo` 交给服务端。
 4. 单独的 `-`、负数（`-1`、`-0.5`）、未知别名（`-z`）、多字母组合（`-abc`）不改写，
