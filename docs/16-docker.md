@@ -63,7 +63,7 @@ GitHub Actions 工作流 `.github/workflows/docker.yml` 在以下情况发布 `l
 - `ghcr.io/wangsyiiz/dst-luajit-rs:<tag>`
 - `ghcr.io/wangsyiiz/dst-luajit-rs:latest`
 
-工作流使用 `GITHUB_TOKEN` 登录 GHCR，先执行 `publish`，再执行 `smoke` job：拉取刚推送的镜像，检查 `dstjit --version`、`/server` 内的专服与 `install.json`，并启动 `serve` 容器验证 `/api/health` 返回 `"ok":true`、`/` 返回 200 HTML。
+工作流使用 `GITHUB_TOKEN` 登录 GHCR，先执行 `publish`，再执行 `smoke` job：拉取刚推送的镜像，检查 `dstjit --version`、`/server` 内的专服与 `install.json`，启动 `serve` 容器验证 `/api/health` 返回 `"ok":true`、`/` 返回 200 HTML，并执行 DST world smoke 直到日志出现 `World generated`。
 
 若仓库/包为私有，需先登录：
 

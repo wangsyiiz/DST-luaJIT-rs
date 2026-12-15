@@ -137,3 +137,111 @@ jobs:
               ;;
           esac
           grep -qi '<!doctype html' /tmp/dstjit-smoke-index.html
+
+      - name: DST world smoke
+        shell: bash
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}:${{ needs.publish.outputs.tag }}
+        run: |
+          set -euo pipefail
+          container=dstjit-world-smoke
+          cleanup() {
+            docker rm -f "$container" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker run --rm --name "$container" --entrypoint /bin/sh "$IMAGE" -ec '
+          set -eu
+          CLUSTER=/home/steam/.klei/DoNotStarveTogether/Cluster_Smoke
+          LIBLOG=/server/bin64/lib64/dstjit/DSTJIT_Cluster_Smoke_Master.log
+          SLOG="$CLUSTER/Master/server_log.txt"
+          mkdir -p "$CLUSTER/Master"
+          cat > "$CLUSTER/cluster.ini" <<EOF
+          [GAMEPLAY]
+          game_mode=survival
+          max_players=4
+          pvp=false
+          pause_when_empty=false
+
+          [NETWORK]
+          lan_only_cluster=true
+          offline_cluster=true
+          cluster_name=smoke
+          cluster_language=en
+
+          [MISC]
+          console_enabled=true
+
+          [SHARD]
+          shard_enabled=false
+          bind_ip=127.0.0.1
+          master_ip=127.0.0.1
+          master_port=10888
+          cluster_key=smokePass
+          EOF
+          cat > "$CLUSTER/Master/server.ini" <<EOF
+          [NETWORK]
+          server_port=10998
+
+          [SHARD]
+          is_master=true
+          name=Master
+
+          [ACCOUNT]
+          encode_user_path=true
+          EOF
+          pid_alive() {
+            kill -0 "$1" 2>/dev/null || return 1
+            if [ -r "/proc/$1/stat" ]; then
+              read -r proc_pid proc_comm proc_state proc_rest < "/proc/$1/stat" 2>/dev/null || return 1
+              [ "$proc_state" != "Z" ] || return 1
+            fi
+            return 0
+          }
+          stop_run() {
+            if [ -n "${pid:-}" ]; then
+              kill -TERM "$pid" 2>/dev/null || true
+              n=0
+              while pid_alive "$pid" && [ "$n" -lt 20 ]; do
+                sleep 1
+                n=$((n + 1))
+              done
+              if pid_alive "$pid"; then
+                kill -KILL "$pid" 2>/dev/null || true
+              fi
+              wait "$pid" 2>/dev/null || true
+            fi
+          }
+          trap "rc=\$?; stop_run; exit \$rc" 0
+          dstjit run --dir /server --cluster /home/steam/.klei/DoNotStarveTogether/Cluster_Smoke --shard master --json-events >/tmp/run.out 2>/tmp/run.err &
+          pid=$!
+          ok=0
+          i=0
+          while [ "$i" -lt 180 ]; do
+            if grep -q "World generated" "$LIBLOG" 2>/dev/null || grep -q "World generated" "$SLOG" 2>/dev/null; then
+              ok=1
+              break
+            fi
+            if ! pid_alive "$pid"; then
+              echo "dstjit run exited before World generated" >&2
+              break
+            fi
+            sleep 1
+            i=$((i + 1))
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "DST world smoke failed before World generated" >&2
+            for f in /tmp/run.out /tmp/run.err "$LIBLOG" "$SLOG"; do
+              echo "--- $f (tail) ---" >&2
+              tail -n 80 "$f" >&2 2>/dev/null || true
+            done
+            exit 1
+          fi
+          echo "DST world smoke reached World generated"
+          for f in "$LIBLOG" "$SLOG"; do
+            if [ -f "$f" ]; then
+              echo "--- $f ---"
+              grep -E "World generated|vm: mode=|hook: chdir|installed injector" "$f" || true
+            fi
+          done
+          exit 0
+          '
