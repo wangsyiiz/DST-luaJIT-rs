@@ -40,6 +40,8 @@ docker build -t dstjit:local \
 2. `builder`（`rust:1-bookworm`）：安装 `build-essential`、`git`、`curl` 等工具；`tools/fetch-vendor.sh` → `CC=/usr/bin/gcc bash tools/build-ref.sh` → `bash tools/build-luajit.sh --with-patches p1a,p4,p6a` → `cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim`；把 `dstjit`、`libInjector.so`、`libdstjit_host.so`、`libluajit-p1a-p4-p6a.so`、`liblua51ref-gcc9.so`、本次生成的 `ref-functions-gcc9.json`、`signatures_server.json`、`clues_server.json` 组装到 `/out/`，并在同一层清理临时目录。
 3. 运行层（`debian:bookworm-slim`）：安装 SteamCMD 32 位依赖（`lib32gcc-s1`、`lib32stdc++6`、`libc6-i386`）与 DST 64 位依赖（`libstdc++6`、`libcurl3-gnutls`、`ca-certificates`、`curl`、`tar`、`xz-utils`）；安装 SteamCMD、创建 `steam` 用户（uid/gid 1000）、以 `steam` 用户安装 DST 专服并执行 `dstjit install`。
 
+构建期 SteamCMD 对瞬时 `Missing configuration` 错误最多重试 5 次（每次间隔 15 秒）；成功需同时满足退出码 0、专服可执行文件与 `appmanifest_343050.acf` 存在。
+
 构建期不执行 `dstjit sign`：签名由 `dstjit run` 在运行时按需处理；`dstjit install` 发现签名 build_id 与当前专服二进制不一致时只打印 WARN，不阻断构建。
 
 SteamCMD 包默认固定 SHA256；可通过构建参数覆盖 URL 或哈希（传空 `STEAMCMD_SHA256` 可跳过校验）：

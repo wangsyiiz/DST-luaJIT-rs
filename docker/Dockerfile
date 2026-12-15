@@ -92,13 +92,33 @@ RUN groupadd --gid 1000 steam \
       /config \
  && chown -R steam:steam /home/steam /server /config /opt/steamcmd
 
-RUN runuser -u steam -- env HOME=/home/steam /usr/local/bin/steamcmd \
-      +force_install_dir /server \
-      +login anonymous \
-      +app_update 343050 validate \
-      +quit \
- && test -x /server/bin64/dontstarve_dedicated_server_nullrenderer_x64 \
- && test -f /server/steamapps/appmanifest_343050.acf
+RUN set -eu; \
+    ok=0; \
+    attempt=1; \
+    while [ "$attempt" -le 5 ]; do \
+      echo "steamcmd attempt $attempt/5"; \
+      if runuser -u steam -- env HOME=/home/steam /usr/local/bin/steamcmd \
+          +force_install_dir /server \
+          +login anonymous \
+          +app_update 343050 validate \
+          +quit \
+        && test -x /server/bin64/dontstarve_dedicated_server_nullrenderer_x64 \
+        && test -f /server/steamapps/appmanifest_343050.acf; then \
+        ok=1; \
+        break; \
+      fi; \
+      if [ "$attempt" -lt 5 ]; then \
+        echo "steamcmd attempt $attempt/5 failed; retrying in 15s" >&2; \
+        sleep 15; \
+      else \
+        echo "steamcmd attempt $attempt/5 failed" >&2; \
+      fi; \
+      attempt=$((attempt + 1)); \
+    done; \
+    if [ "$ok" -ne 1 ]; then \
+      echo "steamcmd failed after 5 attempts" >&2; \
+      exit 1; \
+    fi
 
 COPY --from=builder /out/dstjit /usr/local/bin/dstjit
 COPY --from=builder /out/release/ /usr/local/lib/dstjit/release/
