@@ -1,7 +1,7 @@
 # 12 · CLI 与 Docker 交付形态
 
 > 所有者已定：交付**不照上游 Mod 包形态**。对外只出两件东西：
-> 一个 `dstjit` 二进制，和一个把它装进去的“CLI 容器”镜像。
+> 一个 `dstjit` 二进制，和一个携带 SteamCMD、DST 专服、dstjit 与 Web 前端的 all-in-one 运行镜像。
 > 本文只定接口与契约；代码放哪个 crate、哪个模块由实现单决定。
 > 边界不变：只做 Linux x64 专服；不写存档（steam 自身缓存见 C）；所有命令可无人值守运行。
 
@@ -316,43 +316,51 @@ steamcmd 原始输出全文进日志（`steamcmd:` 前缀）。日志不轮转�
 
 ## C. Docker 镜像契约
 
-镜像用途：**CLI 容器**，只做安装/更新/签名/自检，不跑游戏；`dstjit run` 面向已具备
-游戏运行依赖的宿主机/专用运行镜像，本镜像不对“跑游戏”作承诺。
+镜像用途：**all-in-one 运行镜像**，同时携带 SteamCMD、DST 专服（Steam app `343050`，
+安装在 `/server`）、dstjit CLI、JIT 发布产物/签名输入与 Web 控制台前端；默认入口启动
+`dstjit serve`，可在 Web 控制台里启动/停止 DST 专服，也可用同一镜像执行
+`doctor`/`status`/`steam update` 等 CLI 子命令。
 
 ```
-基础：debian:bookworm-slim（固定 digest）；仅装 steamcmd 运行依赖与 ca-certificates：
-      lib32gcc-s1 lib32stdc++6 libstdc++6 ca-certificates curl tar xz-utils
-steamcmd：安装到 /opt/steamcmd，软链 /usr/local/bin/steamcmd；下载包校验 SHA256
-多阶段：builder 用 rust:1-bookworm 跑 cargo build --release；运行层只拷
-        /usr/local/bin/dstjit、libs 与只读基线数据（/usr/local/lib/dstjit/release/ 下的
-        shim/host/libluajit/基线 signatures_server.json/dstjit.json）。游戏文件不随镜像带。
+多阶段：web-builder 用 node:22-bookworm-slim 执行 npm ci && npm run build，产物 /src/web/dist；
+        builder 用 rust:1-bookworm 执行 fetch-vendor、build-ref、build-luajit(p1a,p4,p6a)
+        与 cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim；
+        运行层用 debian:bookworm-slim，装 SteamCMD 32 位依赖（lib32gcc-s1 lib32stdc++6
+        libc6-i386）与 DST 64 位依赖（libstdc++6 libcurl3-gnutls ca-certificates curl tar xz-utils）。
+steamcmd：安装到 /opt/steamcmd，软链 /usr/local/bin/steamcmd；下载包校验 SHA256。
+DST 专服：构建期以 steam 用户执行 app_update 343050 validate 到 /server。
+dstjit：/usr/local/bin/dstjit；JIT 产物、签名与参考/线索输入在 /usr/local/lib/dstjit/release/。
+前端：/usr/local/share/dstjit/web。
+install：构建期以 steam 用户执行 dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm jit；
+         不执行 dstjit sign（运行期按需签名）。
 入口：ENTRYPOINT ["/usr/local/bin/dstjit"]
-      CMD ["--help"]
+      CMD ["serve","--dir","/server","--lan","--mcp","--static-dir","/usr/local/share/dstjit/web","--saves-root","/home/steam/.klei/DoNotStarveTogether"]
 用户：非 root 的 steam 用户，uid/gid 1000，HOME=/home/steam，USER steam
-卷：/server（服务器目录）、/home/steam/.steam（steam 缓存/凭据）、/config（dstjit.json 模板）
+端口：8087/tcp（Web/API/MCP）、10999/udp（master）、10998/udp（caves）
+卷：/server（服务端目录，含游戏文件、mods、ugc_mods、serve.sqlite3、dev_mods 与 JIT 产物）、
+    /home/steam/.klei（存档/cluster）、/home/steam/.steam（steam 缓存/凭据）；
+    compose 使用命名卷 dstjit-server / dstjit-saves / dstjit-steam
 配置优先级：install 时 --from/dstjit.json → /config/dstjit.json → 内置默认；
             已存在的 <server>/.../dstjit.json 永不被镜像覆盖。
 架构：仅 linux/amd64；不支持 arm64/armv7（镜像与二进制都不标多架构）。
-标签：ghcr.io/<org>/dstjit:<version> 与 :latest；生产建议钉 digest。
+标签：ghcr.io/wangsyiiz/dst-luajit-rs:<version> 与 :latest；生产建议钉 digest。
 ```
 
 示例：
 
 ```sh
-docker run --rm -v /srv/dst:/server \
-  ghcr.io/<org>/dstjit:latest steam install --dir /server
+docker compose up -d
 
-docker run --rm -v /srv/dst:/server -v dstjit-steam:/home/steam/.steam \
-  ghcr.io/<org>/dstjit:latest steam update --dir /server --validate
+docker compose run --rm dstjit doctor --dir /server
+docker compose run --rm dstjit status --dir /server
 
-docker run --rm -v /srv/dst:/server -v /etc/dstjit:/config:ro \
-  ghcr.io/<org>/dstjit:latest install --dir /server
+docker compose run --rm dstjit steam update --dir /server --validate
 
-docker run --rm -v /srv/dst:/server ghcr.io/<org>/dstjit:latest status --dir /server
+docker run --rm ghcr.io/wangsyiiz/dst-luajit-rs:latest doctor --dir /server
 ```
 
-宿主机目录必须让 uid 1000 可写；否则用 `--user $(id -u):$(id -g)`，并把 `HOME` 指到
-该 uid 可写的目录（或给 `/home/steam` 挂可写卷）。镜像不做 HEALTHCHECK（一次性 CLI），也不跑 PID 1 守护。
+使用宿主机 bind mount 时，目录必须让 uid 1000 可写；compose 默认使用命名卷避免宿主机
+uid 映射问题。镜像默认 CMD 是 `dstjit serve`，运行时由容器内 dstjit 进程管理专服。
 
 ## D. 还要写清的三件事
 

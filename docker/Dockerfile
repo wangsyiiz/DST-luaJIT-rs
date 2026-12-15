@@ -1,22 +1,72 @@
 # syntax=docker/dockerfile:1
 #
-# 构建上下文是仓库根目录（见 docker/build.sh），这样 builder 才能看到 crates/。
+# all-in-one 运行时镜像：
+#   - SteamCMD（/opt/steamcmd + /usr/local/bin/steamcmd）
+#   - DST 专服（Steam app 343050，安装在 /server）
+#   - dstjit CLI（release 构建，/usr/local/bin/dstjit）
+#   - JIT 发布产物与签名/参考/线索输入（/usr/local/lib/dstjit/release/）
+#   - Web 控制台前端 dist（/usr/local/share/dstjit/web）
+#
+# 构建上下文是仓库根目录（见 docker/build.sh 与 docker-compose.yml）。
+# 架构：linux/amd64。
+
+FROM node:22-bookworm-slim AS web-builder
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
 
 FROM rust:1-bookworm AS builder
 WORKDIR /src
+
+ARG DSTJIT_VERSION=0.1.0
+ARG DSTJIT_GIT_COMMIT=unknown
+ENV DSTJIT_VERSION=$DSTJIT_VERSION DSTJIT_GIT_COMMIT=$DSTJIT_GIT_COMMIT
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      build-essential binutils git ca-certificates curl gzip mawk \
+ && rm -rf /var/lib/apt/lists/*
+
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY artifacts/signatures_server.json ./artifacts/signatures_server.json
-RUN cargo build --release -p dstjit-cli --bin dstjit
+COPY artifacts/ref-functions-gcc9.json ./artifacts/ref-functions-gcc9.json
+COPY clues_server.json ./clues_server.json
+COPY patches ./patches
+COPY tools ./tools
+
+RUN set -eux; \
+    bash tools/fetch-vendor.sh; \
+    CC=/usr/bin/gcc bash tools/build-ref.sh; \
+    bash tools/build-luajit.sh --with-patches p1a,p4,p6a; \
+    cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim; \
+    mkdir -p /out/release; \
+    cp target/release/dstjit /out/dstjit; \
+    cp target/release/libdstjit_shim.so /out/release/libInjector.so; \
+    cp target/release/libdstjit_host.so /out/release/libdstjit_host.so; \
+    cp artifacts/libluajit-p1a-p4-p6a.so /out/release/libluajit-p1a-p4-p6a.so; \
+    cp artifacts/liblua51ref-gcc9.so /out/release/liblua51ref-gcc9.so; \
+    cp artifacts/ref-functions-gcc9.json /out/release/ref-functions-gcc9.json; \
+    cp artifacts/signatures_server.json /out/release/signatures_server.json; \
+    cp clues_server.json /out/release/clues_server.json; \
+    chmod 0755 /out/dstjit; \
+    rm -rf target vendor build \
+      artifacts/libluajit-p1a-p4-p6a.so \
+      artifacts/liblua51ref-gcc9.so \
+      artifacts/ref-functions-gcc9.json
 
 FROM debian:bookworm-slim
 
 ARG STEAMCMD_URL=https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz
-ARG STEAMCMD_SHA256=""
+ARG STEAMCMD_SHA256=cebf0046bfd08cf45da6bc094ae47aa39ebf4155e5ede41373b579b8f1071e7c
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      lib32gcc-s1 lib32stdc++6 libstdc++6 ca-certificates curl tar xz-utils \
+      lib32gcc-s1 lib32stdc++6 libc6-i386 \
+      libstdc++6 libcurl3-gnutls \
+      ca-certificates curl tar xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /opt/steamcmd \
@@ -29,16 +79,46 @@ RUN mkdir -p /opt/steamcmd \
  && rm steamcmd_linux.tar.gz \
  && ln -sf /opt/steamcmd/steamcmd.sh /usr/local/bin/steamcmd
 
-RUN id -u steam >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash steam
+RUN groupadd --gid 1000 steam \
+ && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash steam \
+ && mkdir -p \
+      /home/steam/.steam \
+      /home/steam/.klei/DoNotStarveTogether \
+      /server/ugc_mods \
+      /config \
+ && chown -R steam:steam /home/steam /server /config /opt/steamcmd
 
-COPY --from=builder /src/target/release/dstjit /usr/local/bin/dstjit
-COPY artifacts/signatures_server.json /usr/local/lib/dstjit/release/signatures_server.json
+RUN runuser -u steam -- env HOME=/home/steam /usr/local/bin/steamcmd \
+      +force_install_dir /server \
+      +login anonymous \
+      +app_update 343050 validate \
+      +quit \
+ && test -x /server/bin64/dontstarve_dedicated_server_nullrenderer_x64 \
+ && test -f /server/steamapps/appmanifest_343050.acf
 
-ENV HOME=/home/steam
-WORKDIR /home/steam
+COPY --from=builder /out/dstjit /usr/local/bin/dstjit
+COPY --from=builder /out/release/ /usr/local/lib/dstjit/release/
+COPY --from=web-builder /src/web/dist/ /usr/local/share/dstjit/web/
+
+RUN chmod 0755 /usr/local/bin/dstjit \
+ && runuser -u steam -- env HOME=/home/steam /usr/local/bin/dstjit install \
+      --dir /server \
+      --from /usr/local/lib/dstjit/release \
+      --vm jit \
+ && test -f /server/bin64/lib64/dstjit/install.json
+
+ENV HOME=/home/steam \
+    DSTJIT_DIR=/server \
+    DSTJIT_STEAMCMD=/usr/local/bin/steamcmd \
+    DSTJIT_REF_JSON=/usr/local/lib/dstjit/release/ref-functions-gcc9.json \
+    DSTJIT_REF_SO=/usr/local/lib/dstjit/release/liblua51ref-gcc9.so \
+    DSTJIT_CLUES=/usr/local/lib/dstjit/release/clues_server.json
+
 USER steam
+WORKDIR /server
 
-VOLUME ["/server", "/home/steam/.steam", "/config"]
+EXPOSE 8087/tcp 10999/udp 10998/udp
+VOLUME ["/home/steam/.klei", "/home/steam/.steam"]
 
 ENTRYPOINT ["/usr/local/bin/dstjit"]
-CMD ["--help"]
+CMD ["serve","--dir","/server","--lan","--mcp","--static-dir","/usr/local/share/dstjit/web","--saves-root","/home/steam/.klei/DoNotStarveTogether"]
