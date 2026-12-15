@@ -1502,6 +1502,10 @@ fn saves_list_apply_and_start_uses_active() {
     let saves_root = fixture.saves_root();
     let lib = server.join("bin64/lib64/dstjit");
     let argv = lib.join("argv.txt");
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    // 干净的 HOME（如 GitHub runner）可能没有 ~/.klei；fixture 自备该目录，
+    // 让相对 -conf_dir 能按真实文件系统解析再与 saves_root 比较。
+    fs::create_dir_all(home.join(".klei")).unwrap();
 
     {
         let serve = Serve::spawn(&server, &saves_root, &["--history", "600"]);
@@ -1559,11 +1563,7 @@ fn saves_list_apply_and_start_uses_active() {
             .unwrap();
         let conf_dir = arg_value(line, "-conf_dir").expect("conf_dir for custom saves-root");
         assert!(!Path::new(conf_dir).is_absolute(), "{conf_dir}");
-        let resolved = PathBuf::from(std::env::var("HOME").unwrap())
-            .join(".klei")
-            .join(conf_dir)
-            .canonicalize()
-            .unwrap();
+        let resolved = home.join(".klei").join(conf_dir).canonicalize().unwrap();
         assert_eq!(resolved, saves_root.canonicalize().unwrap());
         let cwd = wait_for_text_containing(&lib.join("cwd.txt"), "bin64");
         assert_eq!(
