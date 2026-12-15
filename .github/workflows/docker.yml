@@ -237,11 +237,21 @@ jobs:
             exit 1
           fi
           echo "DST world smoke reached World generated"
+          echo "--- /tmp/run.err (head 80) ---"
+          head -n 80 /tmp/run.err || true
           for f in "$LIBLOG" "$SLOG"; do
             if [ -f "$f" ]; then
               echo "--- $f ---"
-              grep -E "World generated|vm: mode=|hook: chdir|installed injector" "$f" || true
+              grep -E "World generated|vm: mode=|vm: installed|hotfix:|hook: chdir|installed injector|verify:" "$f" || true
             fi
           done
+          if ! grep -q "vm: mode=jit" "$LIBLOG" 2>/dev/null; then
+            echo "DST world smoke failed: expected vm: mode=jit but got game fallback" >&2
+            for f in /tmp/run.out /tmp/run.err "$LIBLOG" "$SLOG"; do
+              echo "--- $f (tail) ---" >&2
+              tail -n 80 "$f" >&2 2>/dev/null || true
+            done
+            exit 1
+          fi
           exit 0
           '

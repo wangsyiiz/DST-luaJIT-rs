@@ -140,8 +140,10 @@ sh docker/build.sh
 - all-in-one 运行时：SteamCMD、DST 专服（app 343050，`/server`）、`dstjit` CLI、JIT 产物与
   签名/参考/线索输入、Web 前端 dist 都随镜像携带。
 - `web-builder`：`node:22-bookworm-slim`，`npm ci && npm run build` → `/src/web/dist`。
-- `builder`：`rust:1-bookworm`，执行 `tools/fetch-vendor.sh`、`tools/build-ref.sh`、
-  `tools/build-luajit.sh --with-patches p1a,p4,p6a`，再
+- `builder`：`rust:1-bookworm`，执行 `tools/fetch-vendor.sh`、
+  `LUA_TARBALL=/src/vendor/downloads/lua-5.1.5.tar.gz bash tools/shortbody/build-ref-gcc9.sh`
+  （固定 Ubuntu 20.04 GCC 9.4 debs；参考库必须与 DST 二进制的 GCC 9.4 代码生成匹配，否则
+  运行期 sign 失败会降级 puc/JIT 不生效）、`tools/build-luajit.sh --with-patches p1a,p4,p6a`，再
   `cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim`。
 - runner：`debian:bookworm-slim` + `lib32gcc-s1 lib32stdc++6 libc6-i386 libstdc++6
   libcurl3-gnutls ca-certificates curl tar xz-utils`；steamcmd 装到 `/opt/steamcmd` 并生成

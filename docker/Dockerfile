@@ -27,6 +27,7 @@ ENV DSTJIT_VERSION=$DSTJIT_VERSION DSTJIT_GIT_COMMIT=$DSTJIT_GIT_COMMIT
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential binutils git ca-certificates curl gzip mawk \
+      xz-utils libmpfr6 libmpc3 libgmp10 libzstd1 \
  && rm -rf /var/lib/apt/lists/*
 
 COPY Cargo.toml Cargo.lock ./
@@ -39,7 +40,7 @@ COPY tools ./tools
 
 RUN set -eux; \
     bash tools/fetch-vendor.sh; \
-    CC=/usr/bin/gcc bash tools/build-ref.sh; \
+    LUA_TARBALL=/src/vendor/downloads/lua-5.1.5.tar.gz bash tools/shortbody/build-ref-gcc9.sh; \
     bash tools/build-luajit.sh --with-patches p1a,p4,p6a; \
     cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim; \
     mkdir -p /out/release; \
