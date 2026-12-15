@@ -125,8 +125,20 @@ function editorTheme(dark: boolean) {
         borderRight: 'none',
         borderLeft: '1px solid var(--border)',
       },
-      '.cm-minimap-overlay-container .cm-minimap-overlay': {
-        backgroundColor: 'var(--hover)',
+      '&.cm-editor .cm-minimap-overlay-container .cm-minimap-overlay': {
+        backgroundColor: 'color-mix(in srgb, var(--accent) 28%, transparent)',
+        border: '1px solid color-mix(in srgb, var(--accent) 50%, transparent)',
+        opacity: '1',
+        borderRadius: '2px',
+        boxSizing: 'border-box',
+      },
+      '&.cm-editor .cm-minimap-overlay-container .cm-minimap-overlay:hover': {
+        backgroundColor: 'color-mix(in srgb, var(--accent) 36%, transparent)',
+        opacity: '1',
+      },
+      '&.cm-editor .cm-minimap-overlay-container.cm-minimap-overlay-active .cm-minimap-overlay': {
+        backgroundColor: 'color-mix(in srgb, var(--accent) 42%, transparent)',
+        opacity: '1',
       },
       '.cm-minimap-inner canvas.cm-minimap-box-shadow': {
         boxShadow: 'none',
@@ -959,62 +971,6 @@ function ModDevEditor({ folder }: { folder: string }) {
             </Button>
           </header>
 
-          {openTabs.length > 0 ? (
-            <div
-              role="tablist"
-              data-testid="dev-tab-bar"
-              className="scroll-slim flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-2"
-            >
-              {openTabs.map((path) => {
-                const active = path === selectedPath
-                return (
-                  <div
-                    key={path}
-                    data-testid="dev-tab"
-                    data-tab-path={path}
-                    data-active={active ? 'true' : 'false'}
-                    title={path}
-                    className={cn(
-                      'flex h-7 shrink-0 items-center rounded-md border transition-colors',
-                      active
-                        ? 'border-accent bg-hover/60 text-ink'
-                        : 'border-transparent text-muted hover:bg-hover/30 hover:text-ink',
-                    )}
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => openFile(path)}
-                      className="flex h-full max-w-[200px] items-center gap-1.5 pl-2 font-mono text-xs"
-                    >
-                      <span className="truncate">{baseName(path)}</span>
-                      {isDirty(path) ? (
-                        <span
-                          title="有未保存修改"
-                          aria-label="有未保存修改"
-                          data-testid="dev-tab-dirty"
-                          className="size-1.5 shrink-0 rounded-full bg-warn"
-                        />
-                      ) : null}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`关闭 ${path}`}
-                      title="关闭"
-                      data-testid="dev-tab-close"
-                      data-tab-path={path}
-                      onClick={() => closeTab(path)}
-                      className="flex h-full w-6 items-center justify-center text-muted hover:text-ink"
-                    >
-                      <XIcon size={12} />
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-          ) : null}
-
           <div className="flex min-h-0 flex-1">
             <aside
               className="scroll-slim w-56 shrink-0 overflow-y-auto border-r border-line p-2"
@@ -1043,6 +999,61 @@ function ModDevEditor({ folder }: { folder: string }) {
             </aside>
 
             <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {openTabs.length > 0 ? (
+                <div
+                  role="tablist"
+                  data-testid="dev-tab-bar"
+                  className="scroll-slim flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-2"
+                >
+                  {openTabs.map((path) => {
+                    const active = path === selectedPath
+                    return (
+                      <div
+                        key={path}
+                        data-testid="dev-tab"
+                        data-tab-path={path}
+                        data-active={active ? 'true' : 'false'}
+                        title={path}
+                        className={cn(
+                          'flex h-7 shrink-0 items-center rounded-md border transition-colors',
+                          active
+                            ? 'border-accent bg-hover/60 text-ink'
+                            : 'border-transparent text-muted hover:bg-hover/30 hover:text-ink',
+                        )}
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => openFile(path)}
+                          className="flex h-full max-w-[200px] items-center gap-1.5 pl-2 font-mono text-xs"
+                        >
+                          <span className="truncate">{baseName(path)}</span>
+                          {isDirty(path) ? (
+                            <span
+                              title="有未保存修改"
+                              aria-label="有未保存修改"
+                              data-testid="dev-tab-dirty"
+                              className="size-1.5 shrink-0 rounded-full bg-warn"
+                            />
+                          ) : null}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`关闭 ${path}`}
+                          title="关闭"
+                          data-testid="dev-tab-close"
+                          data-tab-path={path}
+                          onClick={() => closeTab(path)}
+                          className="flex h-full w-6 items-center justify-center text-muted hover:text-ink"
+                        >
+                          <XIcon size={12} />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : null}
               {filesQuery.isLoading ? (
                 <LoadingBlock />
               ) : filesQuery.error ? (
@@ -1116,7 +1127,7 @@ function ModDevEditor({ folder }: { folder: string }) {
           ref={menuRef}
           tabIndex={-1}
           data-testid="dev-file-tree-menu-root"
-          style={{ left: treeMenu.x, top: treeMenu.y }}
+          style={{ left: treeMenu.x, top: treeMenu.y, outline: '0px none transparent' }}
           className="fixed z-50 flex items-start outline-none"
         >
           <div
