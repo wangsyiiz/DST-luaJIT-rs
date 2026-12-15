@@ -627,6 +627,7 @@ fn help_uses_linux_wording() {
         vec!["uninstall", "--help"],
         vec!["status", "--help"],
         vec!["doctor", "--help"],
+        vec!["update", "--help"],
     ] {
         let out = dstjit(&args);
         assert!(out.status.success(), "args={args:?}");
@@ -646,4 +647,28 @@ fn help_uses_linux_wording() {
             }
         }
     }
+}
+
+#[test]
+fn version_flags_include_version_and_commit() {
+    let long = dstjit(&["--version"]);
+    let upper = dstjit(&["-V"]);
+    let lower = dstjit(&["-v"]);
+    for out in [&long, &upper, &lower] {
+        assert!(
+            out.status.success(),
+            "stdout={}\nstderr={}",
+            stdout(out),
+            stderr(out)
+        );
+    }
+    assert_eq!(stdout(&long), stdout(&upper));
+    assert_eq!(stdout(&long), stdout(&lower));
+    let text = stdout(&long);
+    assert!(text.starts_with("dstjit "), "text={text}");
+    assert!(text.contains('(') && text.contains(')'), "text={text}");
+    assert!(
+        text.trim().len() > "dstjit 0.1.0 ()".len(),
+        "missing commit: {text}"
+    );
 }

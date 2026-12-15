@@ -16,10 +16,12 @@ mod lua_value;
 mod mod_cmd;
 mod mod_info;
 mod mod_updates;
+mod release;
 mod run;
 mod serve;
 mod status;
 mod steam;
+mod update;
 mod util;
 
 use std::ffi::OsString;
@@ -33,7 +35,7 @@ use util::CliError;
 #[derive(Parser, Debug)]
 #[command(
     name = "dstjit",
-    version,
+    version = env!("DSTJIT_VERSION_DISPLAY"),
     about = "DST LuaJIT injector tooling (server only)",
     disable_help_flag = true,
     disable_version_flag = true
@@ -177,6 +179,36 @@ enum Cmd {
         /// 允许覆盖冲突入口（*_1 永不被覆盖）
         #[arg(long)]
         yes: bool,
+        /// GitHub release tag（缺省 latest）
+        #[arg(long)]
+        tag: Option<String>,
+        /// 忽略 ~/.dstjit 缓存，重新下载 release zip
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// 自更新 CLI，可选同时更新 JIT so
+    Update {
+        /// 只查询当前/最新版本，不下载
+        #[arg(long)]
+        check: bool,
+        /// 同时更新 JIT so 并应用到服务器目录
+        #[arg(long)]
+        jit: bool,
+        /// GitHub release tag（缺省 latest）
+        #[arg(long)]
+        tag: Option<String>,
+        /// 目标服务器目录（--jit 时使用；缺省 $DSTJIT_DIR 或当前目录）
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// 透传 install 覆盖确认
+        #[arg(long)]
+        yes: bool,
+        /// 同版本也强制重新下载/替换
+        #[arg(long)]
+        force: bool,
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
     },
     /// 恢复原服务器入口并删除 dstjit 目录（幂等）
     Uninstall {
@@ -782,7 +814,7 @@ fn alias_long(key: &str, letter: char) -> Option<&'static str> {
     }
     match letter {
         'h' => Some("--help"),
-        'v' => Some("--version"),
+        'v' | 'V' => Some("--version"),
         _ => None,
     }
 }
@@ -1107,9 +1139,39 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 yes: args.yes,
             })
         }
-        Cmd::Install { dir, from, vm, yes } => {
-            install::run_install(install::InstallOptions { dir, from, vm, yes })
-        }
+        Cmd::Install {
+            dir,
+            from,
+            vm,
+            yes,
+            tag,
+            refresh,
+        } => install::run_install(install::InstallOptions {
+            dir,
+            from,
+            vm,
+            yes,
+            tag,
+            refresh,
+        })
+        .map(|_| ()),
+        Cmd::Update {
+            check,
+            jit,
+            tag,
+            dir,
+            yes,
+            force,
+            json,
+        } => update::run(update::UpdateOptions {
+            check,
+            jit,
+            tag,
+            dir,
+            yes,
+            force,
+            json,
+        }),
         Cmd::Uninstall { dir } => install::run_uninstall(&dir),
         Cmd::Status { dir, json } => status::run(status::StatusOptions { dir, json }),
         Cmd::Doctor {
@@ -1374,6 +1436,7 @@ mod alias_tests {
     #[test]
     fn global_aliases_and_per_command_conflicts() {
         assert_eq!(norm(&["dstjit", "-v"]), vec!["dstjit", "--version"]);
+        assert_eq!(norm(&["dstjit", "-V"]), vec!["dstjit", "--version"]);
         assert_eq!(norm(&["dstjit", "-h"]), vec!["dstjit", "--help"]);
         assert_eq!(
             norm(&["dstjit", "sign", "-v"]),

@@ -6,3 +6,4 @@
 /vendor/
 /build/
 artifacts/dstjit14/
+/dist-release/

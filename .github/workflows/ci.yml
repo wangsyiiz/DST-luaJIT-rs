@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl python3 zip unzip
+
+      - name: Fetch pinned vendor sources
+        run: bash tools/fetch-vendor.sh
+
+      - name: Build PUC Lua 5.1.5 reference
+        run: CC=/usr/bin/gcc bash tools/build-ref.sh
+
+      - name: Build patched LuaJIT
+        run: bash tools/build-luajit.sh --with-patches p1a,p4,p6a
+
+      - name: Build workspace (release)
+        run: cargo build --release --workspace
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Rebuild CLI with version metadata
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/dstjit-cli/Cargo.toml | head -n1)"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          echo "DSTJIT_VERSION=$version" >> "$GITHUB_ENV"
+          echo "DSTJIT_GIT_COMMIT=${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+          DSTJIT_VERSION="$version" DSTJIT_GIT_COMMIT="${GITHUB_SHA::12}" \
+            cargo build --release -p dstjit-cli --bin dstjit
+
+      - name: Package release artifacts
+        run: bash tools/package-release.sh
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-release
+          path: dist-release/

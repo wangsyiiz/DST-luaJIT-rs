@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::log::CliLog;
+use crate::release;
 use crate::util::{
     CliError, ServerPaths, WRAPPER_MARKER, absolutize, build_id_sha16, is_wrapper, sha256_bytes,
     sha256_file,
@@ -19,17 +20,32 @@ pub struct InstallOptions {
     pub from: Option<PathBuf>,
     pub vm: Option<String>,
     pub yes: bool,
+    pub tag: Option<String>,
+    pub refresh: bool,
+}
+
+pub struct InstallReport {
+    pub artifacts: BTreeMap<String, String>,
+    pub changed: bool,
 }
 
 struct Release {
     shim: PathBuf,
     host: PathBuf,
     luajit: PathBuf,
+    lua51ref: Option<PathBuf>,
     signatures: PathBuf,
     config: Option<PathBuf>,
 }
 
-pub fn run_install(opts: InstallOptions) -> Result<(), CliError> {
+struct PreparedRelease {
+    source: &'static str,
+    zip: Option<PathBuf>,
+    dir: PathBuf,
+    _extracted: Option<release::ExtractedZip>,
+}
+
+pub fn run_install(opts: InstallOptions) -> Result<InstallReport, CliError> {
     let paths = ServerPaths::new(&opts.dir);
     fs::create_dir_all(&paths.root).map_err(|e| {
         CliError::install(format!(
@@ -50,14 +66,161 @@ pub fn run_install(opts: InstallOptions) -> Result<(), CliError> {
         "install",
         "INSTALL_BEGIN",
         &format!(
-            "dir={} from={:?} vm={:?}",
+            "dir={} from={:?} vm={:?} tag={:?} refresh={}",
             paths.root.display(),
             opts.from,
-            opts.vm
+            opts.vm,
+            opts.tag,
+            opts.refresh
         ),
     );
 
-    let release = resolve_release(opts.from.as_deref())?;
+    let prepared = prepare_release(&opts)?;
+    println!("source={}", prepared.source);
+    if let Some(zip) = &prepared.zip {
+        println!("zip={}", zip.display());
+    }
+    log.line(
+        "INFO",
+        "install",
+        "INSTALL_SOURCE",
+        &format!(
+            "source={} zip={:?} release_dir={}",
+            prepared.source,
+            prepared.zip,
+            prepared.dir.display()
+        ),
+    );
+    println!("release={}", prepared.dir.display());
+    let release = inspect_release_strict(&prepared.dir)?;
+    install_release(&paths, &opts, &release, &log, prepared.source, prepared.zip, false)
+}
+
+/// `dstjit update --jit` 复用同一套安装流程：调用方已把 release 解压好并给出 source/zip。
+pub fn install_from_release_dir(
+    dir: &Path,
+    release_dir: &Path,
+    vm: Option<&str>,
+    yes: bool,
+    source: &'static str,
+    zip: Option<&Path>,
+    quiet: bool,
+) -> Result<InstallReport, CliError> {
+    let paths = ServerPaths::new(dir);
+    fs::create_dir_all(&paths.root).map_err(|e| {
+        CliError::install(format!(
+            "无法创建或访问服务器目录 {}: {e}",
+            paths.root.display()
+        ))
+    })?;
+    if !paths.root.is_dir() {
+        return Err(CliError::install(format!(
+            "不是目录: {}",
+            paths.root.display()
+        )));
+    }
+    let log = CliLog::open(&paths.lib)
+        .map_err(|e| CliError::install(format!("无法创建日志目录 {}: {e}", paths.lib.display())))?;
+    log.line(
+        "INFO",
+        "install",
+        "INSTALL_BEGIN",
+        &format!(
+            "dir={} source={source} vm={vm:?}",
+            paths.root.display()
+        ),
+    );
+    if !quiet {
+        println!("source={source}");
+        if let Some(zip) = zip {
+            println!("zip={}", zip.display());
+        }
+    }
+    log.line(
+        "INFO",
+        "install",
+        "INSTALL_SOURCE",
+        &format!(
+            "source={source} zip={:?} release_dir={}",
+            zip,
+            release_dir.display()
+        ),
+    );
+    if !quiet {
+        println!("release={}", release_dir.display());
+    }
+    let release = inspect_release_strict(release_dir)?;
+    let opts = InstallOptions {
+        dir: paths.root.clone(),
+        from: Some(release_dir.to_path_buf()),
+        vm: vm.map(str::to_string),
+        yes,
+        tag: None,
+        refresh: false,
+    };
+    install_release(
+        &paths,
+        &opts,
+        &release,
+        &log,
+        source,
+        zip.map(Path::to_path_buf),
+        quiet,
+    )
+}
+
+fn prepare_release(opts: &InstallOptions) -> Result<PreparedRelease, CliError> {
+    if let Some(from) = &opts.from {
+        return Ok(PreparedRelease {
+            source: "local",
+            zip: None,
+            dir: absolutize(from),
+            _extracted: None,
+        });
+    }
+
+    let cache = release::jit_cache_path(opts.tag.as_deref())?;
+    let cached = !opts.refresh
+        && cache.is_file()
+        && fs::metadata(&cache).map(|m| m.len() > 0).unwrap_or(false);
+    let (source, zip) = if cached {
+        ("cache", cache)
+    } else {
+        let rel = release::resolve_release(opts.tag.as_deref())?;
+        println!("release_tag={}", rel.tag);
+        let zip_url = rel.asset_url(release::JIT_ZIP)?;
+        let sums_url = rel.asset_url(release::SHA256SUMS)?;
+        release::download_verified_zip(&zip_url, &sums_url, release::JIT_ZIP, &cache)?;
+        ("downloaded", cache)
+    };
+    let required = [
+        "libInjector.so",
+        "libdstjit_host.so",
+        "libluajit-p1a-p4-p6a.so",
+        "signatures_server.json",
+    ];
+    let extracted = release::extract_zip(&zip, &required, "jit-release")?;
+    let home = release::dstjit_home()?;
+    if let Some(persisted) = release::persist_lua51ref(&home, extracted.path())? {
+        println!("lua51ref={}", persisted.display());
+    }
+    Ok(PreparedRelease {
+        source,
+        zip: Some(zip),
+        dir: extracted.path().to_path_buf(),
+        _extracted: Some(extracted),
+    })
+}
+
+fn install_release(
+    paths: &ServerPaths,
+    opts: &InstallOptions,
+    release: &Release,
+    log: &CliLog,
+    source: &str,
+    zip: Option<PathBuf>,
+    quiet: bool,
+) -> Result<InstallReport, CliError> {
     let signature_build = load_signature_build_id(&release.signatures)?;
 
     let entry = paths.entry.clone();
@@ -84,7 +247,8 @@ pub fn run_install(opts: InstallOptions) -> Result<(), CliError> {
     }
 
     let mut artifacts = BTreeMap::new();
-    for (label, src, dest) in [
+    let mut changed = false;
+    let mut copy_plan: Vec<(&str, &Path, PathBuf)> = vec![
         ("shim", &release.shim, paths.lib.join("libInjector.so")),
         ("host", &release.host, paths.lib.join("libdstjit_host.so")),
         (
@@ -103,17 +267,30 @@ pub fn run_install(opts: InstallOptions) -> Result<(), CliError> {
             &release.signatures,
             paths.lib.join("signatures_server.json"),
         ),
-    ] {
+    ];
+    if let Some(lua51ref) = &release.lua51ref {
+        copy_plan.push((
+            "lua51ref",
+            lua51ref,
+            paths.lib.join("liblua51ref-gcc9.so"),
+        ));
+    }
+    for (label, src, dest) in copy_plan {
         let (hash, action) = copy_artifact(src, &dest)?;
+        if action == "copied" {
+            changed = true;
+        }
         artifacts.insert(
             dest.file_name().unwrap().to_string_lossy().into_owned(),
             hash.clone(),
         );
-        println!(
-            "artifact={label} src={} dst={} sha256={hash} status={action}",
-            src.display(),
-            dest.display()
-        );
+        if !quiet {
+            println!(
+                "artifact={label} src={} dst={} sha256={hash} status={action}",
+                src.display(),
+                dest.display()
+            );
+        }
         log.line(
             "INFO",
             "install",
@@ -128,10 +305,12 @@ pub fn run_install(opts: InstallOptions) -> Result<(), CliError> {
 
     let config_path = paths.lib.join("dstjit.json");
     let config_action = ensure_config(&config_path, &release.config, opts.vm.as_deref(), &paths)?;
-    println!(
-        "artifact=config dst={} status={config_action}",
-        config_path.display()
-    );
+    if !quiet {
+        println!(
+            "artifact=config dst={} status={config_action}",
+            config_path.display()
+        );
+    }
     log.line(
         "INFO",
         "install",
@@ -148,9 +327,13 @@ pub fn run_install(opts: InstallOptions) -> Result<(), CliError> {
                 backup.display()
             ))
         })?;
-        println!("backup={}", backup.display());
+        if !quiet {
+            println!("backup={}", backup.display());
+        }
     } else {
-        println!("backup={} (existing)", backup.display());
+        if !quiet {
+            println!("backup={} (existing)", backup.display());
+        }
     }
 
     let wrapper = render_wrapper(&paths, &backup);
@@ -163,7 +346,9 @@ pub fn run_install(opts: InstallOptions) -> Result<(), CliError> {
         }
         Err(e) => return Err(e),
     };
-    println!("wrapper={} status={wrapper_action}", entry.display());
+    if !quiet {
+        println!("wrapper={} status={wrapper_action}", entry.display());
+    }
     log.line(
         "INFO",
         "install",
@@ -179,9 +364,11 @@ pub fn run_install(opts: InstallOptions) -> Result<(), CliError> {
     let real_build = build_id_sha16(&real)
         .map_err(|e| CliError::install(format!("无法计算真身 build_id {}: {e}", real.display())))?;
     if real_build != signature_build {
-        println!(
-            "WARN build_id mismatch real={real_build} signatures={signature_build} (不阻止安装；更新后重签)"
-        );
+        if !quiet {
+            println!(
+                "WARN build_id mismatch real={real_build} signatures={signature_build} (不阻止安装；更新后重签)"
+            );
+        }
         log.line(
             "WARN",
             "install",
@@ -194,7 +381,10 @@ pub fn run_install(opts: InstallOptions) -> Result<(), CliError> {
     let install_id = build_install_id(&artifacts, &real_build);
     let marker = json!({
         "install_id": install_id,
-        "dstjit_version": env!("CARGO_PKG_VERSION"),
+        "dstjit_version": release::embedded_version(),
+        "dstjit_commit": release::embedded_commit(),
+        "source": source,
+        "zip": zip.as_ref().map(|path| path.display().to_string()),
         "vm": vm,
         "backup": backup.display().to_string(),
         "real_build_id": real_build,
@@ -206,14 +396,16 @@ pub fn run_install(opts: InstallOptions) -> Result<(), CliError> {
         serde_json::to_string_pretty(&marker).unwrap().as_bytes(),
         0o644,
     )?;
-    println!("install_id={install_id}");
+    if !quiet {
+        println!("install_id={install_id}");
+    }
     log.line(
         "INFO",
         "install",
         "INSTALL_OK",
         &format!("install_id={install_id} vm={vm} real_build={real_build}"),
     );
-    Ok(())
+    Ok(InstallReport { artifacts, changed })
 }
 
 pub fn run_uninstall(dir: &Path) -> Result<(), CliError> {
@@ -273,35 +465,36 @@ pub fn run_uninstall(dir: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn resolve_release(explicit: Option<&Path>) -> Result<Release, CliError> {
-    let mut candidates = Vec::new();
-    if let Some(dir) = explicit {
-        candidates.push(absolutize(dir));
-    } else {
-        if let Some(dir) = std::env::var_os("DSTJIT_RELEASE_DIR") {
-            candidates.push(absolutize(Path::new(&dir)));
-        }
-        candidates.push(PathBuf::from("/usr/local/lib/dstjit/release"));
-        if let Ok(exe) = std::env::current_exe()
-            && let Some(parent) = exe.parent()
-        {
-            candidates.push(parent.join("release"));
-        }
-        candidates.push(absolutize(Path::new(".")));
+fn inspect_release_strict(dir: &Path) -> Result<Release, CliError> {
+    if !dir.is_dir() {
+        return Err(CliError::install(format!(
+            "发布目录不存在: {}",
+            dir.display()
+        )));
     }
-
-    let mut tried = Vec::new();
-    for dir in candidates {
-        tried.push(dir.display().to_string());
-        if let Some(release) = inspect_release(&dir) {
-            println!("release={}", dir.display());
-            return Ok(release);
-        }
+    let shim = find_shim(dir);
+    let host = find_named(dir, &["libdstjit_host.so"], "libdstjit_host");
+    let luajit = find_luajit(dir);
+    let mut missing = Vec::new();
+    if shim.is_none() {
+        missing.push("libInjector.so/libdstjit_shim.so");
     }
-    Err(CliError::install(format!(
-        "发布目录不完整（需要 shim/host/libluajit）；已尝试: {}",
-        tried.join(", ")
-    )))
+    if host.is_none() {
+        missing.push("libdstjit_host.so");
+    }
+    if luajit.is_none() {
+        missing.push("libluajit*.so");
+    }
+    if !missing.is_empty() {
+        return Err(CliError::install(format!(
+            "发布目录不完整（缺少: {}）: {}",
+            missing.join(", "),
+            dir.display()
+        )));
+    }
+    inspect_release(dir).ok_or_else(|| {
+        CliError::install(format!("发布目录不完整（需要 shim/host/libluajit）: {}", dir.display()))
+    })
 }
 
 fn inspect_release(dir: &Path) -> Option<Release> {
@@ -311,6 +504,10 @@ fn inspect_release(dir: &Path) -> Option<Release> {
     let shim = find_shim(dir)?;
     let host = find_named(dir, &["libdstjit_host.so"], "libdstjit_host")?;
     let luajit = find_luajit(dir)?;
+    let lua51ref = {
+        let path = dir.join(release::LUA51REF_NAME);
+        path.is_file().then_some(path)
+    };
     let signatures = dir.join("signatures_server.json");
     let config = [
         dir.join("dstjit.json"),
@@ -322,6 +519,7 @@ fn inspect_release(dir: &Path) -> Option<Release> {
         shim,
         host,
         luajit,
+        lua51ref,
         signatures,
         config,
     })
@@ -350,8 +548,23 @@ fn find_luajit(dir: &Path) -> Option<PathBuf> {
             continue;
         }
         let name = path.file_name()?.to_string_lossy().into_owned();
-        if (name.starts_with("libluajit") || name.starts_with("liblua51")) && name.contains(".so") {
+        if name.starts_with("libluajit") && name.contains(".so") {
             found.push(path);
+        }
+    }
+    if found.is_empty() {
+        for entry in fs::read_dir(dir).ok()? {
+            let path = entry.ok()?.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            if name.starts_with("liblua51")
+                && !name.starts_with("liblua51ref")
+                && name.contains(".so")
+            {
+                found.push(path);
+            }
         }
     }
     found.sort();
