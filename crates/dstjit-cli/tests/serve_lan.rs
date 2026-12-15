@@ -111,6 +111,7 @@ fn serve_lan_binds_zero_address_and_keeps_port() {
     assert!(help.status.success());
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(help_text.contains("--lan"), "{help_text}");
+    assert!(help_text.contains("--mcp"), "{help_text}");
 
     let fixture = Fixture::new("lan");
 
@@ -123,10 +124,27 @@ fn serve_lan_binds_zero_address_and_keeps_port() {
     let _ = default_child.wait();
 
     let lan_port = free_port();
-    let mut lan_child = spawn_serve(&fixture.server(), lan_port, &["--lan"]);
+    let mut lan_child = spawn_serve(&fixture.server(), lan_port, &["--lan", "--mcp"]);
     wait_ready(lan_port, &mut lan_child);
     let hex = listen_local_hex(lan_port).expect("lan listener entry in /proc/net/tcp");
     assert_eq!(hex, "00000000", "expected 0.0.0.0, got {hex}");
+
+    let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"lan-mcp","version":"0.1"}}}"#;
+    let mut stream = TcpStream::connect(("127.0.0.1", lan_port)).unwrap();
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{lan_port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{initialize}",
+        initialize.len()
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    let response = String::from_utf8_lossy(&response);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("\"serverInfo\""), "{response}");
+    assert!(
+        response.to_ascii_lowercase().contains("mcp-session-id"),
+        "{response}"
+    );
     let _ = lan_child.kill();
     let output = lan_child.wait_with_output().expect("wait lan serve");
     let stdout = String::from_utf8_lossy(&output.stdout);

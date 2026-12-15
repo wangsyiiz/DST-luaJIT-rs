@@ -56,6 +56,8 @@ pub struct ServeOptions {
     pub bind: Option<String>,
     /// 覆盖监听 host 为 `0.0.0.0`（端口沿用 `--bind` 或 8087）。
     pub lan: bool,
+    /// 是否启用内置 MCP 服务（`/mcp`，缺省关闭）。
+    pub mcp: bool,
     pub static_dir: Option<PathBuf>,
     pub saves_root: Option<PathBuf>,
     pub advertise_ip: Option<String>,
@@ -121,7 +123,7 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
     scheduler.spawn_loop(state.clone());
     state.queue.spawn_loop();
 
-    let mut router = api::router();
+    let mut router = api::router(opts.mcp);
     plugins::apply(&mut router);
     let app = router.with_state(state.clone());
 

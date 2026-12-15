@@ -488,7 +488,7 @@ fn read_queue_snapshot(mcp: &mut Mcp) -> Value {
 #[test]
 fn mcp_protocol_initialize_ping_errors_and_tool_list() {
     let fixture = Fixture::new_bare("proto");
-    let serve = Serve::spawn_no_saves(&fixture.server(), &[], &[]);
+    let serve = Serve::spawn_no_saves(&fixture.server(), &["--mcp"], &[]);
     let mut mcp = Mcp::connect(serve);
 
     // protocolVersion：支持的两个回显，其它回 2025-03-26。
@@ -595,7 +595,7 @@ fn mcp_read_only_tools_and_confirm_gates() {
         "line one\nline two needle\nline three\nanother needle line\nline five\n",
     )
     .unwrap();
-    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &["--mcp"]);
     let mut mcp = Mcp::connect(serve);
 
     // 存档列表 + apply 的 confirm 门禁。
@@ -1105,7 +1105,7 @@ fn mcp_read_only_tools_and_confirm_gates() {
 #[test]
 fn mcp_server_lifecycle_console_exec_and_metrics_sample() {
     let fixture = Fixture::new("server");
-    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &["--mcp"]);
     let mut mcp = Mcp::connect(serve);
 
     mcp.tool_ok(
@@ -1206,4 +1206,65 @@ fn mcp_server_lifecycle_console_exec_and_metrics_sample() {
     let players = mcp.tool_ok("dst_players_list", json!({}));
     assert_eq!(players["players"], json!([]));
     assert_eq!(players["shards"], json!([]));
+}
+
+#[test]
+fn mcp_is_disabled_by_default_and_returns_404() {
+    let help = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        .args(["serve", "--help"])
+        .output()
+        .expect("run serve --help");
+    assert!(help.status.success());
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.contains("--mcp"), "{help_text}");
+
+    let fixture = Fixture::new_bare("disabled");
+    let serve = Serve::spawn_no_saves(&fixture.server(), &[], &[]);
+
+    let (status, _, body) = serve.request("GET", "/api/health", &[], "");
+    assert_eq!(status, 200, "{body}");
+
+    let initialize = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "disabled-test", "version": "0.1" },
+        },
+    })
+    .to_string();
+    let (status, headers, body) = serve.request(
+        "POST",
+        "/mcp",
+        &[
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+        ],
+        &initialize,
+    );
+    assert_eq!(status, 404, "{body}");
+    assert!(
+        !body.to_ascii_lowercase().contains("<html")
+            && !body.contains("<!doctype"),
+        "disabled /mcp fell through to SPA index: {body}"
+    );
+    assert!(
+        body.contains("MCP") || body.contains("mcp") || body.contains("error"),
+        "disabled /mcp body should explain: {body}"
+    );
+    assert!(
+        headers
+            .get("content-type")
+            .is_some_and(|value| value.starts_with("application/json")),
+        "{headers:?}"
+    );
+
+    let (status, _, body) = serve.request("GET", "/mcp", &[], "");
+    assert_eq!(status, 404, "{body}");
+    assert!(!body.to_ascii_lowercase().contains("<html"));
+    let (status, _, body) = serve.request("DELETE", "/mcp", &[], "");
+    assert_eq!(status, 404, "{body}");
+    assert!(!body.to_ascii_lowercase().contains("<html"));
 }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
@@ -17,8 +17,8 @@ use crate::serve::{
     mod_updates, players, plugins, save_config, saves, scheduler, static_files, system, upload,
 };
 
-pub fn router() -> StateRouter {
-    Router::new()
+pub fn router(mcp_enabled: bool) -> StateRouter {
+    let router = Router::new()
         .route("/api/health", get(health))
         .route("/api/system", get(system_info))
         .route("/api/state", get(state))
@@ -92,9 +92,17 @@ pub fn router() -> StateRouter {
             "/api/dev/projects/{folder}/file",
             get(read_dev_file).put(write_dev_file),
         )
-        .route("/mcp", get(mcp::get).post(mcp::post).delete(mcp::delete))
         .route("/", get(static_files::index))
-        .fallback(static_files::fallback)
+        .fallback(static_files::fallback);
+    if mcp_enabled {
+        router.route("/mcp", get(mcp::get).post(mcp::post).delete(mcp::delete))
+    } else {
+        router.route("/mcp", any(mcp_disabled))
+    }
+}
+
+async fn mcp_disabled() -> ApiError {
+    ApiError::not_found("MCP 未启用（使用 dstjit serve --mcp 开启）")
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
