@@ -2,7 +2,7 @@
 
 `docker/Dockerfile` 构建一个可直接 `docker compose up` 的 **all-in-one 运行时镜像**，包含：
 
-- SteamCMD：`/opt/steamcmd`，软链 `/usr/local/bin/steamcmd`
+- SteamCMD：`/opt/steamcmd`，包装脚本 `/usr/local/bin/steamcmd`（`exec /opt/steamcmd/steamcmd.sh "$@"`）
 - DST 专服：Steam app `343050`，构建期以 `steam` 用户安装到 `/server`
 - `dstjit` CLI：release 构建，`/usr/local/bin/dstjit`
 - dstjit JIT 发布产物与签名/参考/线索输入：
@@ -93,6 +93,8 @@ docker compose logs -f dstjit
 # 停止
 docker compose down
 ```
+
+Compose 的构建参数 `DSTJIT_VERSION`（默认 `0.1.0`）与 `DSTJIT_GIT_COMMIT`（默认 `unknown`）可通过同名环境变量覆盖。
 
 Compose 不覆盖镜像默认 `CMD`，容器启动后运行：
 

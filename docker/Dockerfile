@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
 # all-in-one 运行时镜像：
-#   - SteamCMD（/opt/steamcmd + /usr/local/bin/steamcmd）
+#   - SteamCMD（/opt/steamcmd + /usr/local/bin/steamcmd 包装脚本）
 #   - DST 专服（Steam app 343050，安装在 /server）
 #   - dstjit CLI（release 构建，/usr/local/bin/dstjit）
 #   - JIT 发布产物与签名/参考/线索输入（/usr/local/lib/dstjit/release/）
@@ -77,7 +77,11 @@ RUN mkdir -p /opt/steamcmd \
     fi \
  && tar -xzf steamcmd_linux.tar.gz \
  && rm steamcmd_linux.tar.gz \
- && ln -sf /opt/steamcmd/steamcmd.sh /usr/local/bin/steamcmd
+ && printf '%s\n' \
+      '#!/bin/sh' \
+      'exec /opt/steamcmd/steamcmd.sh "$@"' \
+      > /usr/local/bin/steamcmd \
+ && chmod 0755 /usr/local/bin/steamcmd
 
 RUN groupadd --gid 1000 steam \
  && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash steam \
