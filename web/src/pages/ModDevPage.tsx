@@ -1,6 +1,16 @@
-import { useState } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertIcon, DevIcon, EditIcon, FolderIcon, PlusIcon } from '../components/icons'
+import { useEffects } from '../app/effects'
+import { useIsDark } from '../app/useIsDark'
+import {
+  AlertIcon,
+  DevIcon,
+  EditIcon,
+  ExternalIcon,
+  FolderIcon,
+  PlusIcon,
+} from '../components/icons'
+import Stepper, { Step } from '../components/rb/Stepper/Stepper'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
@@ -18,6 +28,7 @@ import type {
   DevProjectCreateRequest,
   DevProjectType,
   DevProjectUpdateRequest,
+  DevTemplate,
 } from '../lib/api/types'
 
 function emptyForm() {
@@ -27,7 +38,22 @@ function emptyForm() {
     author: '',
     version: '0.1.0',
     type: 'all_clients' as DevProjectType,
+    prefabName: '',
+    widgetName: '',
+    charName: '',
   }
+}
+
+const TEMPLATE_NAME_ERROR = '必须匹配 [A-Za-z0-9_-]{1,64}'
+
+function defaultExtraName(kind: 'prefab' | 'ui' | 'character', folder: string): string {
+  if (!folder) return ''
+  if (kind === 'ui') return `${folder}_widget`
+  return folder
+}
+
+function validTemplateName(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,64}$/.test(value)
 }
 
 function editFormFrom(project: DevProject) {
@@ -37,29 +63,56 @@ function editFormFrom(project: DevProject) {
     author: project.author,
     version: project.version,
     type: (project.all_clients_require_mod ? 'all_clients' : 'server_only') as DevProjectType,
+    prefabName: '',
+    widgetName: '',
+    charName: '',
   }
 }
 
 export function ModDevPage() {
   const queryClient = useQueryClient()
+  const dark = useIsDark()
+  const effects = useEffects()
   const projectsQuery = useQuery({
     queryKey: ['dev-projects'],
     queryFn: ({ signal }) => api.devProjects(signal),
   })
+  const templatesQuery = useQuery({
+    queryKey: ['dev-templates'],
+    queryFn: ({ signal }) => api.devTemplates(signal),
+  })
   const projects = projectsQuery.data?.projects ?? []
+  const createTemplates = (templatesQuery.data?.templates ?? []).filter((template) =>
+    template.creatable !== undefined
+      ? template.creatable
+      : template.id !== 'component' && template.id !== 'widget',
+  )
   const [open, setOpen] = useState(false)
+  const [step, setStep] = useState<1 | 2>(1)
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null)
   const [form, setForm] = useState(emptyForm)
   const [nameError, setNameError] = useState<string | null>(null)
+  const [extraErrors, setExtraErrors] = useState<Record<string, string>>({})
   const [editing, setEditing] = useState<DevProject | null>(null)
   const [editForm, setEditForm] = useState(emptyForm)
   const [editNameError, setEditNameError] = useState<string | null>(null)
+
+  const selectedTemplate =
+    createTemplates.find((template) => template.id === selectedTemplateId) ?? null
+
+  function resetCreate() {
+    setStep(1)
+    setSelectedTemplateId(null)
+    setForm(emptyForm())
+    setNameError(null)
+    setExtraErrors({})
+  }
 
   const create = useMutation({
     mutationFn: (body: DevProjectCreateRequest) => api.createDevProject(body),
     onSuccess: async (result) => {
       setOpen(false)
-      setForm(emptyForm())
-      setNameError(null)
+      resetCreate()
       toast.success(`已创建 ${result.folder}`)
       await queryClient.invalidateQueries({ queryKey: ['dev-projects'] })
     },
@@ -79,13 +132,72 @@ export function ModDevPage() {
   })
 
   function openCreate() {
-    setForm(emptyForm())
-    setNameError(null)
+    resetCreate()
     setOpen(true)
   }
 
   function closeCreate() {
     if (!create.isPending) setOpen(false)
+  }
+
+  function selectTemplate(template: DevTemplate) {
+    setSelectedTemplateId(template.id)
+    setExtraErrors({})
+    setForm((prev) => {
+      const next = { ...prev }
+      next.type = template.id === 'server' ? 'server_only' : 'all_clients'
+      if (template.id === 'prefab') {
+        next.prefabName = prev.prefabName || defaultExtraName('prefab', prev.name)
+      }
+      if (template.id === 'ui') {
+        next.widgetName = prev.widgetName || defaultExtraName('ui', prev.name)
+      }
+      if (template.id === 'character') {
+        next.charName = prev.charName || defaultExtraName('character', prev.name)
+      }
+      return next
+    })
+  }
+
+  function updateName(value: string) {
+    setForm((prev) => {
+      const next = { ...prev, name: value }
+      if (selectedTemplate?.id === 'prefab' && (!prev.prefabName || prev.prefabName === prev.name)) {
+        next.prefabName = value
+      }
+      if (
+        selectedTemplate?.id === 'ui' &&
+        (!prev.widgetName || prev.widgetName === defaultExtraName('ui', prev.name))
+      ) {
+        next.widgetName = defaultExtraName('ui', value)
+      }
+      if (
+        selectedTemplate?.id === 'character' &&
+        (!prev.charName || prev.charName === prev.name)
+      ) {
+        next.charName = value
+      }
+      return next
+    })
+    if (nameError) setNameError(null)
+  }
+
+  function goNext() {
+    if (!selectedTemplate) return
+    setForm((prev) => {
+      const next = { ...prev }
+      if (selectedTemplate.id === 'prefab' && !next.prefabName) {
+        next.prefabName = defaultExtraName('prefab', next.name)
+      }
+      if (selectedTemplate.id === 'ui' && !next.widgetName) {
+        next.widgetName = defaultExtraName('ui', next.name)
+      }
+      if (selectedTemplate.id === 'character' && !next.charName) {
+        next.charName = defaultExtraName('character', next.name)
+      }
+      return next
+    })
+    setStep(2)
   }
 
   function submitCreate() {
@@ -98,6 +210,18 @@ export function ModDevPage() {
       return
     }
     setNameError(null)
+    const errors: Record<string, string> = {}
+    if (selectedTemplate?.id === 'prefab' && !validTemplateName(form.prefabName)) {
+      errors.prefabName = TEMPLATE_NAME_ERROR
+    }
+    if (selectedTemplate?.id === 'ui' && !validTemplateName(form.widgetName)) {
+      errors.widgetName = TEMPLATE_NAME_ERROR
+    }
+    if (selectedTemplate?.id === 'character' && !validTemplateName(form.charName)) {
+      errors.charName = TEMPLATE_NAME_ERROR
+    }
+    setExtraErrors(errors)
+    if (Object.keys(errors).length > 0) return
     const body: DevProjectCreateRequest = {
       folder: form.name,
       name: form.name,
@@ -105,7 +229,11 @@ export function ModDevPage() {
       author: form.author,
       version: form.version,
       type: form.type,
+      template: selectedTemplate?.id ?? 'blank',
     }
+    if (selectedTemplate?.id === 'prefab') body.prefabName = form.prefabName
+    if (selectedTemplate?.id === 'ui') body.widgetName = form.widgetName
+    if (selectedTemplate?.id === 'character') body.charName = form.charName
     create.mutate(body)
   }
 
@@ -141,13 +269,23 @@ export function ModDevPage() {
       <PageHeader
         title="模组开发"
         actions={
-          <Button
-            variant="primary"
-            icon={<PlusIcon size={14} />}
-            onClick={openCreate}
-          >
-            创建模组
-          </Button>
+          <>
+            <a
+              href="steam://openurl/https://store.steampowered.com/app/245850/"
+              data-testid="dev-official-tools-link"
+              className="inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-[color:var(--action-control-border)] bg-[var(--action-control-bg)] px-3 text-sm font-medium whitespace-nowrap text-ink transition-colors hover:bg-[var(--action-control-hover)]"
+            >
+              <ExternalIcon size={14} />
+              官方模组工具
+            </a>
+            <Button
+              variant="primary"
+              icon={<PlusIcon size={14} />}
+              onClick={openCreate}
+            >
+              创建模组
+            </Button>
+          </>
         }
       />
       <div className="scroll-slim min-h-0 flex-1 overflow-y-auto p-4">
@@ -202,72 +340,215 @@ export function ModDevPage() {
         title="创建模组"
         size="wide"
         footer={
-          <>
-            <Button variant="ghost" onClick={closeCreate} disabled={create.isPending}>
-              取消
-            </Button>
-            <Button variant="primary" loading={create.isPending} onClick={submitCreate}>
-              创建
-            </Button>
-          </>
+          step === 1 ? (
+            <>
+              <Button variant="ghost" onClick={closeCreate} disabled={create.isPending}>
+                取消
+              </Button>
+              <Button
+                variant="primary"
+                disabled={!selectedTemplate}
+                onClick={goNext}
+                data-testid="dev-create-next"
+              >
+                下一步
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                variant="ghost"
+                onClick={() => setStep(1)}
+                disabled={create.isPending}
+              >
+                上一步
+              </Button>
+              <Button
+                variant="primary"
+                loading={create.isPending}
+                onClick={submitCreate}
+                data-testid="dev-create-submit"
+              >
+                创建
+              </Button>
+            </>
+          )
         }
       >
-        <div className="grid gap-3">
-          <Field
-            label="名称"
-            htmlFor="dev-name"
-            hint="[A-Za-z0-9_-]{1,64}"
-            error={nameError}
+        <div data-testid="dev-create-stepper" data-step={step}>
+          <Stepper
+            step={step}
+            onStepChange={(next) => setStep(next === 2 ? 2 : 1)}
+            indicator="numbers"
+            orientation="horizontal"
+            transition={effects.motionEnabled ? 'slide' : 'none'}
+            linear
+            disableStepIndicators
+            showFooter={false}
+            frame={false}
+            radius={12}
+            width="100%"
+            theme={dark ? 'dark' : 'light'}
+            style={
+              {
+                '--stepper-frame': 'transparent',
+                '--stepper-frame-edge': 'var(--border)',
+                '--stepper-frame-highlight': 'transparent',
+                '--stepper-frame-shadow': 'none',
+                '--stepper-tile': 'transparent',
+                '--stepper-tile-edge': 'var(--border)',
+                '--stepper-tile-highlight': 'transparent',
+                '--stepper-tile-shadow': 'none',
+                '--stepper-well': 'transparent',
+                '--stepper-track': 'var(--border)',
+                '--stepper-ink': 'var(--text)',
+                '--stepper-muted': 'var(--text-muted)',
+                '--stepper-faint': 'var(--text-faint)',
+                '--stepper-ring': 'var(--focus-ring)',
+                '--stepper-solid': 'var(--accent)',
+                '--stepper-solid-ink': 'var(--accent-contrast)',
+                '--stepper-hover-fill': 'var(--hover)',
+                '--stepper-hover': 'none',
+                '--stepper-solid-hover': 'none',
+                '--stepper-press': 'none',
+              } as CSSProperties
+            }
           >
-            <TextInput
-              id="dev-name"
-              value={form.name}
-              onChange={(event) => {
-                setForm((prev) => ({ ...prev, name: event.target.value }))
-                if (nameError) setNameError(null)
-              }}
-            />
-          </Field>
-          <Field label="描述" htmlFor="dev-description">
-            <Textarea
-              id="dev-description"
-              className="min-h-[72px]"
-              value={form.description}
-              onChange={(event) =>
-                setForm((prev) => ({ ...prev, description: event.target.value }))
-              }
-            />
-          </Field>
-          <Field label="作者" htmlFor="dev-author">
-            <TextInput
-              id="dev-author"
-              value={form.author}
-              onChange={(event) => setForm((prev) => ({ ...prev, author: event.target.value }))}
-            />
-          </Field>
-          <Field label="版本" htmlFor="dev-version">
-            <TextInput
-              id="dev-version"
-              value={form.version}
-              onChange={(event) => setForm((prev) => ({ ...prev, version: event.target.value }))}
-            />
-          </Field>
-          <Field label="类型">
-            <SegmentedTabs
-              ariaLabel="类型"
-              items={[
-                { value: 'all_clients', label: '所有客户端必需' },
-                { value: 'server_only', label: '仅服务端' },
-              ]}
-              value={form.type}
-              onChange={(next) =>
-                setForm((prev) => ({ ...prev, type: next as DevProjectType }))
-              }
-            />
-          </Field>
-          <Field label="api_version" readonly htmlFor="dev-api-version">
-            <TextInput id="dev-api-version" value="10" readOnly />
-          </Field>
+            <Step title="选择模板">
+              {templatesQuery.isLoading ? (
+                <LoadingBlock />
+              ) : templatesQuery.error && !templatesQuery.data ? (
+                <ErrorState
+                  message={describeError(templatesQuery.error)}
+                  onRetry={() => void templatesQuery.refetch()}
+                />
+              ) : (
+                <div
+                  data-testid="dev-template-grid"
+                  role="radiogroup"
+                  aria-label="模板"
+                  className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 min-[900px]:grid-cols-3"
+                >
+                  {createTemplates.map((template) => (
+                    <TemplateCard
+                      key={template.id}
+                      template={template}
+                      selected={template.id === selectedTemplateId}
+                      onSelect={() => selectTemplate(template)}
+                    />
+                  ))}
+                </div>
+              )}
+            </Step>
+            <Step title="模组信息">
+              <div className="grid gap-3">
+                <Field
+                  label="名称"
+                  htmlFor="dev-name"
+                  hint="[A-Za-z0-9_-]{1,64}"
+                  error={nameError}
+                >
+                  <TextInput
+                    id="dev-name"
+                    value={form.name}
+                    onChange={(event) => updateName(event.target.value)}
+                  />
+                </Field>
+                {selectedTemplate?.id === 'prefab' ? (
+                  <Field
+                    label="Prefab 名称"
+                    htmlFor="dev-prefab-name"
+                    error={extraErrors.prefabName}
+                  >
+                    <TextInput
+                      id="dev-prefab-name"
+                      value={form.prefabName}
+                      onChange={(event) => {
+                        setForm((prev) => ({ ...prev, prefabName: event.target.value }))
+                        if (extraErrors.prefabName) setExtraErrors({})
+                      }}
+                    />
+                  </Field>
+                ) : null}
+                {selectedTemplate?.id === 'ui' ? (
+                  <Field
+                    label="Widget 名称"
+                    htmlFor="dev-widget-name"
+                    error={extraErrors.widgetName}
+                  >
+                    <TextInput
+                      id="dev-widget-name"
+                      value={form.widgetName}
+                      onChange={(event) => {
+                        setForm((prev) => ({ ...prev, widgetName: event.target.value }))
+                        if (extraErrors.widgetName) setExtraErrors({})
+                      }}
+                    />
+                  </Field>
+                ) : null}
+                {selectedTemplate?.id === 'character' ? (
+                  <Field
+                    label="角色名"
+                    htmlFor="dev-char-name"
+                    error={extraErrors.charName}
+                  >
+                    <TextInput
+                      id="dev-char-name"
+                      value={form.charName}
+                      onChange={(event) => {
+                        setForm((prev) => ({ ...prev, charName: event.target.value }))
+                        if (extraErrors.charName) setExtraErrors({})
+                      }}
+                    />
+                  </Field>
+                ) : null}
+                <Field label="描述" htmlFor="dev-description">
+                  <Textarea
+                    id="dev-description"
+                    className="min-h-[72px]"
+                    value={form.description}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, description: event.target.value }))
+                    }
+                  />
+                </Field>
+                <Field label="作者" htmlFor="dev-author">
+                  <TextInput
+                    id="dev-author"
+                    value={form.author}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, author: event.target.value }))
+                    }
+                  />
+                </Field>
+                <Field label="版本" htmlFor="dev-version">
+                  <TextInput
+                    id="dev-version"
+                    value={form.version}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, version: event.target.value }))
+                    }
+                  />
+                </Field>
+                <Field label="类型">
+                  <SegmentedTabs
+                    ariaLabel="类型"
+                    items={[
+                      { value: 'all_clients', label: '所有客户端必需' },
+                      { value: 'server_only', label: '仅服务端' },
+                    ]}
+                    value={form.type}
+                    onChange={(next) =>
+                      setForm((prev) => ({ ...prev, type: next as DevProjectType }))
+                    }
+                  />
+                </Field>
+                <Field label="api_version" readonly htmlFor="dev-api-version">
+                  <TextInput id="dev-api-version" value="10" readOnly />
+                </Field>
+              </div>
+            </Step>
+          </Stepper>
         </div>
       </Dialog>
 
@@ -353,6 +634,43 @@ export function ModDevPage() {
   )
 }
 
+function TemplateCard({
+  template,
+  selected,
+  onSelect,
+}: {
+  template: DevTemplate
+  selected: boolean
+  onSelect: () => void
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      data-testid="dev-template-card"
+      data-template-id={template.id}
+      data-selected={selected ? 'true' : 'false'}
+      onClick={onSelect}
+      className={
+        'flex min-h-[92px] w-full flex-col gap-2 rounded-lg border p-3 text-left transition-colors ' +
+        (selected
+          ? 'border-accent bg-hover/45'
+          : 'border-line bg-transparent hover:border-line-strong hover:bg-hover/25')
+      }
+    >
+      <span className="text-sm font-semibold text-ink">{template.title}</span>
+      <span className="flex flex-col gap-0.5 font-mono text-xs text-faint">
+        {template.files.map((file) => (
+          <span key={file} className="truncate">
+            {file}
+          </span>
+        ))}
+      </span>
+    </button>
+  )
+}
+
 function ProjectCard({
   project,
   index,
@@ -371,7 +689,7 @@ function ProjectCard({
       <a
         href={href}
         target="_blank"
-        rel="noopener noreferrer"
+        rel="opener"
         aria-label={`打开 ${project.name || project.folder}`}
         className="flex h-full min-w-0 flex-col"
       >

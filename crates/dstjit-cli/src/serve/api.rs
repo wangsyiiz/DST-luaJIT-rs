@@ -80,7 +80,13 @@ pub fn router() -> StateRouter {
             "/api/dev/projects",
             get(list_dev_projects).post(create_dev_project),
         )
+        .route("/api/dev/templates", get(list_dev_templates))
         .route("/api/dev/projects/{folder}", patch(update_dev_project))
+        .route(
+            "/api/dev/projects/{folder}/templates",
+            post(add_dev_template),
+        )
+        .route("/api/dev/projects/{folder}/dirs", post(create_dev_dir))
         .route("/api/dev/projects/{folder}/files", get(list_dev_files))
         .route(
             "/api/dev/projects/{folder}/file",
@@ -299,12 +305,32 @@ async fn list_dev_projects(State(state): State<AppState>) -> Result<Json<Value>,
     Ok(Json(dev::list(&state)?))
 }
 
+async fn list_dev_templates(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(dev::templates(&state)?))
+}
+
 async fn create_dev_project(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (status, value) = dev::create(&state, &body)?;
     Ok((status, Json(value)))
+}
+
+async fn add_dev_template(
+    State(state): State<AppState>,
+    Path(folder): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(dev::add_template(&state, &folder, &body)?))
+}
+
+async fn create_dev_dir(
+    State(state): State<AppState>,
+    Path(folder): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(dev::mkdir(&state, &folder, &body)?))
 }
 
 async fn update_dev_project(

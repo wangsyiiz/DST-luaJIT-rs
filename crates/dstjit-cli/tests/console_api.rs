@@ -4250,3 +4250,237 @@ fn dev_update_api_spawns_cli_and_maps_errors() {
     );
     assert_eq!(status, 400, "{body}");
 }
+
+#[test]
+fn dev_templates_api_lists_and_creates_with_templates() {
+    let fixture = Fixture::new_bare("dev-templates");
+    fs::create_dir_all(fixture.saves_root()).unwrap();
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+
+    let (status, body) = serve.http("GET", "/api/dev/templates", None);
+    assert_eq!(status, 200, "{body}");
+    let templates = json_body(&body)["templates"].as_array().expect("templates").clone();
+    let ids: Vec<&str> = templates
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "blank",
+            "prefab",
+            "hook",
+            "recipe",
+            "worldgen",
+            "ui",
+            "server",
+            "character",
+            "component",
+            "widget"
+        ]
+    );
+    let component = templates
+        .iter()
+        .find(|item| item["id"] == "component")
+        .unwrap();
+    assert_eq!(component["addable"], true);
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects",
+        Some(
+            r#"{"folder":"prefab_mod","name":"Prefab Mod","type":"all_clients","template":"prefab","prefabName":"sword"}"#,
+        ),
+    );
+    assert_eq!(status, 201, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["template"], "prefab", "{body}");
+    assert!(
+        value["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == "scripts/prefabs/sword.lua"),
+        "{body}"
+    );
+    let project = fixture.server().join("dev_mods/prefab_mod");
+    assert!(project.join("scripts/prefabs/sword.lua").is_file());
+    let modmain = fs::read_to_string(project.join("modmain.lua")).unwrap();
+    assert!(modmain.contains("PrefabFiles"), "{modmain}");
+    assert!(modmain.contains("\"sword\""), "{modmain}");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects",
+        Some(r#"{"folder":"ui_mod","template":"ui","widgetName":"hud_widget"}"#),
+    );
+    assert_eq!(status, 201, "{body}");
+    assert!(
+        fixture
+            .server()
+            .join("dev_mods/ui_mod/scripts/widgets/hud_widget.lua")
+            .is_file()
+    );
+
+    // 不传 template 保持旧行为（blank）。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects",
+        Some(r#"{"folder":"legacy_mod","type":"all_clients"}"#),
+    );
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(json_body(&body)["template"], "blank");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects",
+        Some(r#"{"folder":"bad_template","template":"component"}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects",
+        Some(r#"{"folder":"bad_name","template":"prefab","prefabName":"bad/name"}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(!fixture.server().join("dev_mods/bad_name").exists());
+
+    // add template
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/prefab_mod/templates",
+        Some(r#"{"template":"component","name":"health"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["template"], "component");
+    assert!(project.join("scripts/components/health.lua").is_file());
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/prefab_mod/templates",
+        Some(r#"{"template":"component","name":"health"}"#),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert!(json_body(&body)["error"].as_str().unwrap().contains("已存在"));
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/prefab_mod/templates",
+        Some(r#"{"template":"worldgen"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(project.join("modworldgenmain.lua").is_file());
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/prefab_mod/templates",
+        Some(r#"{"template":"worldgen"}"#),
+    );
+    assert_eq!(status, 409, "{body}");
+
+    for template in ["recipe", "hook", "server"] {
+        let body_json = json!({ "template": template }).to_string();
+        let (status, body) =
+            serve.http("POST", "/api/dev/projects/prefab_mod/templates", Some(&body_json));
+        assert_eq!(status, 200, "{template}: {body}");
+        let (status, body) =
+            serve.http("POST", "/api/dev/projects/prefab_mod/templates", Some(&body_json));
+        assert_eq!(status, 409, "{template}: {body}");
+    }
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/missing_mod/templates",
+        Some(r#"{"template":"prefab"}"#),
+    );
+    assert_eq!(status, 404, "{body}");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/prefab_mod/templates",
+        Some(r#"{"template":"blank"}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+}
+
+#[test]
+fn dev_dirs_api_creates_empty_dirs_and_maps_errors() {
+    let fixture = Fixture::new_bare("dev-dirs");
+    fs::create_dir_all(fixture.saves_root()).unwrap();
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects",
+        Some(r#"{"folder":"dir_mod","type":"all_clients"}"#),
+    );
+    assert_eq!(status, 201, "{body}");
+    let project = fixture.server().join("dev_mods/dir_mod");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/dir_mod/dirs",
+        Some(r#"{"path":"maps"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body), json!({"ok": true, "path": "maps"}));
+    assert!(project.join("maps").is_dir());
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/dir_mod/dirs",
+        Some(r#"{"path":"a/b"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(project.join("a/b").is_dir());
+
+    let (status, body) = serve.http("GET", "/api/dev/projects/dir_mod/files", None);
+    assert_eq!(status, 200, "{body}");
+    let files = json_body(&body)["files"].as_array().unwrap().clone();
+    let maps = files
+        .iter()
+        .find(|entry| entry["path"] == "maps")
+        .expect("empty dir listed");
+    assert_eq!(maps["type"], "dir", "{body}");
+    assert!(files.iter().any(|entry| entry["path"] == "a/b"), "{body}");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/dir_mod/dirs",
+        Some(r#"{"path":"maps"}"#),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert!(json_body(&body)["error"].as_str().unwrap().contains("已存在"));
+
+    for bad in [
+        r#"{"path":"../x"}"#,
+        r#"{"path":"/etc/passwd"}"#,
+        r#"{"path":"a//b"}"#,
+        r#"{"path":"a b"}"#,
+        r#"{"path":"中文"}"#,
+        r#"{"path":""}"#,
+        r#"{}"#,
+        r#"{"path":123}"#,
+    ] {
+        let (status, body) = serve.http(
+            "POST",
+            "/api/dev/projects/dir_mod/dirs",
+            Some(bad),
+        );
+        assert_eq!(status, 400, "bad body {bad}: {body}");
+    }
+
+    let long_path = "a".repeat(257);
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/dir_mod/dirs",
+        Some(&json!({"path": long_path}).to_string()),
+    );
+    assert_eq!(status, 400, "{body}");
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/dev/projects/missing_mod/dirs",
+        Some(r#"{"path":"maps"}"#),
+    );
+    assert_eq!(status, 404, "{body}");
+}

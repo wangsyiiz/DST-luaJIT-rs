@@ -19,6 +19,7 @@ pub const MAX_NAME_CHARS: usize = 128;
 pub const MAX_DESCRIPTION_CHARS: usize = 1024;
 pub const MAX_AUTHOR_CHARS: usize = 128;
 pub const MAX_VERSION_CHARS: usize = 32;
+pub const MAX_EXTRA_NAME_CHARS: usize = 64;
 pub const MAX_LIST_ENTRIES: usize = 1000;
 pub const MAX_READ_BYTES: u64 = 512 * 1024;
 pub const MAX_WRITE_BYTES: usize = 1024 * 1024;
@@ -30,11 +31,35 @@ const DEFAULT_AUTHOR: &str = "Your Name";
 pub struct NewOptions {
     pub folder: String,
     pub dir: Option<PathBuf>,
+    pub template: String,
+    pub prefab_name: Option<String>,
+    pub widget_name: Option<String>,
+    pub char_name: Option<String>,
     pub name: Option<String>,
     pub description: Option<String>,
     pub author: Option<String>,
     pub version: Option<String>,
     pub server_only: bool,
+    pub json: bool,
+}
+
+pub struct TemplatesOptions {
+    pub dir: Option<PathBuf>,
+    pub json: bool,
+}
+
+pub struct AddOptions {
+    pub folder: String,
+    pub template: String,
+    pub dir: Option<PathBuf>,
+    pub name: Option<String>,
+    pub json: bool,
+}
+
+pub struct MkdirOptions {
+    pub folder: String,
+    pub path: String,
+    pub dir: Option<PathBuf>,
     pub json: bool,
 }
 
@@ -313,6 +338,55 @@ fn prepare_write_parent(
     Ok(canonical)
 }
 
+/// 在工程根内创建目录（支持多级，父目录自动创建）；路径必须已在工程内。
+fn create_project_dir(
+    root: &Path,
+    root_canonical: &Path,
+    rel: &Path,
+) -> Result<Value, CliError> {
+    let rel_text = rel.to_string_lossy().replace('\\', "/");
+    let Some(dir_name) = rel.file_name() else {
+        return Err(CliError::usage("目录路径缺少最后一级名称"));
+    };
+    let parent = prepare_write_parent(root, root_canonical, rel)?;
+    let target = parent.join(dir_name);
+    match fs::symlink_metadata(&target) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                let resolved = fs::canonicalize(&target).map_err(|e| {
+                    CliError::usage(format!(
+                        "目标符号链接无效 {}: {e}",
+                        rel_text
+                    ))
+                })?;
+                if !inside_root(&resolved, root_canonical) {
+                    return Err(CliError::usage("路径越界：目标指向工程外"));
+                }
+            }
+            let kind = if meta.is_dir() { "目录" } else { "文件" };
+            return Err(CliError::usage(format!(
+                "{kind}已存在: {rel_text}"
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(CliError::usage(format!(
+                "无法访问 {rel_text}: {e}"
+            )));
+        }
+    }
+    fs::create_dir(&target).map_err(|e| {
+        CliError::install(format!(
+            "无法创建目录 {}: {e}",
+            target.display()
+        ))
+    })?;
+    Ok(json!({
+        "ok": true,
+        "path": rel_text,
+    }))
+}
+
 fn read_content_file(path: &Path) -> Result<Vec<u8>, CliError> {
     let mut bytes = Vec::new();
     if path == Path::new("-") {
@@ -487,8 +561,528 @@ const SKELETON_MODMAIN: &str = concat!(
     "end)\n",
 );
 
+pub const CREATE_TEMPLATES: [&str; 8] = [
+    "blank",
+    "prefab",
+    "hook",
+    "recipe",
+    "worldgen",
+    "ui",
+    "server",
+    "character",
+];
+
+pub const ADD_TEMPLATES: [&str; 8] = [
+    "prefab",
+    "component",
+    "widget",
+    "character",
+    "worldgen",
+    "recipe",
+    "hook",
+    "server",
+];
+
+fn templates_manifest() -> Value {
+    json!({
+        "templates": [
+            {
+                "id": "blank",
+                "title": "空白模组",
+                "files": ["modinfo.lua", "modmain.lua"],
+                "addable": false,
+                "creatable": true,
+                "fields": []
+            },
+            {
+                "id": "prefab",
+                "title": "自定义物品",
+                "files": ["modinfo.lua", "modmain.lua", "scripts/prefabs/{prefab_name}.lua"],
+                "addable": true,
+                "creatable": true,
+                "fields": ["prefab_name"]
+            },
+            {
+                "id": "hook",
+                "title": "原版修改",
+                "files": ["modinfo.lua", "modmain.lua"],
+                "addable": true,
+                "creatable": true,
+                "fields": []
+            },
+            {
+                "id": "recipe",
+                "title": "配方",
+                "files": ["modinfo.lua", "modmain.lua"],
+                "addable": true,
+                "creatable": true,
+                "fields": []
+            },
+            {
+                "id": "worldgen",
+                "title": "世界生成",
+                "files": ["modinfo.lua", "modmain.lua", "modworldgenmain.lua"],
+                "addable": true,
+                "creatable": true,
+                "fields": []
+            },
+            {
+                "id": "ui",
+                "title": "客户端 UI",
+                "files": ["modinfo.lua", "modmain.lua", "scripts/widgets/{widget_name}.lua"],
+                "addable": false,
+                "creatable": true,
+                "fields": ["widget_name"]
+            },
+            {
+                "id": "server",
+                "title": "服务端 RPC",
+                "files": ["modinfo.lua", "modmain.lua"],
+                "addable": true,
+                "creatable": true,
+                "fields": []
+            },
+            {
+                "id": "character",
+                "title": "角色",
+                "files": [
+                    "modinfo.lua",
+                    "modmain.lua",
+                    "scripts/prefabs/{char_name}.lua",
+                    "scripts/speech_{char_name}.lua",
+                    "bigportraits/",
+                    "images/",
+                    "anim/"
+                ],
+                "addable": true,
+                "creatable": true,
+                "fields": ["char_name"]
+            },
+            {
+                "id": "component",
+                "title": "组件",
+                "files": ["scripts/components/{name}.lua"],
+                "addable": true,
+                "creatable": false,
+                "fields": ["name"]
+            },
+            {
+                "id": "widget",
+                "title": "控件",
+                "files": ["scripts/widgets/{name}.lua"],
+                "addable": true,
+                "creatable": false,
+                "fields": ["name"]
+            }
+        ]
+    })
+}
+
+fn validate_extra_name(label: &str, value: &str) -> Result<(), CliError> {
+    let valid = !value.is_empty()
+        && value.chars().count() <= MAX_EXTRA_NAME_CHARS
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !valid {
+        return Err(CliError::usage(format!(
+            "{label} 必须匹配 [A-Za-z0-9_-]{{1,{MAX_EXTRA_NAME_CHARS}}}"
+        )));
+    }
+    Ok(())
+}
+
+fn base_modmain(prefab_files: &[String], blocks: &[String]) -> String {
+    let mut out = String::from("-- 该文件在受限 env 中运行；GLOBAL 指向 _G。\n");
+    if prefab_files.is_empty() {
+        out.push_str("PrefabFiles = {}\n");
+    } else {
+        let rendered: Vec<String> = prefab_files.iter().map(|name| lua_string(name)).collect();
+        out.push_str(&format!("PrefabFiles = {{ {} }}\n", rendered.join(", ")));
+    }
+    out.push_str("Assets = {}\n");
+    for block in blocks {
+        out.push('\n');
+        out.push_str(block);
+        if !block.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out.push_str(
+        "\nAddPlayerPostInit(function(player)\n  if not GLOBAL.TheWorld or not GLOBAL.TheWorld.ismastersim then\n    return\n  end\nend)\n",
+    );
+    out
+}
+
+const HOOK_BLOCK: &str = concat!(
+    "-- [dstjit template: hook] begin\n",
+    "AddPrefabPostInit(\"campfire\", function(inst)\n",
+    "  if not GLOBAL.TheWorld or not GLOBAL.TheWorld.ismastersim then\n",
+    "    return\n",
+    "  end\n",
+    "  -- 在这里修改 campfire 实例，保持原版逻辑不变。\n",
+    "end)\n",
+    "\n",
+    "AddComponentPostInit(\"health\", function(self)\n",
+    "  -- 在这里扩展 health 组件，保持原版逻辑不变。\n",
+    "end)\n",
+    "-- [dstjit template: hook] end\n",
+);
+
+const RECIPE_BLOCK: &str = concat!(
+    "-- [dstjit template: recipe] begin\n",
+    "AddRecipe2(\n",
+    "  \"example_item\",\n",
+    "  { Ingredient(\"twigs\", 1) },\n",
+    "  GLOBAL.TECH.SCIENCE_ONE,\n",
+    "  { product = \"example_item\" },\n",
+    "  { \"TOOLS\" }\n",
+    ")\n",
+    "-- [dstjit template: recipe] end\n",
+);
+
+const SERVER_BLOCK: &str = concat!(
+    "-- [dstjit template: server] begin\n",
+    "AddModRPCHandler(\"mod_rpc\", \"ping\", function(player, ...)\n",
+    "  -- 服务端处理客户端请求；默认什么都不做。\n",
+    "end)\n",
+    "\n",
+    "AddShardModRPCHandler(\"mod_rpc\", \"sync\", function(shard_id, ...)\n",
+    "  -- 跨 shard 消息；默认什么都不做。\n",
+    "end)\n",
+    "\n",
+    "AddGamePostInit(function()\n",
+    "  -- 世界初始化完成后执行；默认不改变原版逻辑。\n",
+    "end)\n",
+    "-- [dstjit template: server] end\n",
+);
+
+fn ui_block(widget_name: &str) -> String {
+    let module = lua_string(&format!("widgets/{widget_name}"));
+    format!(
+        concat!(
+            "-- [dstjit template: ui] begin\n",
+            "AddClassPostConstruct(\"widgets/controls\", function(self, owner)\n",
+            "  if not GLOBAL.TheFrontEnd or not GLOBAL.ThePlayer then\n",
+            "    return\n",
+            "  end\n",
+            "  if self.mod_widget then\n",
+            "    return\n",
+            "  end\n",
+            "  local ok, ModWidget = pcall(require, {module})\n",
+            "  if not ok or not ModWidget then\n",
+            "    return\n",
+            "  end\n",
+            "  self.mod_widget = self:AddChild(ModWidget(owner))\n",
+            "end)\n",
+            "-- [dstjit template: ui] end\n",
+        ),
+        module = module,
+    )
+}
+
+fn character_block(char_name: &str) -> String {
+    let name = lua_string(char_name);
+    format!(
+        concat!(
+            "-- [dstjit template: character] begin\n",
+            "AddCharacterRecipe({name}, {{}}, GLOBAL.TECH.NONE, {{ product = {name} }})\n",
+            "-- [dstjit template: character] end\n",
+        ),
+        name = name,
+    )
+}
+
+fn prefab_lua(name: &str) -> String {
+    format!(
+        concat!(
+            "-- 最小 Prefab 骨架；可按需添加更多组件（edible / equippable / finiteuses）。\n",
+            "local assets = {{}}\n",
+            "\n",
+            "local function fn()\n",
+            "  local inst = CreateEntity()\n",
+            "  inst.entity:AddTransform()\n",
+            "  inst.entity:AddAnimState()\n",
+            "  inst.entity:AddNetwork()\n",
+            "\n",
+            "  MakeInventoryPhysics(inst)\n",
+            "\n",
+            "  inst:AddTag(\"item\")\n",
+            "\n",
+            "  inst.entity:SetPristine()\n",
+            "  if not TheWorld or not TheWorld.ismastersim then\n",
+            "    return inst\n",
+            "  end\n",
+            "\n",
+            "  inst:AddComponent(\"inventoryitem\")\n",
+            "  inst:AddComponent(\"stackable\")\n",
+            "  inst.components.stackable.maxsize = TUNING.STACK_SIZE_SMALLITEM\n",
+            "\n",
+            "  -- 可按需添加：\n",
+            "  -- inst:AddComponent(\"edible\")\n",
+            "  -- inst:AddComponent(\"equippable\")\n",
+            "  -- inst:AddComponent(\"finiteuses\")\n",
+            "\n",
+            "  return inst\n",
+            "end\n",
+            "\n",
+            "return Prefab({label}, fn, assets)\n",
+        ),
+        label = lua_string(name),
+    )
+}
+
+fn component_lua(name: &str) -> String {
+    format!(
+        concat!(
+            "-- 最小 Component 骨架：{comment}\n",
+            "local Component = require(\"components/component\")\n",
+            "\n",
+            "local ModComponent = Class(Component, function(self, inst)\n",
+            "  self.inst = inst\n",
+            "end)\n",
+            "\n",
+            "-- 生命周期示例：\n",
+            "-- function ModComponent:OnSave() return {{}} end\n",
+            "-- function ModComponent:OnLoad(data) end\n",
+            "\n",
+            "return ModComponent\n",
+        ),
+        comment = name,
+    )
+}
+
+fn widget_lua(name: &str) -> String {
+    let label = lua_string(name);
+    format!(
+        concat!(
+            "-- 最小 Widget 骨架：{comment}\n",
+            "local Widget = require(\"widgets/widget\")\n",
+            "local Text = require(\"widgets/text\")\n",
+            "\n",
+            "local ModWidget = Class(Widget, function(self, owner)\n",
+            "  Widget._ctor(self, {label})\n",
+            "  self.owner = owner\n",
+            "  self:CreateChildren()\n",
+            "end)\n",
+            "\n",
+            "function ModWidget:CreateChildren()\n",
+            "  self.label = self:AddChild(Text(ACTUAL_GENERIC_FONT, 28))\n",
+            "  self.label:SetRegionSize(240, 40)\n",
+            "  self.label:SetString({label})\n",
+            "end\n",
+            "\n",
+            "return ModWidget\n",
+        ),
+        comment = name,
+        label = label,
+    )
+}
+
+const SKELETON_SPEECH: &str = concat!(
+    "-- 角色台词：可按需补充 STRINGS 条目。\n",
+    "return {\n",
+    "  ACTIONFAIL =\n",
+    "  {\n",
+    "    GENERIC =\n",
+    "    {\n",
+    "      NOTNOW = \"现在不行。\",\n",
+    "    },\n",
+    "  },\n",
+    "  DESCRIBE =\n",
+    "  {\n",
+    "  },\n",
+    "}\n",
+);
+
+fn character_prefab_lua(char_name: &str) -> String {
+    let label = lua_string(char_name);
+    let tag = lua_string(char_name);
+    format!(
+        concat!(
+            "-- 角色 Prefab 骨架（资源待补：bigportraits/、images/、anim/ 与 assets 列表）。\n",
+            "local MakePlayerCharacter = require(\"prefabs/player_common\").MakePlayerCharacter\n",
+            "\n",
+            "local assets =\n",
+            "{{\n",
+            "  -- 资源待补示例：\n",
+            "  -- Asset(\"ANIM\", \"anim/char.zip\"),\n",
+            "  -- Asset(\"ATLAS\", \"images/char.xml\"),\n",
+            "}}\n",
+            "\n",
+            "local function common_postinit(inst)\n",
+            "  inst:AddTag({tag})\n",
+            "end\n",
+            "\n",
+            "local function master_postinit(inst)\n",
+            "  inst.components.health:SetMaxHealth(150)\n",
+            "  inst.components.hunger:SetMax(150)\n",
+            "  inst.components.sanity:SetMax(200)\n",
+            "end\n",
+            "\n",
+            "local function fn()\n",
+            "  local inst = CreateEntity()\n",
+            "  inst.entity:AddTransform()\n",
+            "  inst.entity:AddAnimState()\n",
+            "  inst.entity:AddSoundEmitter()\n",
+            "  inst.entity:AddDynamicShadow()\n",
+            "  inst.entity:AddNetwork()\n",
+            "\n",
+            "  inst:AddTag(\"player\")\n",
+            "\n",
+            "  inst.entity:SetPristine()\n",
+            "  if not TheWorld or not TheWorld.ismastersim then\n",
+            "    return inst\n",
+            "  end\n",
+            "\n",
+            "  inst:AddComponent(\"health\")\n",
+            "  inst:AddComponent(\"hunger\")\n",
+            "  inst:AddComponent(\"sanity\")\n",
+            "\n",
+            "  return inst\n",
+            "end\n",
+            "\n",
+            "return MakePlayerCharacter({label}, fn, assets, common_postinit, master_postinit, {{}})\n",
+        ),
+        tag = tag,
+        label = label,
+    )
+}
+
+const SKELETON_MODWORLDGEN: &str = concat!(
+    "-- 世界生成入口：在 modmain.lua 之后运行，默认不改变原版世界生成。\n",
+    "AddTaskSetPreInitAny(function(task_set, task_set_name)\n",
+    "  -- 可按需修改 task_set。\n",
+    "end)\n",
+    "\n",
+    "AddRoomPreInit(\"Forest\", function(room)\n",
+    "  -- 可按需修改 room。\n",
+    "end)\n",
+);
+
+/// 模板生成计划中的一项：`dir = true` 表示只建目录。
+struct PlannedFile {
+    rel: String,
+    content: Option<String>,
+    dir: bool,
+}
+
+fn template_files(
+    template: &str,
+    prefab_name: &str,
+    widget_name: &str,
+    char_name: &str,
+) -> Result<Vec<PlannedFile>, CliError> {
+    let mut files: Vec<PlannedFile> = Vec::new();
+    let mut modmain_blocks: Vec<String> = Vec::new();
+    let mut prefab_files: Vec<String> = Vec::new();
+    let mut modmain = SKELETON_MODMAIN.to_string();
+
+    match template {
+        "blank" => {}
+        "prefab" => {
+            prefab_files.push(prefab_name.to_string());
+            files.push(PlannedFile {
+                rel: format!("scripts/prefabs/{prefab_name}.lua"),
+                content: Some(prefab_lua(prefab_name)),
+                dir: false,
+            });
+        }
+        "hook" => modmain_blocks.push(HOOK_BLOCK.to_string()),
+        "recipe" => modmain_blocks.push(RECIPE_BLOCK.to_string()),
+        "worldgen" => {
+            files.push(PlannedFile {
+                rel: "modworldgenmain.lua".to_string(),
+                content: Some(SKELETON_MODWORLDGEN.to_string()),
+                dir: false,
+            });
+        }
+        "ui" => {
+            modmain_blocks.push(ui_block(widget_name));
+            files.push(PlannedFile {
+                rel: format!("scripts/widgets/{widget_name}.lua"),
+                content: Some(widget_lua(widget_name)),
+                dir: false,
+            });
+        }
+        "server" => modmain_blocks.push(SERVER_BLOCK.to_string()),
+        "character" => {
+            prefab_files.push(char_name.to_string());
+            modmain_blocks.push(character_block(char_name));
+            files.push(PlannedFile {
+                rel: format!("scripts/prefabs/{char_name}.lua"),
+                content: Some(character_prefab_lua(char_name)),
+                dir: false,
+            });
+            files.push(PlannedFile {
+                rel: format!("scripts/speech_{char_name}.lua"),
+                content: Some(SKELETON_SPEECH.to_string()),
+                dir: false,
+            });
+            for dir in ["bigportraits", "images", "anim"] {
+                files.push(PlannedFile {
+                    rel: format!("{dir}/"),
+                    content: None,
+                    dir: true,
+                });
+            }
+        }
+        other => {
+            return Err(CliError::usage(format!(
+                "未知模板: {other}（可选 {}）",
+                CREATE_TEMPLATES.join(" / ")
+            )));
+        }
+    }
+
+    if !prefab_files.is_empty() || !modmain_blocks.is_empty() {
+        modmain = base_modmain(&prefab_files, &modmain_blocks);
+    }
+    // modinfo.lua 与 modmain.lua 永远生成在最前面。
+    let mut all = vec![
+        PlannedFile {
+            rel: "modinfo.lua".to_string(),
+            content: None,
+            dir: false,
+        },
+        PlannedFile {
+            rel: "modmain.lua".to_string(),
+            content: Some(modmain),
+            dir: false,
+        },
+    ];
+    all.extend(files);
+    Ok(all)
+}
+
 fn create_project(dir: &Path, opts: &NewOptions) -> Result<Value, CliError> {
     validate_folder(&opts.folder)?;
+    if let Some(value) = &opts.prefab_name {
+        validate_extra_name("prefab_name", value)?;
+    }
+    if let Some(value) = &opts.widget_name {
+        validate_extra_name("widget_name", value)?;
+    }
+    if let Some(value) = &opts.char_name {
+        validate_extra_name("char_name", value)?;
+    }
+    let template = if opts.template.trim().is_empty() {
+        "blank"
+    } else {
+        opts.template.as_str()
+    };
+    if !CREATE_TEMPLATES.contains(&template) {
+        if ADD_TEMPLATES.contains(&template) {
+            return Err(CliError::usage(format!(
+                "模板 {template} 不能用于 dev new（创建模板：{}）",
+                CREATE_TEMPLATES.join(" / ")
+            )));
+        }
+        return Err(CliError::usage(format!(
+            "未知模板: {template}（可选 {}）",
+            CREATE_TEMPLATES.join(" / ")
+        )));
+    }
     if let Some(value) = &opts.name {
         check_len("name", value, MAX_NAME_CHARS)?;
     }
@@ -507,6 +1101,20 @@ fn create_project(dir: &Path, opts: &NewOptions) -> Result<Value, CliError> {
         .unwrap_or_else(|| DEFAULT_DESCRIPTION.to_string());
     let author = non_empty(opts.author.clone()).unwrap_or_else(|| DEFAULT_AUTHOR.to_string());
     let version = non_empty(opts.version.clone()).unwrap_or_else(|| DEFAULT_VERSION.to_string());
+    let prefab_name = opts
+        .prefab_name
+        .clone()
+        .unwrap_or_else(|| opts.folder.clone());
+    let widget_name = opts
+        .widget_name
+        .clone()
+        .unwrap_or_else(|| format!("{}_widget", opts.folder));
+    let char_name = opts.char_name.clone().unwrap_or_else(|| opts.folder.clone());
+    validate_extra_name("prefab_name", &prefab_name)?;
+    validate_extra_name("widget_name", &widget_name)?;
+    validate_extra_name("char_name", &char_name)?;
+
+    let planned = template_files(template, &prefab_name, &widget_name, &char_name)?;
 
     let dev_root = dir.join("dev_mods");
     let project_path = dev_root.join(&opts.folder);
@@ -532,7 +1140,21 @@ fn create_project(dir: &Path, opts: &NewOptions) -> Result<Value, CliError> {
     );
     let write_result = (|| -> std::io::Result<()> {
         fs::write(project_path.join("modinfo.lua"), modinfo)?;
-        fs::write(project_path.join("modmain.lua"), SKELETON_MODMAIN)?;
+        for item in &planned {
+            let target = project_path.join(&item.rel);
+            if item.dir {
+                fs::create_dir_all(&target)?;
+                continue;
+            }
+            if item.rel == "modinfo.lua" {
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let content = item.content.clone().unwrap_or_default();
+            fs::write(&target, content)?;
+        }
         Ok(())
     })();
     if let Err(e) = write_result {
@@ -543,11 +1165,16 @@ fn create_project(dir: &Path, opts: &NewOptions) -> Result<Value, CliError> {
         )));
     }
 
+    let manifest_paths: Vec<String> = planned
+        .iter()
+        .map(|item| item.rel.clone())
+        .collect();
     Ok(json!({
         "ok": true,
         "folder": opts.folder,
+        "template": template,
         "path": project_path.to_string_lossy(),
-        "files": ["modinfo.lua", "modmain.lua"],
+        "files": manifest_paths,
         "name": name,
         "description": description,
         "author": author,
@@ -555,6 +1182,9 @@ fn create_project(dir: &Path, opts: &NewOptions) -> Result<Value, CliError> {
         "api_version": API_VERSION,
         "client_only_mod": false,
         "all_clients_require_mod": !opts.server_only,
+        "prefab_name": if template == "prefab" { Value::String(prefab_name.clone()) } else { Value::Null },
+        "widget_name": if template == "ui" { Value::String(widget_name.clone()) } else { Value::Null },
+        "char_name": if template == "character" { Value::String(char_name.clone()) } else { Value::Null },
     }))
 }
 
@@ -1333,6 +1963,375 @@ fn apply_project(
     }))
 }
 
+fn read_optional_project_text(
+    root: &Path,
+    root_canonical: &Path,
+    rel: &Path,
+) -> Result<Option<String>, CliError> {
+    let candidate = root.join(rel);
+    match fs::symlink_metadata(&candidate) {
+        Ok(_) => {
+            let value = read_project_file(root, root_canonical, rel)?;
+            Ok(Some(value["content"].as_str().unwrap_or_default().to_string()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(CliError::usage(format!(
+            "无法访问 {}: {e}",
+            rel.to_string_lossy()
+        ))),
+    }
+}
+
+/// 找到顶层 `PrefabFiles = { ... }` 的左右花括号字节位置。
+fn find_prefab_files_range(text: &str) -> Option<(usize, usize)> {
+    let mut state = LexState::default();
+    let mut offset = 0usize;
+    for raw in text.split_inclusive('\n') {
+        let line = raw.strip_suffix('\n').unwrap_or(raw);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let trimmed = line.trim_start();
+        if state.at_top_level() && trimmed.starts_with("PrefabFiles") {
+            let after = &trimmed["PrefabFiles".len()..];
+            let boundary_ok = after
+                .chars()
+                .next()
+                .map_or(true, |c| c.is_whitespace() || c == '=');
+            if boundary_ok {
+                let rest = after.trim_start();
+                if let Some(eq_rest) = rest.strip_prefix('=')
+                    && !eq_rest.starts_with('=')
+                {
+                    let brace_rest = eq_rest.trim_start();
+                    if brace_rest.starts_with('{') {
+                        let key_pos = offset + (line.len() - trimmed.len());
+                        let open = text[key_pos..].find('{').map(|i| key_pos + i)?;
+                        let close = find_matching_brace(text, open)?;
+                        return Some((open, close));
+                    }
+                }
+            }
+        }
+        scan_lua_line(line, &mut state);
+        offset += raw.len();
+    }
+    None
+}
+
+fn register_prefab_in_modmain(existing: Option<&str>, name: &str) -> Result<String, CliError> {
+    let quoted = lua_string(name);
+    let Some(text) = existing else {
+        return Ok(base_modmain(&[name.to_string()], &[]));
+    };
+    if let Some((open, close)) = find_prefab_files_range(text) {
+        let inside = &text[open + 1..close];
+        let single = format!("'{name}'");
+        if inside.contains(&quoted) || inside.contains(&single) {
+            return Ok(text.to_string());
+        }
+        let core = inside.trim();
+        if core.is_empty() {
+            return Ok(format!(
+                "{}{{ {quoted} }}{}",
+                &text[..open],
+                &text[close + 1..]
+            ));
+        }
+        let leading_len = inside.len() - inside.trim_start().len();
+        let leading = &inside[..leading_len];
+        let trailing_start = inside.trim_end().len();
+        let trailing = &inside[trailing_start..];
+        let new_core = if core.ends_with(',') {
+            format!("{core}\n  {quoted}")
+        } else {
+            format!("{core}, {quoted}")
+        };
+        return Ok(format!(
+            "{}{}{}{}{}",
+            &text[..open + 1],
+            leading,
+            new_core,
+            trailing,
+            &text[close..],
+        ));
+    }
+    let mut out = text.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&format!("PrefabFiles = {{ {quoted} }}\n"));
+    Ok(out)
+}
+
+fn ensure_target_absent(root: &Path, rel: &str) -> Result<(), CliError> {
+    let path = root.join(rel);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => Err(CliError::usage(format!("文件已存在: {rel}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(CliError::usage(format!("无法访问 {rel}: {e}"))),
+    }
+}
+
+fn add_template(
+    dir: &Path,
+    folder: &str,
+    template: &str,
+    name: Option<&str>,
+) -> Result<Value, CliError> {
+    validate_folder(folder)?;
+    if !ADD_TEMPLATES.contains(&template) {
+        return Err(CliError::usage(format!(
+            "模板 {template} 不支持 dev add（可选 {}）",
+            ADD_TEMPLATES.join(" / ")
+        )));
+    }
+    if let Some(value) = name {
+        validate_extra_name("name", value)?;
+    }
+    let (root, root_canonical) = project_root(dir, folder)?;
+    let default_name = if template == "widget" {
+        format!("{folder}_widget")
+    } else {
+        folder.to_string()
+    };
+    let resolved_name = name.map(str::to_string).unwrap_or(default_name);
+    validate_extra_name("name", &resolved_name)?;
+
+    let modmain_rel = validate_rel_path("modmain.lua")?;
+    let modmain_existing =
+        read_optional_project_text(&root, &root_canonical, &modmain_rel)?;
+
+    match template {
+        "prefab" | "component" | "widget" | "character" => {
+            // (rel, content, should_open)
+            let mut plan: Vec<(String, String, bool)> = Vec::new();
+            match template {
+                "prefab" => plan.push((
+                    format!("scripts/prefabs/{resolved_name}.lua"),
+                    prefab_lua(&resolved_name),
+                    true,
+                )),
+                "component" => plan.push((
+                    format!("scripts/components/{resolved_name}.lua"),
+                    component_lua(&resolved_name),
+                    true,
+                )),
+                "widget" => plan.push((
+                    format!("scripts/widgets/{resolved_name}.lua"),
+                    widget_lua(&resolved_name),
+                    true,
+                )),
+                "character" => {
+                    plan.push((
+                        format!("scripts/prefabs/{resolved_name}.lua"),
+                        character_prefab_lua(&resolved_name),
+                        true,
+                    ));
+                    plan.push((
+                        format!("scripts/speech_{resolved_name}.lua"),
+                        SKELETON_SPEECH.to_string(),
+                        false,
+                    ));
+                }
+                _ => unreachable!(),
+            }
+            for (rel, _, _) in &plan {
+                ensure_target_absent(&root, rel)?;
+            }
+            let update_modmain = matches!(template, "prefab" | "character");
+            let modmain_updated = if update_modmain {
+                Some(register_prefab_in_modmain(
+                    modmain_existing.as_deref(),
+                    &resolved_name,
+                )?)
+            } else {
+                None
+            };
+
+            let mut created: Vec<String> = Vec::new();
+            let result = (|| -> Result<(), CliError> {
+                for (rel, content, _) in &plan {
+                    let rel_path = validate_rel_path(rel)?;
+                    write_project_file(&root, &root_canonical, &rel_path, content.as_bytes())?;
+                    created.push(rel.clone());
+                }
+                if let Some(updated) = &modmain_updated {
+                    write_project_file(&root, &root_canonical, &modmain_rel, updated.as_bytes())?;
+                }
+                Ok(())
+            })();
+            if let Err(err) = result {
+                for rel in &created {
+                    let _ = fs::remove_file(root.join(rel));
+                }
+                return Err(err);
+            }
+            if template == "character" {
+                for sub in ["bigportraits", "images", "anim"] {
+                    let _ = fs::create_dir_all(root.join(sub));
+                }
+            }
+            let created_paths: Vec<String> =
+                plan.iter().map(|(rel, _, _)| rel.clone()).collect();
+            let mut files = created_paths.clone();
+            if update_modmain {
+                files.push("modmain.lua".to_string());
+            }
+            let open = plan
+                .iter()
+                .find(|(_, _, should_open)| *should_open)
+                .map(|(rel, _, _)| rel.clone())
+                .unwrap_or_else(|| "modmain.lua".to_string());
+            Ok(json!({
+                "ok": true,
+                "folder": folder,
+                "template": template,
+                "name": resolved_name,
+                "path": root.to_string_lossy(),
+                "files": files,
+                "created": created_paths,
+                "open": open,
+                "modmain_updated": update_modmain,
+            }))
+        }
+        "worldgen" => {
+            ensure_target_absent(&root, "modworldgenmain.lua")?;
+            let rel_path = validate_rel_path("modworldgenmain.lua")?;
+            write_project_file(
+                &root,
+                &root_canonical,
+                &rel_path,
+                SKELETON_MODWORLDGEN.as_bytes(),
+            )?;
+            Ok(json!({
+                "ok": true,
+                "folder": folder,
+                "template": template,
+                "path": root.to_string_lossy(),
+                "files": ["modworldgenmain.lua"],
+                "created": ["modworldgenmain.lua"],
+                "open": "modworldgenmain.lua",
+                "modmain_updated": false,
+            }))
+        }
+        "recipe" | "hook" | "server" => {
+            let (marker, block) = match template {
+                "recipe" => ("-- [dstjit template: recipe] begin", RECIPE_BLOCK),
+                "hook" => ("-- [dstjit template: hook] begin", HOOK_BLOCK),
+                "server" => ("-- [dstjit template: server] begin", SERVER_BLOCK),
+                _ => unreachable!(),
+            };
+            if let Some(existing) = &modmain_existing
+                && existing.contains(marker)
+            {
+                return Err(CliError::usage(format!(
+                    "modmain.lua 已存在 {template} 示例块"
+                )));
+            }
+            let mut updated = match modmain_existing.as_deref() {
+                Some(text) if !text.is_empty() => text.to_string(),
+                _ => SKELETON_MODMAIN.to_string(),
+            };
+            if !updated.is_empty() && !updated.ends_with('\n') {
+                updated.push('\n');
+            }
+            updated.push('\n');
+            updated.push_str(block);
+            write_project_file(&root, &root_canonical, &modmain_rel, updated.as_bytes())?;
+            Ok(json!({
+                "ok": true,
+                "folder": folder,
+                "template": template,
+                "path": root.to_string_lossy(),
+                "files": ["modmain.lua"],
+                "created": [],
+                "open": "modmain.lua",
+                "modmain_updated": true,
+            }))
+        }
+        _ => unreachable!(),
+    }
+}
+
+pub fn run_templates(opts: TemplatesOptions) -> Result<(), CliError> {
+    let _ = opts.dir;
+    let manifest = templates_manifest();
+    if opts.json {
+        println!("{manifest}");
+    } else if let Some(templates) = manifest["templates"].as_array() {
+        for template in templates {
+            println!(
+                "id={} title={} addable={} files={}",
+                template["id"].as_str().unwrap_or_default(),
+                template["title"].as_str().unwrap_or_default(),
+                template["addable"].as_bool().unwrap_or(false),
+                template["files"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_default()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn mkdir_project(dir: &Path, folder: &str, path: &str) -> Result<Value, CliError> {
+    validate_folder(folder)?;
+    let rel = validate_rel_path(path)?;
+    let (root, root_canonical) = project_root(dir, folder)?;
+    create_project_dir(&root, &root_canonical, &rel)
+}
+
+pub fn run_mkdir(opts: MkdirOptions) -> Result<(), CliError> {
+    let dir = default_dir(opts.dir);
+    let result = mkdir_project(&dir, &opts.folder, &opts.path)?;
+    if opts.json {
+        println!("{result}");
+    } else {
+        println!(
+            "created dir folder={} path={}",
+            opts.folder,
+            result["path"].as_str().unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+pub fn run_add(opts: AddOptions) -> Result<(), CliError> {
+    let dir = default_dir(opts.dir);
+    let result = add_template(
+        &dir,
+        &opts.folder,
+        &opts.template,
+        opts.name.as_deref(),
+    )?;
+    if opts.json {
+        println!("{result}");
+    } else {
+        println!(
+            "added folder={} template={} files={}",
+            opts.folder,
+            opts.template,
+            result["files"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
 pub fn run_new(opts: NewOptions) -> Result<(), CliError> {
     let dir = default_dir(opts.dir.clone());
     let result = create_project(&dir, &opts)?;
@@ -1503,6 +2502,10 @@ mod tests {
         NewOptions {
             folder: folder.to_string(),
             dir: None,
+            template: "blank".to_string(),
+            prefab_name: None,
+            widget_name: None,
+            char_name: None,
             name: None,
             description: None,
             author: None,
@@ -2017,5 +3020,383 @@ mod tests {
         let err = update_project(&temp.0, &long).unwrap_err();
         assert!(err.message.contains("长度"), "{}", err.message);
         assert_eq!(err.code, 2);
+    }
+
+    fn assert_lua_files_valid(project: &Path) -> Vec<PathBuf> {
+        let binary = if Path::new("/usr/sbin/luajit").is_file() {
+            "/usr/sbin/luajit"
+        } else {
+            "luajit"
+        };
+        let mut found = Vec::new();
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().and_then(|ext| ext.to_str()) == Some("lua") {
+                    out.push(path);
+                }
+            }
+        }
+        walk(project, &mut found);
+        found.sort();
+        assert!(!found.is_empty());
+        for path in &found {
+            match std::process::Command::new(binary)
+                .arg("-b")
+                .arg(path)
+                .arg("/dev/null")
+                .output()
+            {
+                Ok(output) => {
+                    assert!(
+                        output.status.success(),
+                        "lua syntax error in {}: {}",
+                        path.display(),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+                Err(_) => break,
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn templates_manifest_lists_all_templates() {
+        let manifest = templates_manifest();
+        let templates = manifest["templates"].as_array().unwrap();
+        let ids: Vec<&str> = templates
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "blank",
+                "prefab",
+                "hook",
+                "recipe",
+                "worldgen",
+                "ui",
+                "server",
+                "character",
+                "component",
+                "widget"
+            ]
+        );
+        let component = templates
+            .iter()
+            .find(|item| item["id"] == "component")
+            .unwrap();
+        assert_eq!(component["addable"], true);
+        assert_eq!(component["creatable"], false);
+        assert_eq!(component["fields"], json!(["name"]));
+        let prefab = templates
+            .iter()
+            .find(|item| item["id"] == "prefab")
+            .unwrap();
+        assert_eq!(prefab["title"], "自定义物品");
+        assert_eq!(prefab["fields"], json!(["prefab_name"]));
+        assert!(prefab["files"].as_array().unwrap().len() == 3);
+    }
+
+    #[test]
+    fn new_with_each_template_generates_expected_files_and_valid_lua() {
+        let cases = [
+            ("blank", Vec::<&str>::new()),
+            ("prefab", vec!["scripts/prefabs/sample.lua"]),
+            ("hook", vec![]),
+            ("recipe", vec![]),
+            ("worldgen", vec!["modworldgenmain.lua"]),
+            ("ui", vec!["scripts/widgets/sample_widget.lua"]),
+            ("server", vec![]),
+            (
+                "character",
+                vec![
+                    "scripts/prefabs/sample.lua",
+                    "scripts/speech_sample.lua",
+                    "bigportraits/",
+                    "images/",
+                    "anim/",
+                ],
+            ),
+        ];
+        for (template, extra_files) in cases {
+            let temp = TempDir::new(template);
+            let mut opts = new_opts("sample");
+            opts.template = template.to_string();
+            let result = create_project(&temp.0, &opts).unwrap_or_else(|e| {
+                panic!("template {template} failed: {}", e.message)
+            });
+            assert_eq!(result["template"], template);
+            let project = temp.0.join("dev_mods/sample");
+            assert!(project.join("modinfo.lua").is_file());
+            assert!(project.join("modmain.lua").is_file());
+            for rel in &extra_files {
+                let path = project.join(rel);
+                if rel.ends_with('/') {
+                    assert!(path.is_dir(), "{template}: missing dir {rel}");
+                } else {
+                    assert!(path.is_file(), "{template}: missing file {rel}");
+                }
+            }
+            let files = result["files"].as_array().unwrap();
+            for rel in &extra_files {
+                assert!(
+                    files.iter().any(|item| item == rel),
+                    "{template}: files list missing {rel}: {result}"
+                );
+            }
+            let modmain = fs::read_to_string(project.join("modmain.lua")).unwrap();
+            match template {
+                "prefab" => {
+                    assert!(modmain.contains("PrefabFiles = { \"sample\" }"), "{modmain}");
+                }
+                "hook" => {
+                    assert!(modmain.contains("AddPrefabPostInit(\"campfire\""), "{modmain}");
+                    assert!(modmain.contains("AddComponentPostInit(\"health\""), "{modmain}");
+                }
+                "recipe" => {
+                    assert!(modmain.contains("AddRecipe2("), "{modmain}");
+                    assert!(modmain.contains("GLOBAL.TECH.SCIENCE_ONE"), "{modmain}");
+                }
+                "ui" => {
+                    assert!(modmain.contains("AddClassPostConstruct("), "{modmain}");
+                    assert!(modmain.contains("GLOBAL.TheFrontEnd"), "{modmain}");
+                    assert!(modmain.contains("widgets/sample"), "{modmain}");
+                }
+                "server" => {
+                    assert!(modmain.contains("AddModRPCHandler("), "{modmain}");
+                    assert!(modmain.contains("AddShardModRPCHandler("), "{modmain}");
+                    assert!(modmain.contains("AddGamePostInit("), "{modmain}");
+                }
+                "character" => {
+                    assert!(modmain.contains("AddCharacterRecipe("), "{modmain}");
+                    assert!(modmain.contains("PrefabFiles = { \"sample\" }"), "{modmain}");
+                    let prefab = fs::read_to_string(
+                        project.join("scripts/prefabs/sample.lua"),
+                    )
+                    .unwrap();
+                    assert!(prefab.contains("MakePlayerCharacter("), "{prefab}");
+                    assert!(prefab.contains("player_common") || prefab.contains("MakePlayerCharacter"));
+                }
+                _ => {}
+            }
+            assert_lua_files_valid(&project);
+            if template == "prefab" || template == "character" || template == "blank"
+                || template == "hook" || template == "recipe" || template == "ui"
+                || template == "server" || template == "worldgen"
+            {
+                // `dev list` 对工程 modinfo 的解析必须有效。
+                if ref_so_available() {
+                    let record = collect_projects(&temp.0);
+                    assert_eq!(record.len(), 1);
+                    assert_eq!(record[0]["valid"], true, "{template}: {record:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn new_uses_explicit_prefab_widget_and_char_names() {
+        let temp = TempDir::new("names");
+        let mut prefab = new_opts("sword_mod");
+        prefab.template = "prefab".to_string();
+        prefab.prefab_name = Some("sword".to_string());
+        create_project(&temp.0, &prefab).unwrap();
+        let project = temp.0.join("dev_mods/sword_mod");
+        assert!(project.join("scripts/prefabs/sword.lua").is_file());
+        let modmain = fs::read_to_string(project.join("modmain.lua")).unwrap();
+        assert!(modmain.contains("PrefabFiles = { \"sword\" }"), "{modmain}");
+
+        let mut ui = new_opts("ui_mod");
+        ui.template = "ui".to_string();
+        ui.widget_name = Some("clock_widget".to_string());
+        create_project(&temp.0, &ui).unwrap();
+        assert!(temp.0.join("dev_mods/ui_mod/scripts/widgets/clock_widget.lua").is_file());
+
+        let mut character = new_opts("char_mod");
+        character.template = "character".to_string();
+        character.char_name = Some("hero".to_string());
+        create_project(&temp.0, &character).unwrap();
+        assert!(temp.0.join("dev_mods/char_mod/scripts/prefabs/hero.lua").is_file());
+        assert!(temp.0.join("dev_mods/char_mod/scripts/speech_hero.lua").is_file());
+    }
+
+    #[test]
+    fn new_validates_template_and_extra_names() {
+        let temp = TempDir::new("bad_tpl");
+        let mut opts = new_opts("bad_tpl");
+        opts.template = "nope".to_string();
+        let err = create_project(&temp.0, &opts).unwrap_err();
+        assert_eq!(err.code, 2);
+        assert!(err.message.contains("未知模板"), "{}", err.message);
+
+        let mut opts = new_opts("bad_tpl");
+        opts.template = "component".to_string();
+        let err = create_project(&temp.0, &opts).unwrap_err();
+        assert_eq!(err.code, 2);
+        assert!(err.message.contains("不能用于 dev new"), "{}", err.message);
+
+        for (field, setter) in [
+            ("prefab_name", 0),
+            ("widget_name", 1),
+            ("char_name", 2),
+        ] {
+            let mut opts = new_opts("bad_name");
+            match setter {
+                0 => opts.prefab_name = Some("bad/name".to_string()),
+                1 => opts.widget_name = Some("bad name".to_string()),
+                _ => opts.char_name = Some("x".repeat(65)),
+            }
+            let err = create_project(&temp.0, &opts).unwrap_err();
+            assert_eq!(err.code, 2);
+            assert!(err.message.contains(field), "{}", err.message);
+        }
+    }
+
+    #[test]
+    fn add_file_templates_and_conflicts() {
+        let temp = TempDir::new("add_files");
+        let mut opts = new_opts("demo_mod");
+        opts.template = "blank".to_string();
+        create_project(&temp.0, &opts).unwrap();
+
+        let prefab = add_template(&temp.0, "demo_mod", "prefab", Some("sword")).unwrap();
+        assert_eq!(prefab["ok"], true);
+        assert_eq!(prefab["open"], "scripts/prefabs/sword.lua");
+        let project = temp.0.join("dev_mods/demo_mod");
+        assert!(project.join("scripts/prefabs/sword.lua").is_file());
+        let modmain = fs::read_to_string(project.join("modmain.lua")).unwrap();
+        assert!(modmain.contains("PrefabFiles = { \"sword\" }"), "{modmain}");
+
+        let component = add_template(&temp.0, "demo_mod", "component", None).unwrap();
+        assert_eq!(component["name"], "demo_mod");
+        assert!(project.join("scripts/components/demo_mod.lua").is_file());
+
+        let widget = add_template(&temp.0, "demo_mod", "widget", None).unwrap();
+        assert_eq!(widget["name"], "demo_mod_widget");
+        assert!(project.join("scripts/widgets/demo_mod_widget.lua").is_file());
+
+        let character = add_template(&temp.0, "demo_mod", "character", Some("hero")).unwrap();
+        assert_eq!(character["name"], "hero");
+        assert!(project.join("scripts/prefabs/hero.lua").is_file());
+        assert!(project.join("scripts/speech_hero.lua").is_file());
+        let modmain = fs::read_to_string(project.join("modmain.lua")).unwrap();
+        assert!(modmain.contains("\"sword\""), "{modmain}");
+        assert!(modmain.contains("\"hero\""), "{modmain}");
+        assert_lua_files_valid(&project);
+
+        // 冲突：不能覆盖已有文件，也不能半写。
+        let before = fs::read_to_string(project.join("scripts/prefabs/sword.lua")).unwrap();
+        let err = add_template(&temp.0, "demo_mod", "prefab", Some("sword")).unwrap_err();
+        assert_eq!(err.code, 2);
+        assert!(err.message.contains("已存在"), "{}", err.message);
+        assert_eq!(
+            fs::read_to_string(project.join("scripts/prefabs/sword.lua")).unwrap(),
+            before
+        );
+        let modmain_after = fs::read_to_string(project.join("modmain.lua")).unwrap();
+        assert_eq!(modmain_after, modmain);
+
+        let err = add_template(&temp.0, "demo_mod", "character", Some("hero")).unwrap_err();
+        assert!(err.message.contains("已存在"), "{}", err.message);
+    }
+
+    #[test]
+    fn add_code_block_templates_and_conflicts() {
+        let temp = TempDir::new("add_blocks");
+        let mut opts = new_opts("blocks_mod");
+        opts.template = "blank".to_string();
+        create_project(&temp.0, &opts).unwrap();
+        let project = temp.0.join("dev_mods/blocks_mod");
+
+        let worldgen = add_template(&temp.0, "blocks_mod", "worldgen", None).unwrap();
+        assert_eq!(worldgen["open"], "modworldgenmain.lua");
+        assert!(project.join("modworldgenmain.lua").is_file());
+        let err = add_template(&temp.0, "blocks_mod", "worldgen", None).unwrap_err();
+        assert!(err.message.contains("已存在"), "{}", err.message);
+
+        for template in ["recipe", "hook", "server"] {
+            let result = add_template(&temp.0, "blocks_mod", template, None).unwrap();
+            assert_eq!(result["ok"], true);
+            assert_eq!(result["modmain_updated"], true);
+            let err = add_template(&temp.0, "blocks_mod", template, None).unwrap_err();
+            assert_eq!(err.code, 2);
+            assert!(err.message.contains("已存在"), "{}", err.message);
+        }
+        let modmain = fs::read_to_string(project.join("modmain.lua")).unwrap();
+        assert!(modmain.contains("-- [dstjit template: recipe] begin"), "{modmain}");
+        assert!(modmain.contains("-- [dstjit template: hook] begin"), "{modmain}");
+        assert!(modmain.contains("-- [dstjit template: server] begin"), "{modmain}");
+        assert_lua_files_valid(&project);
+    }
+
+    #[test]
+    fn register_prefab_merges_existing_declaration() {
+        let existing = "PrefabFiles = {\n  \"alpha\",\n}\nAssets = {}\n";
+        let merged = register_prefab_in_modmain(Some(existing), "beta").unwrap();
+        assert!(merged.contains("\"alpha\""), "{merged}");
+        assert!(merged.contains("\"beta\""), "{merged}");
+        // 不重复插入。
+        let again = register_prefab_in_modmain(Some(&merged), "beta").unwrap();
+        assert_eq!(again, merged);
+        let added = register_prefab_in_modmain(Some("Assets = {}\n"), "gamma").unwrap();
+        assert!(added.contains("PrefabFiles = { \"gamma\" }"), "{added}");
+        let fresh = register_prefab_in_modmain(None, "delta").unwrap();
+        assert!(fresh.contains("PrefabFiles = { \"delta\" }"), "{fresh}");
+    }
+
+    #[test]
+    fn mkdir_creates_nested_empty_dirs_and_rejects_conflicts() {
+        let temp = TempDir::new("mkdir");
+        let mut opts = new_opts("dir_mod");
+        opts.template = "blank".to_string();
+        create_project(&temp.0, &opts).unwrap();
+        let project = temp.0.join("dev_mods/dir_mod");
+
+        let created = mkdir_project(&temp.0, "dir_mod", "maps").unwrap();
+        assert_eq!(created, json!({"ok": true, "path": "maps"}));
+        assert!(project.join("maps").is_dir());
+
+        let nested = mkdir_project(&temp.0, "dir_mod", "a/b/c").unwrap();
+        assert_eq!(nested["path"], "a/b/c");
+        assert!(project.join("a/b/c").is_dir());
+
+        // 空目录必须被 dev files 列出。
+        let (root, _) = project_root(&temp.0, "dir_mod").unwrap();
+        let files = list_project_files(&root).unwrap();
+        let paths: Vec<&str> = files
+            .iter()
+            .map(|entry| entry["path"].as_str().unwrap())
+            .collect();
+        assert!(paths.contains(&"maps"), "{paths:?}");
+        assert!(paths.contains(&"a"), "{paths:?}");
+        assert!(paths.contains(&"a/b"), "{paths:?}");
+        assert!(paths.contains(&"a/b/c"), "{paths:?}");
+        let maps = files.iter().find(|entry| entry["path"] == "maps").unwrap();
+        assert_eq!(maps["type"], "dir");
+
+        let existing = mkdir_project(&temp.0, "dir_mod", "maps").unwrap_err();
+        assert_eq!(existing.code, 2);
+        assert!(existing.message.contains("已存在"), "{}", existing.message);
+
+        fs::write(project.join("note.txt"), "x").unwrap();
+        let file_conflict = mkdir_project(&temp.0, "dir_mod", "note.txt").unwrap_err();
+        assert!(file_conflict.message.contains("已存在"), "{}", file_conflict.message);
+
+        for bad in ["", "../x", "/etc", "a/../b", "a//b", "a/./b", "a\0b"] {
+            assert!(
+                mkdir_project(&temp.0, "dir_mod", bad).is_err(),
+                "should reject {bad:?}"
+            );
+        }
+        let missing = mkdir_project(&temp.0, "missing", "maps").unwrap_err();
+        assert!(missing.message.contains("不存在"), "{}", missing.message);
     }
 }

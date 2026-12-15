@@ -441,3 +441,311 @@ fn dev_update_rewrites_modinfo_and_preserves_configuration_options() {
     assert_eq!(too_long.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&too_long.stderr).contains("长度"));
 }
+
+#[test]
+fn dev_templates_lists_create_and_add_templates() {
+    let output = dstjit(&["dev", "templates", "--json"]);
+    let manifest = json(&output);
+    let templates = manifest["templates"].as_array().expect("templates");
+    let ids: Vec<&str> = templates
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "blank",
+            "prefab",
+            "hook",
+            "recipe",
+            "worldgen",
+            "ui",
+            "server",
+            "character",
+            "component",
+            "widget"
+        ]
+    );
+    let component = templates
+        .iter()
+        .find(|item| item["id"] == "component")
+        .unwrap();
+    assert_eq!(component["addable"], true);
+    assert_eq!(component["creatable"], false);
+    let blank = templates.iter().find(|item| item["id"] == "blank").unwrap();
+    assert_eq!(blank["addable"], false);
+    assert_eq!(blank["files"], serde_json::json!(["modinfo.lua", "modmain.lua"]));
+}
+
+#[test]
+fn dev_new_supports_every_template_and_validates_extra_names() {
+    let temp = TempDir::new("templates");
+    let server = temp.0.join("server");
+    fs::create_dir_all(&server).unwrap();
+    let s = server.to_str().unwrap();
+
+    let templates = [
+        ("blank", vec!["modinfo.lua", "modmain.lua"]),
+        (
+            "prefab",
+            vec!["modinfo.lua", "modmain.lua", "scripts/prefabs/prefab_mod.lua"],
+        ),
+        ("hook", vec!["modinfo.lua", "modmain.lua"]),
+        ("recipe", vec!["modinfo.lua", "modmain.lua"]),
+        (
+            "worldgen",
+            vec!["modinfo.lua", "modmain.lua", "modworldgenmain.lua"],
+        ),
+        (
+            "ui",
+            vec![
+                "modinfo.lua",
+                "modmain.lua",
+                "scripts/widgets/ui_mod_widget.lua",
+            ],
+        ),
+        ("server", vec!["modinfo.lua", "modmain.lua"]),
+        (
+            "character",
+            vec![
+                "modinfo.lua",
+                "modmain.lua",
+                "scripts/prefabs/character_mod.lua",
+                "scripts/speech_character_mod.lua",
+                "bigportraits/",
+                "images/",
+                "anim/",
+            ],
+        ),
+    ];
+    for (template, expected) in &templates {
+        let folder = format!("{template}_mod");
+        let created = json(&dstjit(&[
+            "dev",
+            "new",
+            &folder,
+            "--dir",
+            s,
+            "--template",
+            template,
+            "--json",
+        ]));
+        assert_eq!(created["ok"], true, "{template}: {created}");
+        assert_eq!(created["template"], *template);
+        assert_eq!(created["files"], serde_json::json!(expected), "{template}");
+        let project = server.join("dev_mods").join(folder);
+        for rel in expected {
+            let path = project.join(rel);
+            if rel.ends_with('/') {
+                assert!(path.is_dir(), "{template}: missing dir {rel}");
+            } else {
+                assert!(path.is_file(), "{template}: missing file {rel}");
+            }
+        }
+    }
+
+    let listed = json(&dstjit(&["dev", "list", "--dir", s, "--json"]));
+    let projects = listed["projects"].as_array().expect("projects");
+    assert_eq!(projects.len(), 8);
+    if ref_so_available() {
+        for project in projects {
+            assert_eq!(project["valid"], true, "{listed}");
+        }
+    }
+
+    // 显式 prefab 名生成 scripts/prefabs/sword.lua 并登记 PrefabFiles。
+    let sword = json(&dstjit(&[
+        "dev",
+        "new",
+        "sword_mod",
+        "--dir",
+        s,
+        "--template",
+        "prefab",
+        "--prefab-name",
+        "sword",
+        "--json",
+    ]));
+    assert_eq!(sword["prefab_name"], "sword", "{sword}");
+    let sword_dir = server.join("dev_mods/sword_mod");
+    assert!(sword_dir.join("scripts/prefabs/sword.lua").is_file());
+    let modmain = fs::read_to_string(sword_dir.join("modmain.lua")).unwrap();
+    assert!(modmain.contains("PrefabFiles"), "{modmain}");
+    assert!(modmain.contains("\"sword\""), "{modmain}");
+
+    let long_name = "x".repeat(65);
+    let bad_cases: [(&str, &str); 3] = [
+        ("--prefab-name", "bad/name"),
+        ("--widget-name", "bad name"),
+        ("--char-name", &long_name),
+    ];
+    for (flag, value) in bad_cases {
+        let args = [
+            "dev",
+            "new",
+            "bad_extra",
+            "--dir",
+            s,
+            "--template",
+            "blank",
+            flag,
+            value,
+            "--json",
+        ];
+        let output = dstjit(&args);
+        assert_eq!(output.status.code(), Some(2), "{flag}={value}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("必须匹配"), "{stderr}");
+    }
+
+    let unknown = dstjit(&[
+        "dev", "new", "x_mod", "--dir", s, "--template", "bogus", "--json",
+    ]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("未知模板"));
+}
+
+#[test]
+fn dev_add_handles_all_templates_and_conflicts() {
+    let temp = TempDir::new("add");
+    let server = temp.0.join("server");
+    fs::create_dir_all(&server).unwrap();
+    let s = server.to_str().unwrap();
+
+    let created = json(&dstjit(&["dev", "new", "add_demo", "--dir", s, "--json"]));
+    assert_eq!(created["ok"], true);
+    let project = server.join("dev_mods/add_demo");
+
+    let prefab = json(&dstjit(&[
+        "dev", "add", "add_demo", "prefab", "--dir", s, "--name", "sword", "--json",
+    ]));
+    assert_eq!(prefab["open"], "scripts/prefabs/sword.lua");
+    assert!(project.join("scripts/prefabs/sword.lua").is_file());
+    let modmain = fs::read_to_string(project.join("modmain.lua")).unwrap();
+    assert!(modmain.contains("PrefabFiles"), "{modmain}");
+    assert!(modmain.contains("\"sword\""), "{modmain}");
+
+    let component = json(&dstjit(&[
+        "dev", "add", "add_demo", "component", "--dir", s, "--json",
+    ]));
+    assert_eq!(component["name"], "add_demo");
+    assert!(project.join("scripts/components/add_demo.lua").is_file());
+
+    let widget = json(&dstjit(&[
+        "dev", "add", "add_demo", "widget", "--dir", s, "--json",
+    ]));
+    assert_eq!(widget["name"], "add_demo_widget");
+    assert!(project.join("scripts/widgets/add_demo_widget.lua").is_file());
+
+    let character = json(&dstjit(&[
+        "dev", "add", "add_demo", "character", "--dir", s, "--name", "hero", "--json",
+    ]));
+    assert_eq!(character["name"], "hero");
+    assert!(project.join("scripts/prefabs/hero.lua").is_file());
+    assert!(project.join("scripts/speech_hero.lua").is_file());
+
+    let worldgen = json(&dstjit(&[
+        "dev", "add", "add_demo", "worldgen", "--dir", s, "--json",
+    ]));
+    assert_eq!(worldgen["open"], "modworldgenmain.lua");
+    assert!(project.join("modworldgenmain.lua").is_file());
+
+    for template in ["recipe", "hook", "server"] {
+        let added = json(&dstjit(&[
+            "dev", "add", "add_demo", template, "--dir", s, "--json",
+        ]));
+        assert_eq!(added["ok"], true, "{template}: {added}");
+    }
+    let modmain = fs::read_to_string(project.join("modmain.lua")).unwrap();
+    for marker in [
+        "-- [dstjit template: recipe] begin",
+        "-- [dstjit template: hook] begin",
+        "-- [dstjit template: server] begin",
+    ] {
+        assert!(modmain.contains(marker), "{modmain}");
+    }
+
+    // 冲突全部返回 2 且不修改文件。
+    for args in [
+        vec!["dev", "add", "add_demo", "prefab", "--dir", s, "--name", "sword", "--json"],
+        vec!["dev", "add", "add_demo", "component", "--dir", s, "--json"],
+        vec!["dev", "add", "add_demo", "widget", "--dir", s, "--json"],
+        vec!["dev", "add", "add_demo", "character", "--dir", s, "--name", "hero", "--json"],
+        vec!["dev", "add", "add_demo", "worldgen", "--dir", s, "--json"],
+        vec!["dev", "add", "add_demo", "recipe", "--dir", s, "--json"],
+        vec!["dev", "add", "add_demo", "hook", "--dir", s, "--json"],
+        vec!["dev", "add", "add_demo", "server", "--dir", s, "--json"],
+    ] {
+        let output = dstjit(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("已存在"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(project.join("modmain.lua")).unwrap(),
+        modmain
+    );
+
+    let listed = json(&dstjit(&["dev", "list", "--dir", s, "--json"]));
+    let projects = listed["projects"].as_array().expect("projects");
+    assert_eq!(projects.len(), 1);
+    if ref_so_available() {
+        assert_eq!(projects[0]["valid"], true, "{listed}");
+    }
+}
+
+#[test]
+fn dev_mkdir_creates_dirs_and_files_lists_empty_dirs() {
+    let temp = TempDir::new("mkdir");
+    let server = temp.0.join("server");
+    fs::create_dir_all(&server).unwrap();
+    let s = server.to_str().unwrap();
+
+    let created = json(&dstjit(&["dev", "new", "dir_demo", "--dir", s, "--json"]));
+    assert_eq!(created["ok"], true);
+    let project = server.join("dev_mods/dir_demo");
+
+    let maps = json(&dstjit(&[
+        "dev", "mkdir", "dir_demo", "maps", "--dir", s, "--json",
+    ]));
+    assert_eq!(maps, serde_json::json!({"ok": true, "path": "maps"}));
+    assert!(project.join("maps").is_dir());
+
+    let nested = json(&dstjit(&[
+        "dev", "mkdir", "dir_demo", "a/b", "--dir", s, "--json",
+    ]));
+    assert_eq!(nested["path"], "a/b");
+    assert!(project.join("a/b").is_dir());
+
+    let files = json(&dstjit(&["dev", "files", "dir_demo", "--dir", s, "--json"]));
+    let entries = files["files"].as_array().expect("files");
+    let maps_entry = entries
+        .iter()
+        .find(|entry| entry["path"] == "maps")
+        .expect("empty dir listed");
+    assert_eq!(maps_entry["type"], "dir");
+    assert!(
+        entries.iter().any(|entry| entry["path"] == "a/b"),
+        "{files}"
+    );
+
+    let duplicate = dstjit(&[
+        "dev", "mkdir", "dir_demo", "maps", "--dir", s, "--json",
+    ]);
+    assert_eq!(duplicate.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("已存在"));
+
+    for bad in ["../x", "/etc/passwd", "a/../b", "a//b", ""] {
+        let output = dstjit(&[
+            "dev", "mkdir", "dir_demo", bad, "--dir", s, "--json",
+        ]);
+        assert_eq!(output.status.code(), Some(2), "bad path {bad:?}");
+    }
+
+    let missing = dstjit(&["dev", "mkdir", "missing_mod", "maps", "--dir", s, "--json"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("不存在"));
+}
