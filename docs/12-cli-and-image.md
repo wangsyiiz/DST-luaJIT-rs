@@ -333,8 +333,10 @@ steamcmd：安装到 /opt/steamcmd，包装脚本 /usr/local/bin/steamcmd（exec
 DST 专服：构建期以 steam 用户执行 app_update 343050 validate 到 /server。
 dstjit：/usr/local/bin/dstjit；JIT 产物、签名与参考/线索输入在 /usr/local/lib/dstjit/release/。
 前端：/usr/local/share/dstjit/web。
-install：构建期以 steam 用户执行 dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm jit；
-         不执行 dstjit sign（运行期按需签名）。
+install：构建期以 steam 用户执行 dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm puc
+         （原生 VM，保证开箱到 World generated）；不执行 dstjit sign（镜像默认 DSTJIT_SKIP_SIGN=1）。
+默认 VM：镜像默认 puc；JIT 产物/环境变量仍随镜像携带，可在 Web 配置切 JIT，但当前主仓 JIT
+         fresh worldgen 崩溃未解决，Docker smoke 只验证原生路径。
 入口：ENTRYPOINT ["/usr/local/bin/dstjit"]
       CMD ["serve","--dir","/server","--lan","--mcp","--static-dir","/usr/local/share/dstjit/web","--saves-root","/home/steam/.klei/DoNotStarveTogether"]
 用户：非 root 的 steam 用户，uid/gid 1000，HOME=/home/steam，USER steam

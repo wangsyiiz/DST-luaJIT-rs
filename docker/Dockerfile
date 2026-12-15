@@ -129,7 +129,7 @@ RUN chmod 0755 /usr/local/bin/dstjit \
  && runuser -u steam -- env HOME=/home/steam /usr/local/bin/dstjit install \
       --dir /server \
       --from /usr/local/lib/dstjit/release \
-      --vm jit \
+      --vm puc \
  && test -f /server/bin64/lib64/dstjit/install.json
 
 ENV HOME=/home/steam \

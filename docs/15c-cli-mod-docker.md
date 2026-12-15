@@ -148,7 +148,9 @@ sh docker/build.sh
 - runner：`debian:bookworm-slim` + `lib32gcc-s1 lib32stdc++6 libc6-i386 libstdc++6
   libcurl3-gnutls ca-certificates curl tar xz-utils`；steamcmd 装到 `/opt/steamcmd` 并生成
   包装脚本 `/usr/local/bin/steamcmd`（`exec /opt/steamcmd/steamcmd.sh "$@"`）；以 `steam` 用户安装专服并执行
-  `dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm jit`。
+  `dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm puc`。
+- 默认使用 puc（原生 VM）以保证开箱启动到 `World generated`；JIT 产物与环境变量仍随镜像携带，
+  可在 Web 配置切 JIT，但当前主仓 JIT fresh worldgen 有崩溃未解决，Docker smoke 只验证原生路径。
 - `ENTRYPOINT ["/usr/local/bin/dstjit"]`，默认 `CMD` 为
   `serve --dir /server --lan --mcp --static-dir /usr/local/share/dstjit/web --saves-root /home/steam/.klei/DoNotStarveTogether`。
 - 非 root 用户 `steam`（uid/gid 1000），`HOME=/home/steam`。
