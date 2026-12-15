@@ -1,4 +1,5 @@
-//! Web 独占的多存档：发现 `--saves-root` 下的 `Cluster_*`，维护 console.json。
+//! Web 独占的多存档：发现 `--saves-root` 下的 `Cluster_*`，active_cluster 存
+//! `serve.sqlite3` 的 `serve_settings`。
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -7,8 +8,8 @@ use std::time::UNIX_EPOCH;
 use serde_json::{Value, json};
 
 use crate::cluster::{self, Cluster};
+use crate::serve::db;
 use crate::serve::error::ApiError;
-use crate::serve::files;
 use crate::serve::state::{AppState, ConsoleState};
 
 pub const CLUSTER_PREFIX: &str = "Cluster_";
@@ -52,32 +53,20 @@ pub fn load_cluster(state: &AppState, name: &str) -> Result<Cluster, ApiError> {
     cluster::resolve_root(&dir).map_err(ApiError::from)
 }
 
-pub fn console_json_path(state: &ConsoleState) -> PathBuf {
-    crate::util::ServerPaths::new(&state.dir)
-        .lib
-        .join("console.json")
-}
-
 pub fn active_cluster(state: &ConsoleState) -> Option<String> {
-    let text = fs::read_to_string(console_json_path(state)).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    value
-        .get("active_cluster")
-        .and_then(Value::as_str)
+    let conn = db::connect(&state.dir).ok()?;
+    db::get_setting(&conn, "active_cluster")
+        .ok()
+        .flatten()
+        .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(ToString::to_string)
 }
 
 pub fn set_active(state: &ConsoleState, name: &str) -> Result<(), ApiError> {
-    let path = console_json_path(state);
-    let text = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&json!({ "active_cluster": name }))
-            .map_err(|e| ApiError::internal(format!("序列化 console.json 失败: {e}")))?
-    );
-    files::write_atomic(&path, text.as_bytes())
-        .map_err(|e| ApiError::internal(format!("写入 {} 失败: {e}", path.display())))
+    let conn = db::connect(&state.dir)?;
+    db::set_setting(&conn, "active_cluster", name)
 }
 
 pub fn list(state: &AppState) -> Result<Value, ApiError> {

@@ -13,8 +13,9 @@ use crate::serve::error::ApiError;
 use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
 use crate::serve::{
-    config_api, connect, console, dev, install, items, mod_icons, mod_options, modqueue, mods,
-    mod_updates, players, plugins, save_config, saves, scheduler, static_files, system, upload,
+    config_api, connect, console, dev, git_config, git_http, install, items, mod_icons,
+    mod_options, modqueue, mods, mod_updates, players, plugins, save_config, saves, scheduler,
+    static_files, system, tokens, upload,
 };
 
 pub fn router() -> StateRouter {
@@ -75,6 +76,15 @@ pub fn router() -> StateRouter {
             put(update_schedule).delete(delete_schedule),
         )
         .route("/api/schedules/{id}/run", post(run_schedule))
+        .route(
+            "/api/tokens",
+            get(tokens::list_handler).post(tokens::create_handler),
+        )
+        .route("/api/tokens/{id}", delete(tokens::delete_handler))
+        .route(
+            "/api/git/global-config",
+            get(git_config::get_global).put(git_config::put_global),
+        )
         .route("/api/plugins", get(list_plugins))
         .route(
             "/api/dev/projects",
@@ -91,6 +101,16 @@ pub fn router() -> StateRouter {
         .route(
             "/api/dev/projects/{folder}/file",
             get(read_dev_file).put(write_dev_file),
+        )
+        .route(
+            "/api/dev/projects/{folder}/git-config",
+            get(git_config::get_project).put(git_config::put_project),
+        )
+        .route(
+            "/git/{*path}",
+            get(git_http::handle)
+                .post(git_http::handle)
+                .layer(DefaultBodyLimit::max(git_http::MAX_BODY_BYTES)),
         )
         .route("/", get(static_files::index))
         .fallback(static_files::fallback)

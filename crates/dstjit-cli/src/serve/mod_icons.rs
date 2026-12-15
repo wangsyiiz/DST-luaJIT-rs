@@ -1,16 +1,18 @@
-//! 模组图标：发现 `<install>/mods/<id>/` 里的现成 PNG，或把 KTEX/DXT5 转成 PNG 并缓存。
+//! 模组图标：发现 `<install>/mods/<id>/` 里的现成 PNG，或把 KTEX/DXT5 转成 PNG 并缓存
+//! 到 `serve.sqlite3` 的 `mod_icons` 表（不再写 modicons 目录文件）。
 //!
 //! KTEX = `KTEX` 魔数 + 128 字节头 + DXT5(BC3) mip 链；宽度/高度在头偏移 8/10
 //! （u16 LE）。与 `tools/gen-item-catalog.py` 的 DDS 拼头做法一致，只是这里用 Rust
 //! 直接解 BC3，不依赖系统 PIL。
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 use crate::mod_cmd;
+use crate::serve::db;
 use crate::serve::error::ApiError;
 use crate::serve::state::AppState;
-use crate::util::ServerPaths;
 
 /// 直接可用的 PNG 文件名，按优先级排列。
 const PNG_NAMES: [&str; 3] = ["preview.png", "modicon.png", "icon.png"];
@@ -36,52 +38,77 @@ pub fn icon_bytes(state: &AppState, raw_id: &str) -> Result<Vec<u8>, ApiError> {
     if !tex.is_file() {
         return Err(ApiError::not_found("模组没有图标"));
     }
-    let cache = cache_path(state, &id);
-    if let Some(bytes) = fresh_cache(&cache, &tex) {
+    let (mtime_ns, source_size) = tex_source_meta(&tex)?;
+    if let Some(bytes) = load_db_cache(state, &id, mtime_ns, source_size)? {
         return Ok(bytes);
     }
     let converted = convert_tex_file(&tex)?;
-    write_cache(&cache, &converted)?;
+    store_db_cache(state, &id, &converted, mtime_ns, source_size)?;
     Ok(converted)
 }
 
-fn cache_path(state: &AppState, id: &str) -> PathBuf {
-    ServerPaths::new(&state.dir)
-        .lib
-        .join("modicons")
-        .join(format!("{id}.png"))
+fn tex_source_meta(tex: &Path) -> Result<(i64, i64), ApiError> {
+    let meta = fs::metadata(tex)
+        .map_err(|e| ApiError::internal(format!("读取 {} 元数据失败: {e}", tex.display())))?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as i64)
+        .unwrap_or(0);
+    Ok((mtime, meta.len() as i64))
 }
 
-/// 缓存比 KTEX 新时直接复用；读失败或已过期则重转。
-fn fresh_cache(cache: &Path, tex: &Path) -> Option<Vec<u8>> {
-    let cache_meta = fs::metadata(cache).ok()?;
-    let tex_meta = fs::metadata(tex).ok()?;
-    if cache_meta.len() == 0 || cache_meta.modified().ok()? < tex_meta.modified().ok()? {
-        return None;
-    }
-    fs::read(cache).ok()
+fn load_db_cache(
+    state: &AppState,
+    id: &str,
+    mtime_ns: i64,
+    source_size: i64,
+) -> Result<Option<Vec<u8>>, ApiError> {
+    let conn = db::connect(&state.dir)?;
+    let row = conn
+        .query_row(
+            "SELECT png, source_mtime, source_size FROM mod_icons WHERE id = ?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .ok();
+    Ok(match row {
+        Some((png, cached_mtime, cached_size))
+            if !png.is_empty() && cached_mtime == mtime_ns && cached_size == source_size =>
+        {
+            Some(png)
+        }
+        _ => None,
+    })
 }
 
-fn write_cache(cache: &Path, bytes: &[u8]) -> Result<(), ApiError> {
-    let dir = cache
-        .parent()
-        .ok_or_else(|| ApiError::internal("图标缓存路径没有父目录"))?;
-    fs::create_dir_all(dir)
-        .map_err(|e| ApiError::internal(format!("创建图标缓存目录 {} 失败: {e}", dir.display())))?;
-    let tmp = dir.join(format!(
-        ".{}.tmp.{}",
-        cache
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        std::process::id()
-    ));
-    fs::write(&tmp, bytes)
-        .and_then(|_| fs::rename(&tmp, cache))
-        .map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            ApiError::internal(format!("写入图标缓存 {} 失败: {e}", cache.display()))
-        })
+fn store_db_cache(
+    state: &AppState,
+    id: &str,
+    png: &[u8],
+    mtime_ns: i64,
+    source_size: i64,
+) -> Result<(), ApiError> {
+    let conn = db::connect(&state.dir)?;
+    conn.execute(
+        "INSERT INTO mod_icons(id, png, source_mtime, source_size, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(id) DO UPDATE SET
+           png = excluded.png,
+           source_mtime = excluded.source_mtime,
+           source_size = excluded.source_size,
+           updated_at = excluded.updated_at",
+        rusqlite::params![id, png, mtime_ns, source_size, db::now_ms()],
+    )
+    .map_err(db::sqlite_err)?;
+    Ok(())
 }
 
 fn convert_tex_file(path: &Path) -> Result<Vec<u8>, ApiError> {

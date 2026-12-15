@@ -8,10 +8,13 @@ mod cli;
 mod config_api;
 mod connect;
 mod console;
+mod db;
 mod dev;
 mod doctor;
 mod error;
 mod files;
+mod git_config;
+mod git_http;
 mod ini;
 mod install;
 mod items;
@@ -32,6 +35,7 @@ mod state;
 mod static_files;
 mod system;
 mod tick;
+mod tokens;
 mod upload;
 
 // 插件公共入口：v1 没有调用方，但保留给未来插件使用。
@@ -88,6 +92,7 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
     };
     let saves_root = opts.saves_root.clone().unwrap_or_else(saves::default_root);
     let dir = absolutize(&opts.dir);
+    db::init(&dir).map_err(|error| CliError::install(error.message))?;
     let config = dstjit_host::config::load_path(
         &crate::util::ServerPaths::new(&dir).lib.join("dstjit.json"),
     )
@@ -99,11 +104,7 @@ async fn serve(opts: ServeOptions) -> Result<(), CliError> {
     } else {
         opts.tick_history
     };
-    let scheduler = scheduler::Scheduler::load(
-        crate::util::ServerPaths::new(&dir)
-            .lib
-            .join("schedules.json"),
-    );
+    let scheduler = scheduler::Scheduler::load(dir.clone());
     let state: AppState = Arc::new(ConsoleState::new(
         dir,
         scheduler.clone(),

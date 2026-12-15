@@ -2407,11 +2407,24 @@ fn mod_icons_convert_ktex_cache_and_report_urls() {
     assert_eq!((frame.width, frame.height), (4, 4));
     assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
 
-    let cache = fixture
+    let db_path = fixture
         .server()
-        .join("bin64/lib64/dstjit/modicons/5001.png");
-    assert!(cache.is_file(), "缓存文件不存在: {}", cache.display());
-    assert_eq!(fs::read(&cache).unwrap(), png);
+        .join("bin64/lib64/dstjit/serve.sqlite3");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let cached: Vec<u8> = conn
+        .query_row("SELECT png FROM mod_icons WHERE id = '5001'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(cached, png);
+    assert!(
+        !fixture.server().join("bin64/lib64/dstjit/modicons").exists(),
+        "modicons directory must not be written"
+    );
+    // 第二次命中 SQLite 缓存，返回同一份 PNG。
+    let (status, _, second) = serve.bytes("/api/mods/5001/icon");
+    assert_eq!(status, 200);
+    assert_eq!(second, png);
 
     let (status, _, _) = serve.bytes("/api/mods/5002/icon");
     assert_eq!(status, 404);
@@ -3920,27 +3933,25 @@ fn mod_queue_pending_survives_restart() {
     assert_eq!(status, 202, "{body}");
     assert_eq!(json_body(&body)["queued"], 2);
 
-    let persist_path = fixture.server().join("bin64/lib64/dstjit/modqueue.json");
+    let db_path = fixture
+        .server()
+        .join("bin64/lib64/dstjit/serve.sqlite3");
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut persisted = Value::Null;
+    let mut persisted = false;
     while Instant::now() < deadline {
-        if let Ok(text) = fs::read_to_string(&persist_path)
-            && let Ok(value) = serde_json::from_str::<Value>(&text)
-            && value["pending"]
-                .as_array()
-                .is_some_and(|pending| pending.iter().any(|item| item["id"] == "101"))
+        if let Ok(conn) = rusqlite::Connection::open(&db_path)
+            && let Ok(mut stmt) = conn.prepare("SELECT id FROM modqueue_pending ORDER BY seq")
+            && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
         {
-            persisted = value;
-            break;
+            let ids: Vec<String> = rows.flatten().collect();
+            if ids == ["101"] {
+                persisted = true;
+                break;
+            }
         }
         thread::sleep(Duration::from_millis(50));
     }
-    assert!(
-        persisted["pending"]
-            .as_array()
-            .is_some_and(|pending| pending.iter().any(|item| item["id"] == "101")),
-        "pending not persisted: {persisted}"
-    );
+    assert!(persisted, "pending not persisted in serve.sqlite3");
     drop(serve);
 
     let restarted = Serve::spawn_env(
