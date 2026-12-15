@@ -34,6 +34,14 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Unix 秒（与 API 契约及其它 serve 接口的时间戳单位一致）。
+pub fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 pub fn sqlite_err(error: rusqlite::Error) -> ApiError {
     ApiError::internal(format!("serve.sqlite3 操作失败: {error}"))
 }

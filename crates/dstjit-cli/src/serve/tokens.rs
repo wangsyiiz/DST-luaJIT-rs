@@ -20,8 +20,8 @@ use crate::serve::state::AppState;
 use crate::util::sha256_bytes;
 
 const MAX_TOKEN_NAME_CHARS: usize = 64;
-/// last_used_at 写盘节流（毫秒）。
-const TOUCH_INTERVAL_MS: i64 = 1000;
+/// last_used_at 写盘节流（Unix 秒；原 1000ms 在秒精度下等价于 1s）。
+const TOUCH_INTERVAL_SECS: i64 = 1;
 
 pub enum AuthResult {
     Authenticated { user: String },
@@ -116,7 +116,7 @@ pub fn create(dir: &Path, raw_name: &str) -> Result<Value, ApiError> {
             |row| row.get(0),
         )
         .map_err(db::sqlite_err)?;
-    let created_at = db::now_ms().max(max_created.saturating_add(1));
+    let created_at = db::now_secs().max(max_created.saturating_add(1));
 
     let mut id = String::new();
     for _ in 0..16 {
@@ -178,8 +178,8 @@ pub fn verify_candidate(dir: &Path, candidate: &str) -> Result<bool, ApiError> {
     let Some((id, last_used_at)) = found else {
         return Ok(false);
     };
-    let now = db::now_ms();
-    let should_touch = last_used_at.is_none_or(|last| now.saturating_sub(last) >= TOUCH_INTERVAL_MS);
+    let now = db::now_secs();
+    let should_touch = last_used_at.is_none_or(|last| now.saturating_sub(last) >= TOUCH_INTERVAL_SECS);
     if should_touch {
         let _ = conn.execute(
             "UPDATE api_tokens SET last_used_at = ?1 WHERE id = ?2",

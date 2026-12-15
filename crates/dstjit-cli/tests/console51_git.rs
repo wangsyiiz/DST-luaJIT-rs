@@ -287,6 +287,13 @@ fn sha256_hex(text: &str) -> String {
     out
 }
 
+fn assert_unix_secs(value: i64, label: &str) {
+    assert!(
+        (1_600_000_000..=2_000_000_000).contains(&value),
+        "{label} must be Unix seconds (~1.7e9), got {value}"
+    );
+}
+
 fn git(args: &[&str], cwd: Option<&Path>, envs: &[(String, String)]) -> Output {
     let mut command = Command::new("git");
     if let Some(cwd) = cwd {
@@ -317,7 +324,8 @@ fn tokens_api_crud_hash_permissions_and_db_schema() {
     assert_eq!(token.len(), 68, "{token}");
     assert_eq!(created["name"], "laptop");
     assert!(created["id"].as_str().is_some_and(|id| !id.is_empty()));
-    assert!(created["created_at"].as_i64().is_some_and(|value| value > 0));
+    let created_at = created["created_at"].as_i64().expect("created_at");
+    assert_unix_secs(created_at, "created_at");
     assert!(created.get("hash").is_none(), "{created}");
 
     // 明文不落库，只存 SHA-256 hex；文件权限 0600；schema 完整。
@@ -325,14 +333,16 @@ fn tokens_api_crud_hash_permissions_and_db_schema() {
     let meta = fs::metadata(&db_path).unwrap();
     assert_eq!(meta.permissions().mode() & 0o777, 0o600);
     let conn = rusqlite::Connection::open(&db_path).unwrap();
-    let (id, hash, last_used): (String, String, Option<i64>) = conn
+    let (id, hash, db_created_at, last_used): (String, String, i64, Option<i64>) = conn
         .query_row(
-            "SELECT id, hash, last_used_at FROM api_tokens WHERE name = 'laptop'",
+            "SELECT id, hash, created_at, last_used_at FROM api_tokens WHERE name = 'laptop'",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .unwrap();
     assert_eq!(hash, sha256_hex(&token));
+    assert_eq!(db_created_at, created_at);
+    assert_unix_secs(db_created_at, "db created_at");
     assert_eq!(last_used, None);
     assert_eq!(created["id"].as_str().unwrap(), id);
     for table in [
@@ -390,6 +400,9 @@ fn tokens_api_crud_hash_permissions_and_db_schema() {
     let (status, _, second) =
         serve.json_req("POST", "/api/tokens", Some(&json!({"name": "desktop"})));
     assert_eq!(status, 201, "{second}");
+    let second_created_at = second["created_at"].as_i64().expect("second created_at");
+    assert_unix_secs(second_created_at, "second created_at");
+    assert!(second_created_at > created_at, "{second_created_at} vs {created_at}");
     let (status, _, listed) = serve.json_req("GET", "/api/tokens", None);
     assert_eq!(status, 200, "{listed}");
     let tokens = listed["tokens"].as_array().unwrap();
@@ -399,6 +412,10 @@ fn tokens_api_crud_hash_permissions_and_db_schema() {
     for entry in tokens {
         assert!(entry.get("hash").is_none(), "{entry}");
         assert!(entry.get("last_used_at").is_some(), "{entry}");
+        assert_unix_secs(
+            entry["created_at"].as_i64().expect("list created_at"),
+            "list created_at",
+        );
     }
 
     // 删除不存在 404；删除后吊销。
@@ -745,7 +762,17 @@ fn git_http_auth_clone_push_and_dirty_rejection() {
         .iter()
         .find(|entry| entry["id"] == token_id)
         .unwrap();
-    assert!(entry["last_used_at"].as_i64().is_some(), "{entry}");
+    let last_used_at = entry["last_used_at"].as_i64().expect("last_used_at");
+    assert_unix_secs(last_used_at, "last_used_at");
+    let conn = rusqlite::Connection::open(&fixture.db_path()).unwrap();
+    let db_last_used: Option<i64> = conn
+        .query_row(
+            "SELECT last_used_at FROM api_tokens WHERE id = ?1",
+            [&token_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_unix_secs(db_last_used.expect("db last_used_at"), "db last_used_at");
 
     // 真实 git clone（带 token）。
     let port = serve.addr.port();
