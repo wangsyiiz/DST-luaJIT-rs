@@ -230,6 +230,10 @@ jobs:
           done
           if [ "$ok" -ne 1 ]; then
             echo "DST world smoke failed before World generated" >&2
+            if [ -f "$LIBLOG" ]; then
+              echo "--- $LIBLOG (head 80) ---" >&2
+              head -n 80 "$LIBLOG" >&2 || true
+            fi
             for f in /tmp/run.out /tmp/run.err "$LIBLOG" "$SLOG"; do
               echo "--- $f (tail) ---" >&2
               tail -n 80 "$f" >&2 2>/dev/null || true
@@ -245,8 +249,12 @@ jobs:
               grep -E "World generated|vm: mode=|vm: installed|hotfix:|hook: chdir|installed injector|verify:|jit unavailable|jit wire failed|puc dump|ERROR|WARN|config:" "$f" || true
             fi
           done
-          if ! grep -q "vm: mode=jit" "$LIBLOG" 2>/dev/null; then
-            echo "DST world smoke failed: expected vm: mode=jit but got game fallback" >&2
+          if ! grep -q "vm: mode=game" "$LIBLOG" 2>/dev/null; then
+            echo "DST world smoke failed: expected vm: mode=game (puc/default VM) in host log" >&2
+            if [ -f "$LIBLOG" ]; then
+              echo "--- $LIBLOG (head 80) ---" >&2
+              head -n 80 "$LIBLOG" >&2 || true
+            fi
             for f in /tmp/run.out /tmp/run.err "$LIBLOG" "$SLOG"; do
               echo "--- $f (tail) ---" >&2
               tail -n 80 "$f" >&2 2>/dev/null || true

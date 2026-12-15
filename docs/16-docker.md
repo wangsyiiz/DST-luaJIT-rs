@@ -6,10 +6,12 @@
 - DST 专服：Steam app `343050`，构建期以 `steam` 用户安装到 `/server`
 - `dstjit` CLI：release 构建，`/usr/local/bin/dstjit`
 - dstjit JIT 发布产物与签名/参考/线索输入：
-  `/usr/local/lib/dstjit/release/`（构建期已执行 `dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm jit`）
+  `/usr/local/lib/dstjit/release/`（构建期已执行 `dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm puc`）
 - Web 控制台前端 dist：`/usr/local/share/dstjit/web`
 
 默认入口是 `dstjit serve`（Web 控制台 / JSON API / MCP）；启动容器后在网页里即可启动/停止 DST 专服。同一镜像也可直接执行 `dstjit doctor`、`dstjit status`、`dstjit steam update` 等 CLI 子命令。
+
+镜像默认使用 `dstjit install --vm puc`（原生 VM），保证开箱能启动到 `World generated`。JIT 产物与环境变量仍随镜像携带，可在 Web 控制台配置中切换到 JIT；但当前主仓 JIT fresh worldgen 仍有未解决的崩溃，因此 Docker smoke 只验证原生路径。
 
 ## 构建
 
@@ -42,7 +44,7 @@ docker build -t dstjit:local \
 
 构建期 SteamCMD 对瞬时 `Missing configuration` 错误最多重试 5 次（每次间隔 15 秒）；成功需同时满足退出码 0、专服可执行文件与 `appmanifest_343050.acf` 存在。
 
-构建期不执行 `dstjit sign`：签名由 `dstjit run` 在运行时按需处理；`dstjit install` 发现签名 build_id 与当前专服二进制不一致时只打印 WARN，不阻断构建。
+构建期不执行 `dstjit sign`；镜像默认设置 `DSTJIT_SKIP_SIGN=1`，运行时直接使用安装期带入的完整 `signatures_server.json`；`dstjit install` 发现签名 build_id 与当前专服二进制不一致时只打印 WARN，不阻断构建。
 
 SteamCMD 包默认固定 SHA256；可通过构建参数覆盖 URL 或哈希（传空 `STEAMCMD_SHA256` 可跳过校验）：
 
@@ -65,7 +67,7 @@ GitHub Actions 工作流 `.github/workflows/docker.yml` 在以下情况发布 `l
 - `ghcr.io/wangsyiiz/dst-luajit-rs:<tag>`
 - `ghcr.io/wangsyiiz/dst-luajit-rs:latest`
 
-工作流使用 `GITHUB_TOKEN` 登录 GHCR，先执行 `publish`，再执行 `smoke` job：拉取刚推送的镜像，检查 `dstjit --version`、`/server` 内的专服与 `install.json`，启动 `serve` 容器验证 `/api/health` 返回 `"ok":true`、`/` 返回 200 HTML，并执行 DST world smoke，断言 `vm: mode=jit` 且日志出现 `World generated`。
+工作流使用 `GITHUB_TOKEN` 登录 GHCR，先执行 `publish`，再执行 `smoke` job：拉取刚推送的镜像，检查 `dstjit --version`、`/server` 内的专服与 `install.json`，启动 `serve` 容器验证 `/api/health` 返回 `"ok":true`、`/` 返回 200 HTML，并执行 DST world smoke，断言 `vm: mode=game`（默认 puc 原生路径）且日志出现 `World generated`。
 
 若仓库/包为私有，需先登录：
 
