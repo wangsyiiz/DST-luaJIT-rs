@@ -3,7 +3,14 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { useActiveSaveQuery, useSavesQuery } from '../app/queries'
 import { useEffects } from '../app/effects'
-import { ArchiveIcon, RefreshIcon, SearchIcon, UploadIcon, XIcon } from '../components/icons'
+import {
+  ArchiveIcon,
+  RefreshIcon,
+  SearchIcon,
+  TrashIcon,
+  UploadIcon,
+  XIcon,
+} from '../components/icons'
 import { Badge, StatusDot } from '../components/ui/Badge'
 import { Button, IconButton } from '../components/ui/Button'
 import { Card, CardHeader } from '../components/ui/Card'
@@ -43,6 +50,7 @@ export function SavesPage() {
   const [uploadConflict, setUploadConflict] = useState(false)
   const [uploadProgress, setUploadProgress] = useState(0)
   const [dragActive, setDragActive] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<SaveEntry | null>(null)
   const uploadInput = useRef<HTMLInputElement | null>(null)
   const savesRefreshRef = useRef(false)
   const [savesRefreshing, setSavesRefreshing] = useState<'list' | 'current' | null>(null)
@@ -148,6 +156,22 @@ export function SavesPage() {
       await queryClient.invalidateQueries({ queryKey: ['saves'] })
       await queryClient.invalidateQueries({ queryKey: ['state'] })
       await queryClient.invalidateQueries({ queryKey: ['metrics'] })
+    },
+    onError: (error) => {
+      toast.error(describeError(error))
+    },
+  })
+
+  const remove = useMutation({
+    mutationFn: (cluster: string) => api.deleteSave(cluster),
+    onSuccess: async (result) => {
+      setDeleteTarget(null)
+      toast.success(`已删除存档 ${result.cluster}`)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['saves'] }),
+        queryClient.invalidateQueries({ queryKey: ['saves', 'active'] }),
+        queryClient.invalidateQueries({ queryKey: ['state'] }),
+      ])
     },
     onError: (error) => {
       toast.error(describeError(error))
@@ -367,8 +391,10 @@ export function SavesPage() {
                           save={save}
                           selected={save.cluster === derived}
                           applying={apply.isPending && apply.variables === save.cluster}
+                          deleting={remove.isPending && remove.variables === save.cluster}
                           onSelect={() => selectSave(save.cluster)}
                           onApply={() => apply.mutate(save.cluster)}
+                          onDelete={() => setDeleteTarget(save)}
                           onNavigate={focusRow}
                         />
                       ))}
@@ -571,6 +597,37 @@ export function SavesPage() {
           </div>
         </div>
       </Dialog>
+
+      <Dialog
+        open={deleteTarget !== null}
+        onClose={() => {
+          if (!remove.isPending) setDeleteTarget(null)
+        }}
+        title="删除存档"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => setDeleteTarget(null)}
+              disabled={remove.isPending}
+            >
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              loading={remove.isPending}
+              onClick={() => deleteTarget && remove.mutate(deleteTarget.cluster)}
+            >
+              删除
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-muted">
+          确认删除{' '}
+          <span className="font-mono break-all text-ink">{deleteTarget?.cluster}</span>？
+        </p>
+      </Dialog>
     </div>
   )
 }
@@ -584,16 +641,20 @@ function SaveRow({
   save,
   selected,
   applying,
+  deleting,
   onSelect,
   onApply,
+  onDelete,
   onNavigate,
 }: {
   index: number
   save: SaveEntry
   selected: boolean
   applying: boolean
+  deleting: boolean
   onSelect: () => void
   onApply: () => void
+  onDelete: () => void
   onNavigate: (index: number) => void
 }) {
   return (
@@ -644,15 +705,24 @@ function SaveRow({
             ))}
           </div>
         </button>
-        <Button
-          size="sm"
-          variant={save.active ? 'ghost' : 'secondary'}
-          loading={applying}
-          disabled={save.active || applying}
-          onClick={onApply}
-        >
-          {save.active ? '已应用' : '应用'}
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            size="sm"
+            variant={save.active ? 'ghost' : 'secondary'}
+            loading={applying}
+            disabled={save.active || applying || deleting}
+            onClick={onApply}
+          >
+            {save.active ? '已应用' : '应用'}
+          </Button>
+          <IconButton
+            label={save.running ? '运行中不可删除' : '删除存档'}
+            disabled={save.running || applying || deleting}
+            onClick={onDelete}
+          >
+            {deleting ? <Spinner size={14} /> : <TrashIcon size={14} />}
+          </IconButton>
+        </div>
       </div>
     </div>
   )

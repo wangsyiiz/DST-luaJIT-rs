@@ -36,6 +36,7 @@ dstjit serve --dir /srv/dst \
 | GET | `/api/saves` | 数组：`[{cluster, shards:[{name,is_master}], active, size_mb, mtime, running}]` |
 | GET | `/api/saves/active` | `{cluster}`；没有应用任何存档时 404 |
 | POST | `/api/saves/{cluster}/apply` | `{active_cluster, restart_required}`；写入 console.json |
+| DELETE | `/api/saves/{cluster}` | 删除存档目录；运行中 409；删除 active 时清空 active |
 
 `size_mb` 为目录字节数 / 1048576（保留两位小数）；`mtime` 为目录
 修改时间的 Unix 秒；`running` 表示当前受控实例正在跑这个存档。

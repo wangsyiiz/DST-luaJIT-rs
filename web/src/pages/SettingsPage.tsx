@@ -21,6 +21,7 @@ import Stepper, { Step } from '../components/rb/Stepper/Stepper'
 import { EmptyState, ErrorState, LoadingBlock, SkeletonRows } from '../components/ui/State'
 import { Spinner } from '../components/ui/Spinner'
 import { cn, formatUnixTime } from '../lib/format'
+import { writeClipboard } from '../lib/clipboard'
 import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { api } from '../lib/api/endpoints'
@@ -433,29 +434,6 @@ function formatTokenTime(value: number | null | undefined): string {
   // 契约是 Unix 秒；若后端返回毫秒也兼容，避免显示成异常年份。
   const seconds = value > 1e12 ? Math.floor(value / 1000) : value
   return formatUnixTime(seconds)
-}
-
-async function writeClipboard(text: string): Promise<void> {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text)
-      return
-    } catch {
-      // 非安全上下文或权限被拒时退回 execCommand。
-    }
-  }
-  const area = document.createElement('textarea')
-  area.value = text
-  area.setAttribute('readonly', '')
-  area.style.position = 'fixed'
-  area.style.top = '-1000px'
-  document.body.appendChild(area)
-  area.select()
-  try {
-    if (!document.execCommand('copy')) throw new Error('浏览器拒绝复制')
-  } finally {
-    document.body.removeChild(area)
-  }
 }
 
 function GitGlobalSettingsCard() {

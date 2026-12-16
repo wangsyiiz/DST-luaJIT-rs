@@ -48,6 +48,7 @@ pub fn router(mcp_enabled: bool, git_enabled: bool) -> StateRouter {
             post(upload_save).layer(DefaultBodyLimit::max(upload::MAX_BODY_BYTES)),
         )
         .route("/api/saves/active", get(active_save))
+        .route("/api/saves/{cluster}", delete(delete_save))
         .route("/api/saves/{cluster}/apply", post(apply_save))
         .route("/api/saves/{cluster}/schema", get(cluster_schema))
         .route(
@@ -426,6 +427,13 @@ async fn apply_save(
     Path(cluster): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(saves::apply(&state, &cluster)?))
+}
+
+async fn delete_save(
+    State(state): State<AppState>,
+    Path(cluster): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(saves::delete(&state, &cluster)?))
 }
 
 async fn cluster_schema(

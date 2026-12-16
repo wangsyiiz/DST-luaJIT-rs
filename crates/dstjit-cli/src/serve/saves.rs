@@ -146,6 +146,27 @@ pub fn apply(state: &AppState, cluster: &str) -> Result<Value, ApiError> {
     Ok(body)
 }
 
+pub fn delete(state: &AppState, cluster: &str) -> Result<Value, ApiError> {
+    let dir = save_dir(state, cluster)?;
+    if state.running() && state.current_cluster_name().as_deref() == Some(cluster) {
+        return Err(ApiError::conflict(format!("存档正在运行，不能删除: {cluster}")));
+    }
+    let was_active = active_cluster(state).as_deref() == Some(cluster);
+    fs::remove_dir_all(&dir)
+        .map_err(|err| ApiError::internal(format!("删除存档 {cluster} 失败: {err}")))?;
+    let mut active_cleared = false;
+    if was_active {
+        let conn = db::connect(&state.dir)?;
+        db::delete_setting(&conn, "active_cluster")?;
+        active_cleared = true;
+    }
+    Ok(json!({
+        "ok": true,
+        "cluster": cluster,
+        "active_cleared": active_cleared,
+    }))
+}
+
 pub fn active_json(state: &AppState) -> Result<Value, ApiError> {
     match active_cluster(state) {
         Some(cluster) => Ok(json!({ "cluster": cluster })),

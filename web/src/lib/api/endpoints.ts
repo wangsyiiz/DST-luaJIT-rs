@@ -12,6 +12,7 @@ import type {
   ConsoleShardsResponse,
   ConnectResponse,
   DeleteModResponse,
+  DeleteSaveResponse,
   DevProjectCreateRequest,
   DevProjectCreateResponse,
   DevProjectGitConfigRequest,
@@ -201,6 +202,10 @@ export const api = {
     return request<ApplySaveResponse>('POST', `/api/saves/${encodeURIComponent(cluster)}/apply`, {
       body: {},
     })
+  },
+
+  deleteSave(cluster: string) {
+    return request<DeleteSaveResponse>('DELETE', `/api/saves/${encodeURIComponent(cluster)}`)
   },
 
   saveSchema(cluster: string, shard: string | null, signal?: AbortSignal) {

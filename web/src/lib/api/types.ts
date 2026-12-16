@@ -255,6 +255,12 @@ export type ApplySaveResponse = {
   message?: string
 }
 
+export type DeleteSaveResponse = {
+  ok: boolean
+  cluster: string
+  active_cleared: boolean
+}
+
 /**
  * 17c 的字段元数据（cluster.ini / server.ini / dstjit.json 共用）。
  *

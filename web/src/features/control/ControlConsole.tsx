@@ -28,6 +28,7 @@ import { ApiError, describeError } from '../../lib/api/client'
 import { api } from '../../lib/api/endpoints'
 import type { ConfigValuesResponse } from '../../lib/api/types'
 import { resolveCssColor } from '../../lib/cssColor'
+import { writeClipboard } from '../../lib/clipboard'
 import { cn, formatMB, formatUnixTime, formatUptime } from '../../lib/format'
 import { useEffects } from '../../app/effects'
 import { useIsDark } from '../../app/useIsDark'
@@ -123,7 +124,7 @@ export function ControlConsole({
   async function copyConnectCommand() {
     if (!connectInfo) return
     try {
-      await navigator.clipboard.writeText(connectInfo.command)
+      await writeClipboard(connectInfo.command)
       setCopied(true)
       window.clearTimeout(copyTimer.current)
       copyTimer.current = window.setTimeout(() => setCopied(false), 2000)
