@@ -54,7 +54,7 @@ fi
 if [ "$DSTJIT_SERVE_MCP" = "1" ]; then
   set -- "$@" --mcp
 fi
-static_dir="${DSTJIT_SERVE_STATIC_DIR:-/usr/local/share/dstjit/web}"
+static_dir="${DSTJIT_SERVE_STATIC_DIR:-}"
 if [ -n "$static_dir" ]; then
   set -- "$@" --static-dir "$static_dir"
 fi

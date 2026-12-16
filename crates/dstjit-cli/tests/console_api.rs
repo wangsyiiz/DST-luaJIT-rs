@@ -1412,6 +1412,46 @@ fn static_cache_headers_by_path() {
 }
 
 #[test]
+fn embedded_frontend_served_without_static_dir() {
+    let fixture = Fixture::new("embedded");
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, headers) = serve.headers("GET", "/");
+    assert_eq!(status, 200);
+    let (status, body) = serve.http("GET", "/", None);
+    assert_eq!(status, 200, "{body}");
+    if env!("DSTJIT_WEB_EMBEDDED") == "1" {
+        assert_eq!(
+            headers.get("content-type").map(String::as_str),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(
+            headers.get("cache-control").map(String::as_str),
+            Some("no-store")
+        );
+        assert_eq!(headers.get("pragma").map(String::as_str), Some("no-cache"));
+        assert!(
+            body.to_ascii_lowercase().contains("<!doctype html"),
+            "{body}"
+        );
+        let start = body.find("/assets/").expect("index references /assets/");
+        let rest = &body[start..];
+        let end = rest
+            .find(|ch: char| matches!(ch, '"' | '\'' | ' ' | '>' | '<'))
+            .unwrap_or(rest.len());
+        let asset = &rest[..end];
+        let (status, headers) = serve.headers("GET", asset);
+        assert_eq!(status, 200, "{asset}");
+        let cache = headers
+            .get("cache-control")
+            .map(String::as_str)
+            .unwrap_or("");
+        assert!(cache.contains("immutable"), "{asset}: {cache}");
+    } else {
+        assert!(body.contains("前端未构建"), "{body}");
+    }
+}
+
+#[test]
 fn non_loopback_bind_logs_warn() {
     let fixture = Fixture::new("bind");
     let _spawn_guard = SERVE_SPAWN_LOCK

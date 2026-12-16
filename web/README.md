@@ -75,13 +75,23 @@ npm run preview    # 本地预览 dist（需要自己把 /api 代理到后端）
 npm run lint       # oxlint
 ```
 
-构建产物交给 `dstjit serve` 托管：
+前端产物默认在构建 `dstjit` 时由 `crates/dstjit-cli/build.rs` 读取 `web/dist` 并嵌入二进制
+（CI 会在构建前执行 `cd web && npm ci && npm run build && npm run lint`），直接启动即可托管：
 
 ```sh
 dstjit serve \
   --dir /srv/dst \
   --saves-root ~/.klei/DoNotStarveTogether \
-  --static-dir /home/jerry/orca/workspaces/DST-luaJIT-rs/web-ui/web/dist \
+  --bind 127.0.0.1:8087
+```
+
+本地开发时可传 `--static-dir` 覆盖内嵌前端，直接托管磁盘上的 `web/dist`：
+
+```sh
+dstjit serve \
+  --dir /srv/dst \
+  --saves-root ~/.klei/DoNotStarveTogether \
+  --static-dir web/dist \
   --bind 127.0.0.1:8087
 ```
 

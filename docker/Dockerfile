@@ -5,7 +5,7 @@
 #   - DST 专服（Steam app 343050，安装在 /server）
 #   - dstjit CLI（release 构建，/usr/local/bin/dstjit）
 #   - JIT 发布产物与签名/参考/线索输入（/usr/local/lib/dstjit/release/）
-#   - Web 控制台前端 dist（/usr/local/share/dstjit/web）
+#   - Web 控制台前端（web-builder 构建后交给 builder 嵌入 dstjit 二进制）
 #
 # 构建上下文是仓库根目录（见 docker/build.sh 与 docker-compose.yml）。
 # 架构：linux/amd64。
@@ -37,6 +37,8 @@ COPY artifacts/ref-functions-gcc9.json ./artifacts/ref-functions-gcc9.json
 COPY clues_server.json ./clues_server.json
 COPY patches ./patches
 COPY tools ./tools
+# web-builder 的 dist 放在 workspace 的 web/dist，供 build.rs 嵌入 dstjit。
+COPY --from=web-builder /src/web/dist/ ./web/dist/
 
 RUN set -eux; \
     bash tools/fetch-vendor.sh; \
@@ -123,7 +125,6 @@ RUN set -eu; \
 
 COPY --from=builder /out/dstjit /usr/local/bin/dstjit
 COPY --from=builder /out/release/ /usr/local/lib/dstjit/release/
-COPY --from=web-builder /src/web/dist/ /usr/local/share/dstjit/web/
 COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 RUN chmod 0755 /usr/local/bin/dstjit /usr/local/bin/docker-entrypoint.sh \
@@ -145,7 +146,6 @@ ENV HOME=/home/steam \
     DSTJIT_SERVE_LAN=1 \
     DSTJIT_SERVE_GIT=1 \
     DSTJIT_SERVE_MCP=1 \
-    DSTJIT_SERVE_STATIC_DIR=/usr/local/share/dstjit/web \
     DSTJIT_SERVE_SAVES_ROOT=/home/steam/.klei/DoNotStarveTogether
 
 USER steam

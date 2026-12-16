@@ -29,6 +29,20 @@ jobs:
           bash tools/build-luajit.sh --with-patches p1a,p4
           bash tools/build-luajit.sh --with-patches p1a,p4,p6a
 
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web console
+        run: |
+          cd web
+          npm ci
+          npm run build
+          npm run lint
+
       - name: Build workspace (release)
         run: cargo build --release --workspace
 

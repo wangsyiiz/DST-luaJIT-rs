@@ -1,8 +1,8 @@
-//! 静态托管：`--static-dir` 指向前端 `dist`；未构建时 `/` 返回 200 纯文本。
+//! 静态托管：默认托管构建期内嵌的前端；`--static-dir` 可覆盖为磁盘目录；
+//! 未嵌入且未传 `--static-dir` 时 `/` 返回 200 纯文本。
 
 use std::path::{Component, Path, PathBuf};
 
-use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -14,6 +14,8 @@ const NO_STORE: &str = "no-store";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const SHORT_CACHE: &str = "public, max-age=300";
 
+include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
+
 #[derive(Clone, Copy)]
 enum CachePolicy {
     NoStore,
@@ -22,44 +24,68 @@ enum CachePolicy {
 }
 
 pub async fn index(State(state): State<AppState>) -> Response {
-    let index = state
-        .static_dir
-        .as_ref()
-        .map(|dir| dir.join("index.html"))
-        .filter(|path| path.is_file());
-    match index {
-        Some(path) => match std::fs::read(&path) {
+    if let Some(root) = state.static_dir.as_ref() {
+        let path = root.join("index.html");
+        if !path.is_file() {
+            return text(StatusCode::OK, NOT_BUILT, CachePolicy::NoStore);
+        }
+        return match std::fs::read(&path) {
             Ok(bytes) => response_with_type("html", bytes, CachePolicy::NoStore),
             Err(_) => text(StatusCode::OK, NOT_BUILT, CachePolicy::NoStore),
-        },
+        };
+    }
+    match embedded("index.html") {
+        Some(bytes) => response_with_type("html", bytes, CachePolicy::NoStore),
         None => text(StatusCode::OK, NOT_BUILT, CachePolicy::NoStore),
     }
 }
 
 pub async fn fallback(State(state): State<AppState>, uri: Uri) -> Response {
     if uri.path().starts_with("/api/") {
-        return text(StatusCode::NOT_FOUND, "not found\n", CachePolicy::NoStore);
+        return not_found();
     }
-    let Some(root) = state.static_dir.as_ref() else {
-        return text(StatusCode::NOT_FOUND, "not found\n", CachePolicy::NoStore);
-    };
     let Some(relative) = safe_relative(uri.path()) else {
-        return text(StatusCode::NOT_FOUND, "not found\n", CachePolicy::NoStore);
+        return not_found();
     };
-    let path = root.join(relative);
-    if !path.is_file() {
-        return text(StatusCode::NOT_FOUND, "not found\n", CachePolicy::NoStore);
-    }
-    match std::fs::read(&path) {
-        Ok(bytes) => {
-            let policy = if is_hashed_asset(&path) {
-                CachePolicy::Immutable
-            } else {
-                CachePolicy::Short
-            };
-            response_with_type(&extension(&path), bytes, policy)
+    if let Some(root) = state.static_dir.as_ref() {
+        let path = root.join(&relative);
+        if !path.is_file() {
+            return not_found();
         }
-        Err(_) => text(StatusCode::NOT_FOUND, "not found\n", CachePolicy::NoStore),
+        return match std::fs::read(&path) {
+            Ok(bytes) => response_with_type(&extension(&path), bytes, cache_policy(&path)),
+            Err(_) => not_found(),
+        };
+    }
+    let key = path_key(&relative);
+    let Some(bytes) = embedded(&key) else {
+        return not_found();
+    };
+    response_with_type(&extension(&relative), bytes, cache_policy(&relative))
+}
+
+fn embedded(relative: &str) -> Option<&'static [u8]> {
+    EMBEDDED_FILES
+        .binary_search_by(|(path, _)| (*path).cmp(relative))
+        .ok()
+        .map(|index| EMBEDDED_FILES[index].1)
+}
+
+fn path_key(path: &Path) -> String {
+    path.components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn cache_policy(path: &Path) -> CachePolicy {
+    if is_hashed_asset(path) {
+        CachePolicy::Immutable
+    } else {
+        CachePolicy::Short
     }
 }
 
@@ -99,7 +125,7 @@ fn extension(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
-fn response_with_type(kind: &str, bytes: Vec<u8>, policy: CachePolicy) -> Response {
+fn response_with_type<B: IntoResponse>(kind: &str, body: B, policy: CachePolicy) -> Response {
     let content_type = match kind {
         "html" | "htm" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
@@ -113,13 +139,12 @@ fn response_with_type(kind: &str, bytes: Vec<u8>, policy: CachePolicy) -> Respon
         "map" => "application/json; charset=utf-8",
         _ => "application/octet-stream",
     };
-    let response = (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, content_type)],
-        Body::from(bytes),
-    )
-        .into_response();
+    let response = (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], body).into_response();
     with_cache(response, policy)
+}
+
+fn not_found() -> Response {
+    text(StatusCode::NOT_FOUND, "not found\n", CachePolicy::NoStore)
 }
 
 fn text(status: StatusCode, body: &str, policy: CachePolicy) -> Response {
