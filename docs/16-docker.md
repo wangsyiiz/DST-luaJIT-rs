@@ -9,7 +9,7 @@
   `/usr/local/lib/dstjit/release/`（构建期已执行 `dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm jit`）
 - Web 控制台前端 dist：`/usr/local/share/dstjit/web`
 
-默认入口是 `dstjit serve`（Web 控制台 / JSON API / MCP）；启动容器后在网页里即可启动/停止 DST 专服。同一镜像也可直接执行 `dstjit doctor`、`dstjit status`、`dstjit steam update` 等 CLI 子命令。
+默认入口 `docker-entrypoint.sh` 执行 `dstjit serve`（Web 控制台 / JSON API / MCP），启动参数由 `DSTJIT_SERVE_*` 环境变量决定，默认开启 LAN、Git HTTP 与 MCP；启动容器后在网页里即可启动/停止 DST 专服。同一镜像也可直接执行 `dstjit doctor`、`dstjit status`、`dstjit steam update` 等 CLI 子命令。
 
 镜像默认使用 `dstjit install --vm jit`（LuaJIT VM）。签名库 `artifacts/signatures_server.json` 现含 107 symbols、engine hotfix（`engine.register_debug_getsize`）与 `engine_slots`（`core.vm.execution_error`）；Docker smoke 断言 `vm: mode=jit`、host 日志出现 `hotfix: installed=1` 且日志出现 `World generated`。
 
@@ -100,13 +100,34 @@ docker compose down
 
 Compose 的构建参数 `DSTJIT_VERSION`（默认 `0.1.0`）与 `DSTJIT_GIT_COMMIT`（默认 `unknown`）可通过同名环境变量覆盖。
 
-Compose 不覆盖镜像默认 `CMD`，容器启动后运行：
+Compose 不设置 `command:`，沿用镜像默认 `CMD ["serve"]`；`docker-entrypoint.sh` 按 `DSTJIT_SERVE_*` 环境变量组装启动参数，默认等价于：
 
 ```text
 dstjit serve --dir /server --lan --mcp --static-dir /usr/local/share/dstjit/web --saves-root /home/steam/.klei/DoNotStarveTogether
 ```
 
-`--lan` 监听 `0.0.0.0:8087`；`--mcp` 启用内置 MCP。
+LAN、Git HTTP 与 MCP 默认开启（Git HTTP 是 CLI 默认行为，不额外加参数；设 `DSTJIT_SERVE_GIT=0` 时追加 `--no-git`）。`--lan` 监听 `0.0.0.0:8087`；`--mcp` 启用内置 MCP。
+
+可变参数可在启动命令前覆盖，或写入仓库根目录的 `.env` 文件：
+
+```sh
+# 临时关闭 MCP 与 Git HTTP（其余取默认）
+DSTJIT_SERVE_MCP=0 DSTJIT_SERVE_GIT=0 docker compose up -d
+
+# 通过 shell 覆盖绑定地址并关闭 LAN
+DSTJIT_SERVE_LAN=0 DSTJIT_SERVE_BIND=127.0.0.1:9000 docker compose up -d
+```
+
+```dotenv
+# .env
+DSTJIT_SERVE_LAN=1
+DSTJIT_SERVE_GIT=0
+DSTJIT_SERVE_MCP=0
+```
+
+若显式传入 `serve` 子命令并附带参数（例如 `docker compose run --rm dstjit serve --dir /server --bind 127.0.0.1:9000`），则按显式参数原样执行，不再读取 `DSTJIT_SERVE_*`。非 `serve` 子命令（`doctor`、`status`、`steam update` 等）同样原样透传。
+
+注意 `--lan` 会把监听 host 覆盖为 `0.0.0.0`（端口沿用 `--bind` 或缺省 `8087`）；如需监听 `127.0.0.1` 的自定义端口，需同时设置 `DSTJIT_SERVE_LAN=0`。
 
 ### 端口
 
@@ -149,14 +170,23 @@ Compose 使用三个命名卷（不单独挂 `/server/mods` 与 `/server/ugc_mod
 | `DSTJIT_LUAJIT_LIB` | `/server/bin64/lib64/dstjit/libluajit-p1a-p4-p6a.so` |
 | `DSTJIT_PUC_LIB` | `/server/bin64/lib64/dstjit/liblua51ref-gcc9.so` |
 | `DSTJIT_SKIP_SIGN` | `1` |
+| `DSTJIT_SERVE_LAN` | `1`（开启 `--lan`；`0` 关闭） |
+| `DSTJIT_SERVE_GIT` | `1`（开启 `/git/*`；`0` 追加 `--no-git`） |
+| `DSTJIT_SERVE_MCP` | `1`（开启 `/mcp`；`0` 关闭） |
+| `DSTJIT_SERVE_BIND` | 空（可选；非空时 `--bind <addr>`） |
+| `DSTJIT_SERVE_STATIC_DIR` | `/usr/local/share/dstjit/web`（`--static-dir`） |
+| `DSTJIT_SERVE_SAVES_ROOT` | `/home/steam/.klei/DoNotStarveTogether`（`--saves-root`） |
+| `DSTJIT_SERVE_ADVERTISE_IP` | 空（可选；非空时 `--advertise-ip <ip>`） |
 
 `DSTJIT_LUAJIT_LIB` 与 `DSTJIT_PUC_LIB` 用于 host 运行期 dlopen LuaJIT 与 PUC dump 参考库。
+
+`DSTJIT_SERVE_*` 仅在容器以默认 `CMD ["serve"]`（无额外 serve 参数）启动时生效，未设置或为空时取默认值。布尔变量忽略大小写和首尾空白：`1/true/yes/on` 为真，`0/false/no/off` 为假，其他值打印错误到 stderr 并以退出码 2 退出。LAN、Git、MCP 默认开启：`DSTJIT_SERVE_LAN=0` 不加 `--lan`（监听 `127.0.0.1`）；`DSTJIT_SERVE_GIT=0` 关闭内置 Git HTTP（`/git/*` 返回 404，`/api/git/global-config` 与 `/api/dev/.../git-config` 不受影响）；`DSTJIT_SERVE_MCP=0` 关闭 `/mcp`（返回 404）。`DSTJIT_SERVE_BIND` 与 `DSTJIT_SERVE_LAN` 可同时传，但 `--lan` 会把 host 覆盖为 `0.0.0.0`（端口沿用 `--bind`），想绑 `127.0.0.1` 自定义端口需同时设 `DSTJIT_SERVE_LAN=0`。
 
 镜像默认设置 `DSTJIT_SKIP_SIGN=1`（非空且非 `0`/`false` 时等价于 `--skip-sign`），跳过运行期重签，直接使用安装期带入的完整 `signatures_server.json`（107 symbols、engine hotfix 与 `engine_slots`）。非 skip 时 `dstjit sign` / `run::sign_and_check` 重签会从旧签名库保留 engine hotfix 与 `engine_slots`，避免丢失 engine 段。若更新服务端二进制导致签名失效，host 会自检失败回退 game，需重新构建镜像或更新签名后再用。
 
 ## 用同一镜像执行 CLI
 
-`ENTRYPOINT` 是 `/usr/local/bin/dstjit`，后面的参数直接作为 `dstjit` 子命令：
+`ENTRYPOINT` 是 `/usr/local/bin/docker-entrypoint.sh`（内部 `exec /usr/local/bin/dstjit "$@"`）；非 `serve` 子命令与显式 `serve` 参数都会原样透传给 `dstjit`：
 
 ```sh
 # 独立容器（使用镜像内已安装的 /server）

@@ -138,6 +138,9 @@ enum Cmd {
         /// 启用内置 MCP 服务（/mcp，缺省关闭）
         #[arg(long)]
         mcp: bool,
+        /// 关闭内置 Git HTTP（/git/...，缺省开启）
+        #[arg(long)]
+        no_git: bool,
         /// 前端 dist 目录
         #[arg(long = "static-dir")]
         static_dir: Option<PathBuf>,
@@ -1103,6 +1106,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             bind,
             lan,
             mcp,
+            no_git,
             static_dir,
             saves_root,
             advertise_ip,
@@ -1115,6 +1119,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             bind,
             lan,
             mcp,
+            git: !no_git,
             static_dir,
             saves_root,
             advertise_ip,

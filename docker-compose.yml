@@ -10,6 +10,14 @@ services:
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
+    environment:
+      DSTJIT_SERVE_LAN: ${DSTJIT_SERVE_LAN:-1}
+      DSTJIT_SERVE_GIT: ${DSTJIT_SERVE_GIT:-1}
+      DSTJIT_SERVE_MCP: ${DSTJIT_SERVE_MCP:-1}
+      DSTJIT_SERVE_BIND: ${DSTJIT_SERVE_BIND:-}
+      DSTJIT_SERVE_STATIC_DIR: ${DSTJIT_SERVE_STATIC_DIR:-/usr/local/share/dstjit/web}
+      DSTJIT_SERVE_SAVES_ROOT: ${DSTJIT_SERVE_SAVES_ROOT:-/home/steam/.klei/DoNotStarveTogether}
+      DSTJIT_SERVE_ADVERTISE_IP: ${DSTJIT_SERVE_ADVERTISE_IP:-}
     ports:
       - "8087:8087/tcp"
       - "10999:10999/udp"

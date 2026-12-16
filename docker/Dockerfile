@@ -124,8 +124,9 @@ RUN set -eu; \
 COPY --from=builder /out/dstjit /usr/local/bin/dstjit
 COPY --from=builder /out/release/ /usr/local/lib/dstjit/release/
 COPY --from=web-builder /src/web/dist/ /usr/local/share/dstjit/web/
+COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
-RUN chmod 0755 /usr/local/bin/dstjit \
+RUN chmod 0755 /usr/local/bin/dstjit /usr/local/bin/docker-entrypoint.sh \
  && runuser -u steam -- env HOME=/home/steam /usr/local/bin/dstjit install \
       --dir /server \
       --from /usr/local/lib/dstjit/release \
@@ -140,7 +141,12 @@ ENV HOME=/home/steam \
     DSTJIT_CLUES=/usr/local/lib/dstjit/release/clues_server.json \
     DSTJIT_LUAJIT_LIB=/server/bin64/lib64/dstjit/libluajit-p1a-p4-p6a.so \
     DSTJIT_PUC_LIB=/server/bin64/lib64/dstjit/liblua51ref-gcc9.so \
-    DSTJIT_SKIP_SIGN=1
+    DSTJIT_SKIP_SIGN=1 \
+    DSTJIT_SERVE_LAN=1 \
+    DSTJIT_SERVE_GIT=1 \
+    DSTJIT_SERVE_MCP=1 \
+    DSTJIT_SERVE_STATIC_DIR=/usr/local/share/dstjit/web \
+    DSTJIT_SERVE_SAVES_ROOT=/home/steam/.klei/DoNotStarveTogether
 
 USER steam
 WORKDIR /server
@@ -148,5 +154,5 @@ WORKDIR /server
 EXPOSE 8087/tcp 10999/udp 10998/udp
 VOLUME ["/home/steam/.klei", "/home/steam/.steam"]
 
-ENTRYPOINT ["/usr/local/bin/dstjit"]
-CMD ["serve","--dir","/server","--lan","--mcp","--static-dir","/usr/local/share/dstjit/web","--saves-root","/home/steam/.klei/DoNotStarveTogether"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+CMD ["serve"]
