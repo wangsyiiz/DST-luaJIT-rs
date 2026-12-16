@@ -44,6 +44,9 @@ pub const FORMAT_VERSION: u32 = 2;
 /// 当前定义修订号（字段语义变化时递增）。
 pub const DEFINITION_REVISION: u32 = 1;
 
+/// 引擎侧 hotfix（非 io_hijack），需要从 baseline 保留到新签名库。
+const ENGINE_HOTFIX_NAMES: &[&str] = &[crate::hotfix::REGISTER_DEBUG_GETSIZE];
+
 /// 锚点：地址、名字与可回退匹配的 pattern。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Anchor {
@@ -392,6 +395,94 @@ impl SignatureDb {
             Some(addr as u64)
         }
     }
+}
+
+/// 把 baseline 冻结签名库里的 engine 段落合并进 target：
+/// - `hotfixes["engine.register_debug_getsize"]`（engine hotfix）
+/// - 顶层 `engine_slots` 的全部条目
+///
+/// target 已有的其它 hotfix（例如 io_hijack 三条）原样保留，不被 baseline 覆盖。
+/// 重复调用结果稳定（幂等）。
+pub fn merge_engine_entries_from_baseline(
+    target_db: &Path,
+    baseline: &Path,
+) -> Result<(), Error> {
+    let baseline_text = std::fs::read_to_string(baseline)?;
+    merge_engine_entries_from_baseline_json(target_db, &baseline_text)
+}
+
+/// 同 [`merge_engine_entries_from_baseline`]，但 baseline 以已读取的 JSON 文本传入
+/// （用于 `--out` 在覆盖前先保存旧内容、覆盖后再合并的调用方）。
+pub fn merge_engine_entries_from_baseline_json(
+    target_db: &Path,
+    baseline_json: &str,
+) -> Result<(), Error> {
+    let target_text = std::fs::read_to_string(target_db)?;
+    let merged = merge_engine_entries_text(&target_text, baseline_json)?;
+    std::fs::write(target_db, merged)?;
+    Ok(())
+}
+
+fn merge_engine_entries_text(target_text: &str, baseline_text: &str) -> Result<String, Error> {
+    let target_value: Value = serde_json::from_str(target_text)
+        .map_err(|e| Error::Config(format!("target 签名库 JSON 非法: {e}")))?;
+    let baseline_value: Value = serde_json::from_str(baseline_text)
+        .map_err(|e| Error::Config(format!("baseline 签名库 JSON 非法: {e}")))?;
+    let mut target = target_value
+        .as_object()
+        .ok_or_else(|| Error::Config("target 签名库顶层不是对象".into()))?
+        .clone();
+    let baseline = baseline_value
+        .as_object()
+        .ok_or_else(|| Error::Config("baseline 签名库顶层不是对象".into()))?;
+
+    if let Some(baseline_hotfixes) = baseline.get("hotfixes") {
+        let baseline_hotfixes = baseline_hotfixes
+            .as_object()
+            .ok_or_else(|| Error::Config("baseline hotfixes 不是对象".into()))?;
+        let engine_hotfixes: Vec<(String, Value)> = ENGINE_HOTFIX_NAMES
+            .iter()
+            .filter_map(|name| {
+                baseline_hotfixes
+                    .get(*name)
+                    .map(|value| ((*name).to_string(), value.clone()))
+            })
+            .collect();
+        if !engine_hotfixes.is_empty() {
+            let hotfixes = target
+                .entry("hotfixes")
+                .or_insert_with(|| Value::Object(Default::default()));
+            let hotfixes_obj = hotfixes
+                .as_object_mut()
+                .ok_or_else(|| Error::Config("target hotfixes 不是对象".into()))?;
+            for (name, value) in engine_hotfixes {
+                hotfixes_obj.insert(name, value);
+            }
+        }
+    }
+
+    if let Some(baseline_slots) = baseline.get("engine_slots") {
+        let baseline_slots = baseline_slots
+            .as_object()
+            .ok_or_else(|| Error::Config("baseline engine_slots 不是对象".into()))?;
+        if !baseline_slots.is_empty() {
+            let slots = target
+                .entry("engine_slots")
+                .or_insert_with(|| Value::Object(Default::default()));
+            let slots_obj = slots
+                .as_object_mut()
+                .ok_or_else(|| Error::Config("target engine_slots 不是对象".into()))?;
+            for (name, value) in baseline_slots {
+                slots_obj.insert(name.clone(), value.clone());
+            }
+        }
+    }
+
+    let text = serde_json::to_string_pretty(&Value::Object(target))
+        .map_err(|e| Error::Config(format!("签名库序列化失败: {e}")))?;
+    // 输出必须仍是可装载的冻结签名 JSON。
+    SignatureDb::from_frozen_json_str(&text)?;
+    Ok(format!("{text}\n"))
 }
 
 fn parse_slot_map(
@@ -775,5 +866,161 @@ mod tests {
         assert_eq!(hf.rva, "0x2000");
         assert_eq!(hf.pattern, "f3 0f 1e fa ??");
         assert_eq!(hf.how, How::Landmark);
+    }
+
+    fn frozen_fixture(hotfixes: Value, engine_slots: Option<Value>) -> Value {
+        let mut value = serde_json::json!({
+          "format_version": 2,
+          "definition_revision": 1,
+          "platform": "linux-x64",
+          "role": "server",
+          "build_id": "17fdacd3f5f6601f+5facc560261f32f8",
+          "anchor": {"name":"lua_newstate","rva":"0x1000","pattern":"90 90"},
+          "backup_anchor": {"name":"lua_pcall","rva":"0xff0","pattern":"90 90"},
+          "anchor_distance": 16,
+          "symbols": {},
+          "hotfixes": hotfixes
+        });
+        if let Some(slots) = engine_slots {
+            value["engine_slots"] = slots;
+        }
+        value
+    }
+
+    fn merge_temp_dir(label: &str) -> std::path::PathBuf {
+        let thread = std::thread::current()
+            .name()
+            .unwrap_or("test")
+            .replace("::", "-");
+        let dir = std::env::temp_dir().join(format!(
+            "dstjit-sig-merge-{label}-{}-{thread}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn merge_engine_entries_preserves_io_hijack_and_is_idempotent() {
+        let dir = merge_temp_dir("engine");
+        let target_path = dir.join("target.json");
+        let baseline_path = dir.join("baseline.json");
+
+        let target_json = frozen_fixture(
+            serde_json::json!({
+              "injector.scripts_zip": {
+                "rva": "0x5300", "pattern": "90 90", "pattern_offset": 0, "how": "landmark"
+              },
+              "lua.kleiloadlua_cfunc": {
+                "rva": "0x1c6000", "pattern": "90 90", "pattern_offset": 0, "how": "landmark"
+              },
+              "lua.require_cfunc": {
+                "rva": "0x43a000", "pattern": "90 90", "pattern_offset": 0, "how": "landmark"
+              }
+            }),
+            Some(serde_json::json!({
+              "target.only_slot": {
+                "rva": "0x100", "pattern": "90 90", "pattern_offset": 0, "how": "landmark"
+              }
+            })),
+        );
+        let baseline_json = frozen_fixture(
+            serde_json::json!({
+              "engine.register_debug_getsize": {
+                "rva": "0x1c8960",
+                "pattern": "f3 0f 1e fa 55 48 8d 15 ?? ?? ?? ?? 90",
+                "pattern_offset": 0,
+                "how": "landmark"
+              },
+              "injector.scripts_zip": {
+                "rva": "0x999999", "pattern": "cc", "pattern_offset": 0, "how": "landmark"
+              },
+              "lua.require_cfunc": {
+                "rva": "0x888888", "pattern": "cc", "pattern_offset": 0, "how": "landmark"
+              }
+            }),
+            Some(serde_json::json!({
+              "core.vm.execution_error": {
+                "rva": "0x423b30",
+                "pattern": "f3 0f 1e fa 48 83 3d ?? ?? ?? ?? 00",
+                "pattern_offset": 0,
+                "how": "landmark"
+              },
+              "core.vm.other": {
+                "rva": "0x423c00",
+                "pattern": "90 90",
+                "pattern_offset": 0,
+                "how": "landmark"
+              }
+            })),
+        );
+        std::fs::write(&target_path, target_json.to_string()).expect("write target");
+        std::fs::write(&baseline_path, baseline_json.to_string()).expect("write baseline");
+
+        merge_engine_entries_from_baseline(&target_path, &baseline_path).expect("first merge");
+        let first = std::fs::read_to_string(&target_path).expect("read merged");
+        let merged: Value = serde_json::from_str(&first).expect("parse merged");
+
+        assert_eq!(
+            merged["hotfixes"]["engine.register_debug_getsize"],
+            baseline_json["hotfixes"]["engine.register_debug_getsize"]
+        );
+        for name in [
+            "injector.scripts_zip",
+            "lua.kleiloadlua_cfunc",
+            "lua.require_cfunc",
+        ] {
+            assert_eq!(
+                merged["hotfixes"][name], target_json["hotfixes"][name],
+                "target io_hijack {name} must be preserved"
+            );
+        }
+        assert!(
+            merged["hotfixes"].get("lua.require_cfunc")
+                != baseline_json["hotfixes"].get("lua.require_cfunc"),
+            "baseline io_hijack must not override target"
+        );
+        assert_eq!(
+            merged["engine_slots"]["core.vm.execution_error"],
+            baseline_json["engine_slots"]["core.vm.execution_error"]
+        );
+        assert_eq!(
+            merged["engine_slots"]["core.vm.other"],
+            baseline_json["engine_slots"]["core.vm.other"]
+        );
+        assert_eq!(
+            merged["engine_slots"]["target.only_slot"],
+            target_json["engine_slots"]["target.only_slot"]
+        );
+        SignatureDb::from_frozen_json_str(&first).expect("merged output is valid frozen JSON");
+
+        merge_engine_entries_from_baseline(&target_path, &baseline_path).expect("second merge");
+        let second = std::fs::read_to_string(&target_path).expect("read merged again");
+        assert_eq!(first, second, "repeated merge must be byte-identical");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_engine_entries_rejects_invalid_baseline_json() {
+        let dir = merge_temp_dir("invalid");
+        let target_path = dir.join("target.json");
+        let baseline_path = dir.join("baseline.json");
+        let target_json = frozen_fixture(serde_json::json!({}), None);
+        std::fs::write(&target_path, target_json.to_string()).expect("write target");
+        std::fs::write(&baseline_path, "{not-json").expect("write baseline");
+
+        let err =
+            merge_engine_entries_from_baseline(&target_path, &baseline_path).unwrap_err();
+        assert!(matches!(err, Error::Config(_)), "got {err:?}");
+        let after = std::fs::read_to_string(&target_path).expect("read target");
+        assert_eq!(
+            after,
+            target_json.to_string(),
+            "invalid baseline must not modify target"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

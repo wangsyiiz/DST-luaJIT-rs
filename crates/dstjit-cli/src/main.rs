@@ -1194,6 +1194,12 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         } => {
             let ref_json = resolve_ref(ref_json, "DSTJIT_REF_JSON", DEFAULT_REF_JSON);
             let ref_so = resolve_ref(ref_so, "DSTJIT_REF_SO", DEFAULT_REF_SO);
+            // `--out` 已存在时，覆盖前先把旧签名库作为 baseline，合并时保留 engine 段落。
+            let baseline_json = if output.is_file() {
+                Some(std::fs::read_to_string(&output)?)
+            } else {
+                None
+            };
             let analysis = dstjit_sig::engine::sign(
                 &bin,
                 &ref_json,
@@ -1231,10 +1237,18 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 println!("  pattern: {}", item.pattern);
             }
             dstjit_sig::merge_hotfixes_into_db(&output, &located)?;
-            println!(
-                "signatures → {} (io_hijack hotfixes merged)",
-                output.display()
-            );
+            if let Some(baseline_json) = baseline_json.as_deref() {
+                dstjit_sig::merge_engine_entries_from_baseline_json(&output, baseline_json)?;
+                println!(
+                    "signatures → {} (io_hijack hotfixes merged; engine entries preserved)",
+                    output.display()
+                );
+            } else {
+                println!(
+                    "signatures → {} (io_hijack hotfixes merged)",
+                    output.display()
+                );
+            }
             Ok(())
         }
         Cmd::Verify { db, bin } => {
