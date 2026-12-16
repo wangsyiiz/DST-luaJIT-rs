@@ -823,8 +823,8 @@ mod tests {
             return;
         };
         let (names, symbols, resolved) = frozen_api_names(&db).expect("frozen db");
-        assert_eq!(symbols, 101, "frozen DB symbol count");
-        assert_eq!(resolved, 96, "L1/L2 resolved count");
+        assert_eq!(symbols, 107, "frozen DB symbol count");
+        assert_eq!(resolved, 102, "L1/L2 resolved count");
 
         let outcome = init(VmConfig {
             lua_vm_type: VmKind::Jit,
