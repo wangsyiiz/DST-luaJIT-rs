@@ -153,8 +153,10 @@ sh docker/build.sh
   （`engine.register_debug_getsize`）与 `engine_slots`（`core.vm.execution_error`）；runtime sign
   （`dstjit sign` / `run::sign_and_check`）会从旧签名库合并保留 engine hotfix 与 `engine_slots`。
   `DSTJIT_SKIP_SIGN=1` 仍直接使用安装期带入的完整签名。
-- `ENTRYPOINT ["/usr/local/bin/dstjit"]`，默认 `CMD` 为
-  `serve --dir /server --lan --mcp --static-dir /usr/local/share/dstjit/web --saves-root /home/steam/.klei/DoNotStarveTogether`。
+- `ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]`，默认 `CMD ["serve"]`；entrypoint 按
+  `DSTJIT_SERVE_*` 环境变量（LAN/Git/MCP 默认开启；`DSTJIT_SERVE_GIT=0` 加 `--no-git` 关闭 `/git/*`）
+  组装 `dstjit serve --dir /server --lan --mcp --static-dir /usr/local/share/dstjit/web --saves-root /home/steam/.klei/DoNotStarveTogether`。
+  非 `serve` 子命令与显式 `serve` 参数原样透传，显式参数优先。
 - 非 root 用户 `steam`（uid/gid 1000），`HOME=/home/steam`。
 - 端口：`8087/tcp`、`10999/udp`、`10998/udp`。
 - compose 命名卷：`dstjit-server:/server`、`dstjit-saves:/home/steam/.klei`、

@@ -102,6 +102,60 @@ fn listen_local_hex(port: u16) -> Option<String> {
     None
 }
 
+fn http_get(port: u16, path: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect serve");
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    let text = String::from_utf8_lossy(&response).into_owned();
+    let status = text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("bad HTTP response: {text}"));
+    let body = text
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_string())
+        .unwrap_or_default();
+    (status, body)
+}
+
+#[test]
+fn serve_no_git_disables_git_route() {
+    let help = Command::new(env!("CARGO_BIN_EXE_dstjit"))
+        .args(["serve", "--help"])
+        .output()
+        .expect("run serve --help");
+    assert!(help.status.success());
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.contains("--no-git"), "{help_text}");
+
+    let fixture = Fixture::new("git");
+    let refs_path = "/git/demo/info/refs?service=git-upload-pack";
+
+    let default_port = free_port();
+    let mut default_child = spawn_serve(&fixture.server(), default_port, &[]);
+    wait_ready(default_port, &mut default_child);
+    let (status, body) = http_get(default_port, refs_path);
+    assert_eq!(status, 401, "default git route should require auth: {body}");
+    let _ = default_child.kill();
+    let _ = default_child.wait();
+
+    let disabled_port = free_port();
+    let mut disabled_child = spawn_serve(&fixture.server(), disabled_port, &["--no-git"]);
+    wait_ready(disabled_port, &mut disabled_child);
+    let (status, body) = http_get(disabled_port, refs_path);
+    assert_eq!(status, 404, "--no-git should return 404: {body}");
+    assert!(body.contains("Git 服务未启用"), "unexpected body: {body}");
+    assert!(!body.contains("<html"), "must not fall back to SPA: {body}");
+    let _ = disabled_child.kill();
+    let _ = disabled_child.wait();
+}
+
 #[test]
 fn serve_lan_binds_zero_address_and_keeps_port() {
     let help = Command::new(env!("CARGO_BIN_EXE_dstjit"))

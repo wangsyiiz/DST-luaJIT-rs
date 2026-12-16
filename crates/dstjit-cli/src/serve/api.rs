@@ -18,7 +18,7 @@ use crate::serve::{
     static_files, system, tokens, upload,
 };
 
-pub fn router(mcp_enabled: bool) -> StateRouter {
+pub fn router(mcp_enabled: bool, git_enabled: bool) -> StateRouter {
     let router = Router::new()
         .route("/api/health", get(health))
         .route("/api/system", get(system_info))
@@ -106,14 +106,18 @@ pub fn router(mcp_enabled: bool) -> StateRouter {
             "/api/dev/projects/{folder}/git-config",
             get(git_config::get_project).put(git_config::put_project),
         )
-        .route(
+        .route("/", get(static_files::index))
+        .fallback(static_files::fallback);
+    let router = if git_enabled {
+        router.route(
             "/git/{*path}",
             get(git_http::handle)
                 .post(git_http::handle)
                 .layer(DefaultBodyLimit::max(git_http::MAX_BODY_BYTES)),
         )
-        .route("/", get(static_files::index))
-        .fallback(static_files::fallback);
+    } else {
+        router.route("/git/{*path}", any(git_disabled))
+    };
     if mcp_enabled {
         router.route("/mcp", get(mcp::get).post(mcp::post).delete(mcp::delete))
     } else {
@@ -123,6 +127,10 @@ pub fn router(mcp_enabled: bool) -> StateRouter {
 
 async fn mcp_disabled() -> ApiError {
     ApiError::not_found("MCP 未启用（使用 dstjit serve --mcp 开启）")
+}
+
+async fn git_disabled() -> ApiError {
+    ApiError::not_found("Git 服务未启用")
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {

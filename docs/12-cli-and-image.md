@@ -339,8 +339,13 @@ install：构建期以 steam 用户执行 dstjit install --dir /server --from /u
         与 engine_slots（core.vm.execution_error）；runtime sign（dstjit sign / run::sign_and_check）
         会从旧签名库合并保留 engine hotfix 与 engine_slots。
 默认 VM：镜像默认 jit；Docker smoke 断言 vm: mode=jit、hotfix: installed=1 与 World generated。
-入口：ENTRYPOINT ["/usr/local/bin/dstjit"]
-      CMD ["serve","--dir","/server","--lan","--mcp","--static-dir","/usr/local/share/dstjit/web","--saves-root","/home/steam/.klei/DoNotStarveTogether"]
+入口：ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]，CMD ["serve"]；
+      entrypoint 默认 exec dstjit serve --dir /server，参数由 DSTJIT_SERVE_* 环境变量决定：
+      DSTJIT_SERVE_LAN（默认 1 → --lan）、DSTJIT_SERVE_GIT（默认 1；0 → --no-git 关闭 /git/*）、
+      DSTJIT_SERVE_MCP（默认 1 → --mcp）、DSTJIT_SERVE_BIND / DSTJIT_SERVE_ADVERTISE_IP（可选）、
+      DSTJIT_SERVE_STATIC_DIR（默认 /usr/local/share/dstjit/web）、
+      DSTJIT_SERVE_SAVES_ROOT（默认 /home/steam/.klei/DoNotStarveTogether）。
+      非 serve 子命令与显式 serve 参数原样 exec 给 dstjit（显式参数优先，不再读取 DSTJIT_SERVE_*）。
 用户：非 root 的 steam 用户，uid/gid 1000，HOME=/home/steam，USER steam
 端口：8087/tcp（Web/API/MCP）、10999/udp（master）、10998/udp（caves）
 卷：/server（服务端目录，含游戏文件、mods、ugc_mods、serve.sqlite3、dev_mods 与 JIT 产物）、
