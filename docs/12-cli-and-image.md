@@ -349,9 +349,9 @@ install：构建期以 steam 用户执行 dstjit install --dir /server --from /u
       非 serve 子命令与显式 serve 参数原样 exec 给 dstjit（显式参数优先，不再读取 DSTJIT_SERVE_*）。
 用户：非 root 的 steam 用户，uid/gid 1000，HOME=/home/steam，USER steam
 端口：8087/tcp（Web/API/MCP）、10999/udp（master）、10998/udp（caves）
-卷：/server（服务端目录，含游戏文件、mods、ugc_mods、serve.sqlite3、dev_mods 与 JIT 产物）、
-    /home/steam/.klei（存档/cluster）、/home/steam/.steam（steam 缓存/凭据）；
-    compose 使用命名卷 dstjit-server / dstjit-saves / dstjit-steam
+卷：镜像声明 /home/steam/.klei 为 VOLUME（存档/cluster）；/server（服务端目录，含游戏文件、mods、
+    ugc_mods、serve.sqlite3、dev_mods 与 JIT 产物）与 /home/steam/.steam（steam 缓存/凭据）
+    是镜像/容器内目录，不映射卷；compose 只使用命名卷 dstjit-saves:/home/steam/.klei
 配置优先级：install 时 --from/dstjit.json → /config/dstjit.json → 内置默认；
             已存在的 <server>/.../dstjit.json 永不被镜像覆盖。
 架构：仅 linux/amd64；不支持 arm64/armv7（镜像与二进制都不标多架构）。
@@ -371,8 +371,8 @@ docker compose run --rm dstjit steam update --dir /server --validate
 docker run --rm ghcr.io/wangsyiiz/dst-luajit-rs:latest doctor --dir /server
 ```
 
-使用宿主机 bind mount 时，目录必须让 uid 1000 可写；compose 默认使用命名卷避免宿主机
-uid 映射问题。镜像默认 CMD 是 `dstjit serve`，运行时由容器内 dstjit 进程管理专服。
+使用宿主机 bind mount 存档目录时，目录必须让 uid 1000 可写；compose 默认使用 `dstjit-saves`
+命名卷避免宿主机 uid 映射问题。镜像默认 CMD 是 `dstjit serve`，运行时由容器内 dstjit 进程管理专服。
 
 ## D. 还要写清的三件事
 

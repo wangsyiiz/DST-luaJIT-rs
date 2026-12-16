@@ -17,11 +17,7 @@ services:
       - "10999:10999/udp"
       - "10998:10998/udp"
     volumes:
-      - dstjit-server:/server
       - dstjit-saves:/home/steam/.klei
-      - dstjit-steam:/home/steam/.steam
 
 volumes:
-  dstjit-server:
   dstjit-saves:
-  dstjit-steam:

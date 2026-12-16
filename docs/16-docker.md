@@ -132,15 +132,13 @@ Compose 映射：
 
 ### 卷
 
-Compose 使用三个命名卷（不单独挂 `/server/mods` 与 `/server/ugc_mods`，它们在 `/server` 卷内）：
+Compose 只使用一个命名卷 `dstjit-saves`：
 
 | 卷 | 容器路径 | 用途 |
 |---|---|---|
-| `dstjit-server` | `/server` | 服务端目录：DST 游戏本体、`bin64/`、`steamapps/`、`mods/`、`ugc_mods/`、`serve.sqlite3`、`dev_mods/` 与 JIT 产物 |
 | `dstjit-saves` | `/home/steam/.klei` | 存档 / cluster（`DoNotStarveTogether/`） |
-| `dstjit-steam` | `/home/steam/.steam` | SteamCMD 缓存 / 凭据 |
 
-首次创建空 `dstjit-server` 卷时，Docker 会从镜像的 `/server` 自动填充已安装的游戏与 `dstjit` 产物。镜像本身**不声明** `/server` 为 `VOLUME`，避免 `docker run image doctor --dir /server` 这类一次性 CLI 用法复制约 4.5GB 文件；Dockerfile 只声明 `/home/steam/.klei` 与 `/home/steam/.steam`。
+`/server`（DST + mods + ugc_mods + `serve.sqlite3` + dev_mods + JIT）与 `/home/steam/.steam` 均在容器可写层，不映射卷；更新镜像重建容器即重置为镜像内容（存档由 `dstjit-saves` 保留）。Dockerfile 只声明 `/home/steam/.klei` 为 `VOLUME`（`/home/steam/.steam` 目录仍保留创建，但不再声明卷）。
 
 若改用宿主机 bind mount，目录需让 uid/gid 1000（`steam`）可写。
 
@@ -182,18 +180,16 @@ Compose 使用三个命名卷（不单独挂 `/server/mods` 与 `/server/ugc_mod
 docker run --rm ghcr.io/wangsyiiz/dst-luajit-rs:latest doctor --dir /server
 docker run --rm ghcr.io/wangsyiiz/dst-luajit-rs:latest status --dir /server
 
-# 复用 compose 的镜像、环境变量与命名卷
+# 复用 compose 的镜像、环境变量与存档卷
 docker compose run --rm dstjit doctor --dir /server
 docker compose run --rm dstjit status --dir /server
 
-# 更新 DST 专服（需复用持久化卷）
+# 更新 DST 专服（只作用于本次一次性容器，/server 不映射卷，不会持久化）
 docker compose run --rm dstjit steam update --dir /server --validate
 ```
-
-如需复用已有命名卷，可用 `docker run --rm -v <compose项目名>_dstjit-server:/server ...`（或直接使用 `docker compose run`）。
 
 ## 边界
 
 - 架构仅 `linux/amd64`；不支持 arm64/armv7。
-- 镜像包含完整 SteamCMD、DST 专服 343050 与 dstjit 运行环境；存档与运行期数据通过上述卷持久化。
+- 镜像包含完整 SteamCMD、DST 专服 343050 与 dstjit 运行环境；仅存档通过 `dstjit-saves` 卷持久化，`/server` 与 Steam 缓存留在容器可写层，随容器重建从镜像重新生成。
 - 构建期只执行 `dstjit install`，不执行 `dstjit sign`；签名由运行期按需处理。

@@ -161,9 +161,9 @@ sh docker/build.sh
   非 `serve` 子命令与显式 `serve` 参数原样透传，显式参数优先。
 - 非 root 用户 `steam`（uid/gid 1000），`HOME=/home/steam`。
 - 端口：`8087/tcp`、`10999/udp`、`10998/udp`。
-- compose 命名卷：`dstjit-server:/server`、`dstjit-saves:/home/steam/.klei`、
-  `dstjit-steam:/home/steam/.steam`；`/server/mods` 与 `/server/ugc_mods` 位于 `/server` 卷内。
-  Dockerfile 不声明 `/server` VOLUME，避免一次性 CLI 复制游戏目录。
+- compose 命名卷只有 `dstjit-saves:/home/steam/.klei`；`/server`（含 `/server/mods` 与
+  `/server/ugc_mods`）与 `/home/steam/.steam` 留在容器可写层，不映射卷，重建容器时从镜像重置。
+  Dockerfile 只声明 `/home/steam/.klei` 为 `VOLUME`（`.steam` 目录仍创建但不声明卷）。
 - GHCR：`.github/workflows/docker.yml` 在 tag push 或 workflow_dispatch 时构建
   `linux/amd64` 镜像并推送 `ghcr.io/wangsyiiz/dst-luajit-rs:<tag>` 与 `:latest`，
   随后 `smoke` job 拉取并冒烟（CLI、install 产物、`serve` 的 `/api/health` 与 `/`）。
