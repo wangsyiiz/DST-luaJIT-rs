@@ -136,10 +136,11 @@ impl JitApi {
             }
         }
 
-        let addr = |name: &str| -> usize {
-            *symbols
+        let addr = |name: &str| -> Result<usize, String> {
+            symbols
                 .get(name)
-                .expect("required symbol must have been resolved")
+                .copied()
+                .ok_or_else(|| format!("missing required symbol {name}"))
         };
         // 库句柄故意不 dlclose：state 存活期间代码必须一直映射。
         Ok(Self {
@@ -147,35 +148,35 @@ impl JitApi {
             luaL_newstate: unsafe {
                 std::mem::transmute::<usize, unsafe extern "C" fn() -> LuaState>(addr(
                     "luaL_newstate",
-                ))
+                )?)
             },
             luaL_openlibs: unsafe {
-                std::mem::transmute::<usize, unsafe extern "C" fn(LuaState)>(addr("luaL_openlibs"))
+                std::mem::transmute::<usize, unsafe extern "C" fn(LuaState)>(addr("luaL_openlibs")?)
             },
             lua_close: unsafe {
-                std::mem::transmute::<usize, unsafe extern "C" fn(LuaState)>(addr("lua_close"))
+                std::mem::transmute::<usize, unsafe extern "C" fn(LuaState)>(addr("lua_close")?)
             },
             lua_gettop: unsafe {
                 std::mem::transmute::<usize, unsafe extern "C" fn(LuaState) -> c_int>(addr(
                     "lua_gettop",
-                ))
+                )?)
             },
             lua_settop: unsafe {
                 std::mem::transmute::<usize, unsafe extern "C" fn(LuaState, c_int)>(addr(
                     "lua_settop",
-                ))
+                )?)
             },
             lua_getfield: unsafe {
                 std::mem::transmute::<
                     usize,
                     unsafe extern "C" fn(LuaState, c_int, *const c_char) -> c_int,
-                >(addr("lua_getfield"))
+                >(addr("lua_getfield")?)
             },
             lua_tolstring: unsafe {
                 std::mem::transmute::<
                     usize,
                     unsafe extern "C" fn(LuaState, c_int, *mut usize) -> *const c_char,
-                >(addr("lua_tolstring"))
+                >(addr("lua_tolstring")?)
             },
             symbols,
         })

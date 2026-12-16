@@ -283,8 +283,15 @@ struct HookAdapter {
 }
 
 impl HookAdapter {
+    fn lock_installed(&self) -> std::sync::MutexGuard<'_, HashMap<usize, dstjit_hook::Installed>> {
+        match self.installed.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
     fn take(&self, target: usize) -> Option<dstjit_hook::Installed> {
-        self.installed.lock().unwrap().remove(&target)
+        self.lock_installed().remove(&target)
     }
 }
 
@@ -293,7 +300,7 @@ impl HookInstaller for HookAdapter {
         let inst = dstjit_hook::install(target, replacement)
             .map_err(|e| Error::Hook(HookError::Patch(format!("0x{target:x}: {e}"))))?;
         let trampoline = inst.trampoline;
-        let mut map = self.installed.lock().unwrap();
+        let mut map = self.lock_installed();
         if let Some(old) = map.remove(&target) {
             let _ = dstjit_hook::uninstall(&old);
         }
@@ -309,9 +316,7 @@ impl HookInstaller for HookAdapter {
     }
 
     fn installed_trampoline(&self, target: usize) -> Option<usize> {
-        self.installed
-            .lock()
-            .unwrap()
+        self.lock_installed()
             .get(&target)
             .map(|inst| inst.trampoline)
     }

@@ -227,7 +227,9 @@ fn set_nested(object: &mut Map<String, Value>, key: &str, value: Value) {
     if !entry.is_object() {
         *entry = Value::Object(Map::new());
     }
-    let mut current = entry.as_object_mut().expect("object inserted");
+    let Some(mut current) = entry.as_object_mut() else {
+        return;
+    };
     for (index, part) in rest.iter().enumerate() {
         if index + 1 == rest.len() {
             current.insert((*part).to_string(), value);
@@ -239,7 +241,10 @@ fn set_nested(object: &mut Map<String, Value>, key: &str, value: Value) {
         if !entry.is_object() {
             *entry = Value::Object(Map::new());
         }
-        current = entry.as_object_mut().expect("object inserted");
+        let Some(child) = entry.as_object_mut() else {
+            return;
+        };
+        current = child;
     }
 }
 

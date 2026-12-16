@@ -598,7 +598,9 @@ fn locate_kleiloadlua(
             }
         )));
     }
-    let func = *funcs.iter().next().unwrap();
+    let Some(&func) = funcs.first() else {
+        return Err(sig_err(format!("{KLEILOADLUA_CFUNC}: 未解出候选函数")));
+    };
     let pattern = unique_prologue_pattern(bytes, elf, ranges, func)?;
     Ok(LocatedIoHijack {
         name: KLEILOADLUA_CFUNC.to_string(),
@@ -707,7 +709,10 @@ pub fn locate_scripts_zip_string(exe: &Path, db: &SignatureDb) -> Result<u64, Er
             found.len()
         )));
     }
-    Ok(*found.iter().next().unwrap())
+    let Some(&found) = found.first() else {
+        return Err(sig_err(format!("{SCRIPTS_ZIP}: 未找到字符串引用")));
+    };
+    Ok(found)
 }
 
 /// 把三条 hotfix 条目合并进现有冻结格式的签名库；只替换 `"hotfixes"` 对象，

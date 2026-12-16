@@ -45,7 +45,10 @@ pub struct HostAbi {
 static SERVICES: Mutex<Option<BTreeMap<String, usize>>> = Mutex::new(None);
 
 pub fn registry() -> std::sync::MutexGuard<'static, Option<BTreeMap<String, usize>>> {
-    SERVICES.lock().unwrap()
+    match SERVICES.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
 }
 
 /// 现在必须发布的四个服务名（即使没有插件消费者）。

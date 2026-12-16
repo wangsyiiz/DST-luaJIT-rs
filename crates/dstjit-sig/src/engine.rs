@@ -446,7 +446,9 @@ fn load_refs(path: &Path, image: &Image) -> Result<BTreeMap<String, RefFunc>, Er
         looks.iter().map(|(n, r)| (n.clone(), r.start)).collect();
     let names: Vec<String> = looks.keys().cloned().collect();
     for n in names {
-        let f = looks.get(&n).cloned().unwrap();
+        let Some(f) = looks.get(&n).cloned() else {
+            continue;
+        };
         let mut flat = f.feature.clone();
         for c in &f.callees {
             if let Some(&_cs) = name_start.get(c)
@@ -456,7 +458,9 @@ fn load_refs(path: &Path, image: &Image) -> Result<BTreeMap<String, RefFunc>, Er
                 flat.imms.extend(cf.feature.imms.iter().copied());
             }
         }
-        looks.get_mut(&n).unwrap().flat = flat;
+        if let Some(slot) = looks.get_mut(&n) {
+            slot.flat = flat;
+        }
     }
     Ok(looks)
 }
@@ -690,7 +694,10 @@ fn l1_scan(
             }
         }
         let entry = if entries.len() == 1 {
-            *entries.keys().next().unwrap()
+            let Some((&entry, _)) = entries.iter().next() else {
+                continue;
+            };
+            entry
         } else if entries.len() > 1 {
             let leaf = if rf.size <= L1_SIZE_LIMIT {
                 rf.size

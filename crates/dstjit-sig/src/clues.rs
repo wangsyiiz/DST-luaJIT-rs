@@ -338,7 +338,7 @@ fn resolve_entry(
     }
 
     let how = match entry.hint.as_deref() {
-        Some("landmark" | "callgraph" | "pattern") => entry.hint.clone().unwrap(),
+        Some(hint @ ("landmark" | "callgraph" | "pattern")) => hint.to_string(),
         _ if !entry.landmarks.is_empty() => "landmark".to_string(),
         _ if !entry.must_call.is_empty() || !entry.must_be_called_by.is_empty() => {
             "callgraph".to_string()
