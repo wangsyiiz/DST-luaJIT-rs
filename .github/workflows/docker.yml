@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.0)'
+        description: 'Release tag (e.g. v0.2.0)'
         required: true
 
 permissions:
@@ -99,6 +99,25 @@ jobs:
           set -euo pipefail
           docker run --rm --entrypoint /usr/local/bin/dstjit "$IMAGE" --version
           docker run --rm --entrypoint /bin/sh "$IMAGE" -ec 'test -x /server/bin64/dontstarve_dedicated_server_nullrenderer_x64_1 && test -f /server/bin64/lib64/dstjit/install.json'
+
+      - name: Mod dev git smoke
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}:${{ needs.publish.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/sh "$IMAGE" -ec '
+          set -eu
+          git --version
+          test -x "$(git --exec-path)/git-http-backend"
+          mod_dir=/server/dev_mods/smoke-git
+          cleanup() {
+            rm -rf "$mod_dir"
+          }
+          trap cleanup EXIT
+          rm -rf "$mod_dir"
+          dstjit dev new smoke-git --dir /server --name SmokeGit --git-name Smoke --git-email smoke@example.invalid
+          test -f "$mod_dir/.git/HEAD"
+          '
 
       - name: Serve smoke
         shell: bash

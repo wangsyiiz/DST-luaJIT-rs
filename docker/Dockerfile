@@ -20,7 +20,7 @@ RUN npm run build
 FROM rust:1-bookworm AS builder
 WORKDIR /src
 
-ARG DSTJIT_VERSION=0.1.0
+ARG DSTJIT_VERSION=0.2.0
 ARG DSTJIT_GIT_COMMIT=unknown
 ENV DSTJIT_VERSION=$DSTJIT_VERSION DSTJIT_GIT_COMMIT=$DSTJIT_GIT_COMMIT
 
@@ -69,7 +69,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       lib32gcc-s1 lib32stdc++6 libc6-i386 \
       libstdc++6 libcurl3-gnutls \
-      ca-certificates curl tar xz-utils \
+      ca-certificates curl tar xz-utils git \
  && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /opt/steamcmd \

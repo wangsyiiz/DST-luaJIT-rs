@@ -5,7 +5,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile
       args:
-        DSTJIT_VERSION: ${DSTJIT_VERSION:-0.1.0}
+        DSTJIT_VERSION: ${DSTJIT_VERSION:-0.2.0}
         DSTJIT_GIT_COMMIT: ${DSTJIT_GIT_COMMIT:-unknown}
     restart: unless-stopped
     init: true

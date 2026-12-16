@@ -113,10 +113,10 @@ DSTJIT_SERVE_LAN=0 DSTJIT_SERVE_BIND=127.0.0.1:9000 docker compose up -d
 
 #### 1. 获取 `dstjit`
 
-从 GitHub Releases（如 `v0.1.0`）下载 `dstjit-cli-linux-x64.zip`：
+从 GitHub Releases（如 `v0.2.0`）下载 `dstjit-cli-linux-x64.zip`：
 
 ```sh
-gh release download v0.1.0 -R wangsyiiz/DST-luaJIT-rs -p dstjit-cli-linux-x64.zip
+gh release download v0.2.0 -R wangsyiiz/DST-luaJIT-rs -p dstjit-cli-linux-x64.zip
 unzip -o dstjit-cli-linux-x64.zip dstjit
 sudo install -m 0755 dstjit /usr/local/bin/dstjit
 ```
@@ -124,7 +124,7 @@ sudo install -m 0755 dstjit /usr/local/bin/dstjit
 JIT 发布包是 `dstjit-jit-linux-x64.zip`，包含 `libInjector.so`、`libdstjit_host.so`、`libluajit-p1a-p4-p6a.so`、`liblua51ref-gcc9.so`、`signatures_server.json` 与 `VERSION`；release 同时提供 `SHA256SUMS` 用于校验。离线安装时可先解压到目录：
 
 ```sh
-gh release download v0.1.0 -R wangsyiiz/DST-luaJIT-rs -p dstjit-jit-linux-x64.zip
+gh release download v0.2.0 -R wangsyiiz/DST-luaJIT-rs -p dstjit-jit-linux-x64.zip
 unzip -o dstjit-jit-linux-x64.zip -d /tmp/dstjit-release
 ```
 
