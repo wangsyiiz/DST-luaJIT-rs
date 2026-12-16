@@ -71,10 +71,9 @@ dst_dev_projects, dst_dev_files, dst_dev_apply
 
 前置：Docker + Compose v2，`linux/amd64`。
 
-镜像：`ghcr.io/wangsyiiz/dst-luajit-rs:latest` / `:<tag>`，由 `.github/workflows/docker.yml` 在推送 tag `v*` 或手动 `workflow_dispatch` 时构建推送（`linux/amd64`）。镜像包当前为私有，拉取前需 `docker login ghcr.io`（具有 `read:packages` 权限的 token）；也可从本地源码构建：`docker compose up -d --build`。镜像包含 SteamCMD、DST 343050、dstjit CLI、JIT 产物与 Web 前端，构建期已执行 `dstjit install --vm jit`。
+镜像：`ghcr.io/wangsyiiz/dst-luajit-rs:latest` / `:<tag>`，由 `.github/workflows/docker.yml` 在推送 tag `v*` 或手动 `workflow_dispatch` 时构建推送（`linux/amd64`）。GHCR 镜像可直接拉取（`docker compose pull`），也可从本地源码构建：`docker compose up -d --build`。镜像包含 SteamCMD、DST 343050、dstjit CLI、JIT 产物与 Web 前端，构建期已执行 `dstjit install --vm jit`。
 
 ```sh
-docker login ghcr.io
 docker compose pull
 docker compose up -d
 docker compose ps
@@ -141,7 +140,7 @@ DSTJIT_SERVE_LAN=0 DSTJIT_SERVE_BIND=127.0.0.1:9000 docker compose up -d
 
 #### 1. 获取 `dstjit`
 
-从 GitHub Releases（如 `v0.1.0`）下载 `dstjit-cli-linux-x64.zip`（私有仓库需带上 `GITHUB_TOKEN` 或先登录 `gh`）：
+从 GitHub Releases（如 `v0.1.0`）下载 `dstjit-cli-linux-x64.zip`：
 
 ```sh
 gh release download v0.1.0 -R wangsyiiz/DST-luaJIT-rs -p dstjit-cli-linux-x64.zip
@@ -182,7 +181,7 @@ dstjit install --dir /server --vm jit
 ```
 
 - `--from <release-dir>` 可指定离线发布目录（含 `libInjector.so`、`libdstjit_host.so`、`libluajit-*.so`、`signatures_server.json`；如解压出的 `/tmp/dstjit-release`）。
-- 省略 `--from` 时使用 `~/.dstjit/dstjit-jit-linux-x64.zip` 缓存；缓存不存在则从 GitHub latest release 下载（私有仓库需设置 `GITHUB_TOKEN` / `GH_TOKEN` / `DSTJIT_GITHUB_TOKEN`；`--refresh` 忽略缓存，`--tag` 指定 release）。
+- 省略 `--from` 时使用 `~/.dstjit/dstjit-jit-linux-x64.zip` 缓存；缓存不存在则从 GitHub latest release 下载（`--refresh` 忽略缓存，`--tag` 指定 release）。
 - `--vm puc` 写入原生默认；默认写入 `jit`。
 
 #### 4. 自检并启动
