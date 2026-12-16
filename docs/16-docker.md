@@ -6,12 +6,12 @@
 - DST 专服：Steam app `343050`，构建期以 `steam` 用户安装到 `/server`
 - `dstjit` CLI：release 构建，`/usr/local/bin/dstjit`
 - dstjit JIT 发布产物与签名/参考/线索输入：
-  `/usr/local/lib/dstjit/release/`（构建期已执行 `dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm puc`）
+  `/usr/local/lib/dstjit/release/`（构建期已执行 `dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm jit`）
 - Web 控制台前端 dist：`/usr/local/share/dstjit/web`
 
 默认入口是 `dstjit serve`（Web 控制台 / JSON API / MCP）；启动容器后在网页里即可启动/停止 DST 专服。同一镜像也可直接执行 `dstjit doctor`、`dstjit status`、`dstjit steam update` 等 CLI 子命令。
 
-镜像默认使用 `dstjit install --vm puc`（原生 VM），保证开箱能启动到 `World generated`。JIT 产物与环境变量仍随镜像携带，可在 Web 控制台配置中切换到 JIT；但当前主仓 JIT fresh worldgen 仍有未解决的崩溃，因此 Docker smoke 只验证原生路径。
+镜像默认使用 `dstjit install --vm jit`（LuaJIT VM）。签名库 `artifacts/signatures_server.json` 现含 107 symbols、engine hotfix（`engine.register_debug_getsize`）与 `engine_slots`（`core.vm.execution_error`）；Docker smoke 断言 `vm: mode=jit`、host 日志出现 `hotfix: installed=1` 且日志出现 `World generated`。
 
 ## 构建
 
@@ -44,7 +44,7 @@ docker build -t dstjit:local \
 
 构建期 SteamCMD 对瞬时 `Missing configuration` 错误最多重试 5 次（每次间隔 15 秒）；成功需同时满足退出码 0、专服可执行文件与 `appmanifest_343050.acf` 存在。
 
-构建期不执行 `dstjit sign`；镜像默认设置 `DSTJIT_SKIP_SIGN=1`，运行时直接使用安装期带入的完整 `signatures_server.json`；`dstjit install` 发现签名 build_id 与当前专服二进制不一致时只打印 WARN，不阻断构建。
+构建期不执行 `dstjit sign`；镜像默认设置 `DSTJIT_SKIP_SIGN=1`，运行时直接使用安装期带入的完整 `signatures_server.json`（107 symbols、engine hotfix 与 `engine_slots`）。非 skip 的运行期重签（`dstjit sign` / `run::sign_and_check`）在写出新签名后会从旧签名库合并保留 engine hotfix 与 `engine_slots`，再校验并替换。`dstjit install` 发现签名 build_id 与当前专服二进制不一致时只打印 WARN，不阻断构建。
 
 SteamCMD 包默认固定 SHA256；可通过构建参数覆盖 URL 或哈希（传空 `STEAMCMD_SHA256` 可跳过校验）：
 
@@ -67,7 +67,7 @@ GitHub Actions 工作流 `.github/workflows/docker.yml` 在以下情况发布 `l
 - `ghcr.io/wangsyiiz/dst-luajit-rs:<tag>`
 - `ghcr.io/wangsyiiz/dst-luajit-rs:latest`
 
-工作流使用 `GITHUB_TOKEN` 登录 GHCR，先执行 `publish`，再执行 `smoke` job：拉取刚推送的镜像，检查 `dstjit --version`、`/server` 内的专服与 `install.json`，启动 `serve` 容器验证 `/api/health` 返回 `"ok":true`、`/` 返回 200 HTML，并执行 DST world smoke，断言 `vm: mode=game`（默认 puc 原生路径）且日志出现 `World generated`。
+工作流使用 `GITHUB_TOKEN` 登录 GHCR，先执行 `publish`，再执行 `smoke` job：拉取刚推送的镜像，检查 `dstjit --version`、`/server` 内的专服与 `install.json`，启动 `serve` 容器验证 `/api/health` 返回 `"ok":true`、`/` 返回 200 HTML，并执行 DST world smoke，断言 `vm: mode=jit`、host 日志出现 `hotfix: installed=1` 且日志出现 `World generated`。
 
 若仓库/包为私有，需先登录：
 
@@ -152,7 +152,7 @@ Compose 使用三个命名卷（不单独挂 `/server/mods` 与 `/server/ugc_mod
 
 `DSTJIT_LUAJIT_LIB` 与 `DSTJIT_PUC_LIB` 用于 host 运行期 dlopen LuaJIT 与 PUC dump 参考库。
 
-镜像默认设置 `DSTJIT_SKIP_SIGN=1`（非空且非 `0`/`false` 时等价于 `--skip-sign`），跳过运行期重签，直接使用安装期带入的完整 `signatures_server.json`。若更新服务端二进制导致签名失效，host 会自检失败回退 game，需重新构建镜像或更新签名后再用。
+镜像默认设置 `DSTJIT_SKIP_SIGN=1`（非空且非 `0`/`false` 时等价于 `--skip-sign`），跳过运行期重签，直接使用安装期带入的完整 `signatures_server.json`（107 symbols、engine hotfix 与 `engine_slots`）。非 skip 时 `dstjit sign` / `run::sign_and_check` 重签会从旧签名库保留 engine hotfix 与 `engine_slots`，避免丢失 engine 段。若更新服务端二进制导致签名失效，host 会自检失败回退 game，需重新构建镜像或更新签名后再用。
 
 ## 用同一镜像执行 CLI
 

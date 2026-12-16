@@ -148,9 +148,11 @@ sh docker/build.sh
 - runner：`debian:bookworm-slim` + `lib32gcc-s1 lib32stdc++6 libc6-i386 libstdc++6
   libcurl3-gnutls ca-certificates curl tar xz-utils`；steamcmd 装到 `/opt/steamcmd` 并生成
   包装脚本 `/usr/local/bin/steamcmd`（`exec /opt/steamcmd/steamcmd.sh "$@"`）；以 `steam` 用户安装专服并执行
-  `dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm puc`。
-- 默认使用 puc（原生 VM）以保证开箱启动到 `World generated`；JIT 产物与环境变量仍随镜像携带，
-  可在 Web 配置切 JIT，但当前主仓 JIT fresh worldgen 有崩溃未解决，Docker smoke 只验证原生路径。
+  `dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm jit`。
+- 默认使用 jit（LuaJIT VM）。签名库 `artifacts/signatures_server.json` 现含 107 symbols、engine hotfix
+  （`engine.register_debug_getsize`）与 `engine_slots`（`core.vm.execution_error`）；runtime sign
+  （`dstjit sign` / `run::sign_and_check`）会从旧签名库合并保留 engine hotfix 与 `engine_slots`。
+  `DSTJIT_SKIP_SIGN=1` 仍直接使用安装期带入的完整签名。
 - `ENTRYPOINT ["/usr/local/bin/dstjit"]`，默认 `CMD` 为
   `serve --dir /server --lan --mcp --static-dir /usr/local/share/dstjit/web --saves-root /home/steam/.klei/DoNotStarveTogether`。
 - 非 root 用户 `steam`（uid/gid 1000），`HOME=/home/steam`。
@@ -161,7 +163,8 @@ sh docker/build.sh
 - GHCR：`.github/workflows/docker.yml` 在 tag push 或 workflow_dispatch 时构建
   `linux/amd64` 镜像并推送 `ghcr.io/wangsyiiz/dst-luajit-rs:<tag>` 与 `:latest`，
   随后 `smoke` job 拉取并冒烟（CLI、install 产物、`serve` 的 `/api/health` 与 `/`）。
-- 构建期不执行 `dstjit sign`；签名由运行时按需处理。只支持 `linux/amd64`。
+- 构建期不执行 `dstjit sign`；镜像默认 `DSTJIT_SKIP_SIGN=1` 使用安装期完整签名，非 skip 时由运行时
+  重签并保留 engine 段。只支持 `linux/amd64`。
 
 本机无可用 Docker daemon，本次只做静态检查（`docker compose config` 等）；镜像构建、
 推送与容器冒烟由 GitHub Actions 执行。

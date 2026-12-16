@@ -416,6 +416,8 @@ pub(crate) fn sign_and_check(real: &Path, lib: &Path, log: &CliLog) -> Result<()
     }
 
     let staging = lib.join("signatures_server.json.staging");
+    let target = lib.join("signatures_server.json");
+    let baseline = target.is_file().then_some(target.as_path());
     let result = (|| -> Result<(), String> {
         let analysis = dstjit_sig::engine::sign(
             real,
@@ -443,12 +445,15 @@ pub(crate) fn sign_and_check(real: &Path, lib: &Path, log: &CliLog) -> Result<()
         let db = dstjit_sig::SignatureDb::load_frozen(&staging).map_err(|e| e.to_string())?;
         let located = dstjit_sig::locate_io_hijack(real, &db).map_err(|e| e.to_string())?;
         dstjit_sig::merge_hotfixes_into_db(&staging, &located).map_err(|e| e.to_string())?;
+        if let Some(baseline) = baseline {
+            dstjit_sig::merge_engine_entries_from_baseline(&staging, baseline)
+                .map_err(|e| e.to_string())?;
+        }
         let report = dstjit_sig::verify_binary(real, &staging).map_err(|e| e.to_string())?;
         log.line("INFO", "sign", "RUN_SIGN", &report.summary());
         if !report.ok() {
             return Err(report.errors.join("; "));
         }
-        let target = lib.join("signatures_server.json");
         let prev = lib.join("signatures_server.json.prev");
         if target.is_file() {
             let _ = fs::remove_file(&prev);

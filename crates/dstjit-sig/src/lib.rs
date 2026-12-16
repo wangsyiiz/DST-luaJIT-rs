@@ -18,6 +18,7 @@ pub mod verify;
 pub use clues::{ClueEntry, CluesFile, Resolved, SizeRange, TextIndex, resolve};
 pub use db::{
     Anchor, DEFINITION_REVISION, FORMAT_VERSION, Hotfix, How, SignatureDb, Symbol, SymbolEntry,
+    merge_engine_entries_from_baseline, merge_engine_entries_from_baseline_json,
 };
 pub use discover::{Analysis, AnchorSig, EngineMeta, SignatureV2, SymbolSig, verify};
 pub use engine::{EngineOptions, EngineReport, EngineSymbol};
