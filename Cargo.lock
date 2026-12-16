@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "dstjit-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "dstjit-common"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "log",
  "serde",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "dstjit-compat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dstjit-common",
  "libc",
@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "dstjit-hook"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dstjit-common",
  "iced-x86",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "dstjit-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dstjit-common",
  "dstjit-compat",
@@ -423,14 +423,14 @@ dependencies = [
 
 [[package]]
 name = "dstjit-shim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "dstjit-sig"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dstjit-common",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "dstjit-vm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dstjit-common",
  "dstjit-sig",

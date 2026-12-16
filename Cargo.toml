@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/dstjit-common","crates/dstjit-sig","crates/dstjit-hook","crates/dstjit-vm","crates/dstjit-compat","crates/dstjit-host","crates/dstjit-shim","crates/dstjit-cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://example.invalid/DST-luaJIT-rs"
