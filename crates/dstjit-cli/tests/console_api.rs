@@ -1686,6 +1686,70 @@ fn saves_list_apply_and_start_uses_active() {
 }
 
 #[test]
+fn save_delete_removes_dir_clears_active_and_rejects_running() {
+    let fixture = saves_fixture("saves-delete");
+    let server = fixture.server();
+    let saves_root = fixture.saves_root();
+    let serve = Serve::spawn(&server, &saves_root, &["--history", "600"]);
+
+    // 非法名字 400，不存在 404。
+    let (status, body) = serve.http("DELETE", "/api/saves/NotACluster", None);
+    assert_eq!(status, 400, "{body}");
+    let (status, body) = serve.http("DELETE", "/api/saves/Cluster_Missing", None);
+    assert_eq!(status, 404, "{body}");
+
+    // 未激活存档删除：目录消失，不影响 active。
+    let (status, body) = serve.http("POST", "/api/saves/Cluster_A/apply", Some("{}"));
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http("DELETE", "/api/saves/Cluster_B", None);
+    assert_eq!(status, 200, "{body}");
+    let deleted = json_body(&body);
+    assert_eq!(deleted["ok"], true);
+    assert_eq!(deleted["cluster"], "Cluster_B");
+    assert_eq!(deleted["active_cleared"], false);
+    assert!(!saves_root.join("Cluster_B").exists());
+    let (status, body) = serve.http("GET", "/api/saves/active", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["cluster"], "Cluster_A");
+
+    // 删除 active 存档：目录消失，active 清空且列表中消失。
+    let (status, body) = serve.http("DELETE", "/api/saves/Cluster_A", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["active_cleared"], true);
+    assert!(!saves_root.join("Cluster_A").exists());
+    let (status, body) = serve.http("GET", "/api/saves/active", None);
+    assert_eq!(status, 404, "{body}");
+    let (_, body) = serve.http("GET", "/api/saves", None);
+    let clusters: Vec<String> = json_body(&body)
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|save| save["cluster"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(clusters, vec!["Cluster_C".to_string()]);
+
+    // 运行中的存档拒绝删除（409），目录保持。
+    let (status, body) = serve.http("POST", "/api/saves/Cluster_C/apply", Some("{}"));
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"puc","shard":"Master","skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http("DELETE", "/api/saves/Cluster_C", None);
+    assert_eq!(status, 409, "{body}");
+    assert!(saves_root.join("Cluster_C").is_dir());
+    let (status, _) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"graceful":false,"timeout_s":3}"#),
+    );
+    assert!(status == 200 || status == 409);
+}
+
+#[test]
 fn spawn_uses_bin64_cwd_and_omits_conf_dir_for_default_saves_root() {
     let fixture = Fixture::new_bare("defaultsaves");
     let home = fixture.root.join("home");

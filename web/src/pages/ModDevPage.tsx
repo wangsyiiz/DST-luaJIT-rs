@@ -4,6 +4,7 @@ import { useEffects } from '../app/effects'
 import { useIsDark } from '../app/useIsDark'
 import {
   AlertIcon,
+  CopyIcon,
   DevIcon,
   EditIcon,
   ExternalIcon,
@@ -24,6 +25,7 @@ import { ToastOnChange } from '../components/ui/ToastOnChange'
 import { toast } from '../components/ui/toast'
 import { describeError } from '../lib/api/client'
 import { api } from '../lib/api/endpoints'
+import { writeClipboard } from '../lib/clipboard'
 import type {
   DevProject,
   DevProjectCreateRequest,
@@ -1075,6 +1077,19 @@ function ProjectCard({
   const typeLabel = project.all_clients_require_mod ? '所有客户端必需' : '仅服务端'
   const errors = project.errors.join('；')
   const href = `#/dev/project/${encodeURIComponent(project.folder)}`
+  const gitUrl = new URL(
+    '/git/' + encodeURIComponent(project.folder),
+    window.location.origin,
+  ).toString()
+
+  async function copyGitUrl() {
+    try {
+      await writeClipboard(gitUrl)
+      toast.success('已复制 Git 地址')
+    } catch {
+      toast.error('复制失败')
+    }
+  }
 
   return (
     <Card enterIndex={index} className="h-full overflow-hidden">
@@ -1116,6 +1131,26 @@ function ProjectCard({
           <p className="break-words whitespace-pre-wrap text-sm text-muted">
             {project.description || '—'}
           </p>
+          <div className="flex min-w-0 items-center gap-1.5 text-xs">
+            <span className="shrink-0 text-faint">Git</span>
+            <span className="min-w-0 flex-1 truncate font-mono text-muted" title={gitUrl}>
+              {gitUrl}
+            </span>
+            <button
+              type="button"
+              aria-label="复制 Git 地址"
+              title="复制 Git 地址"
+              data-testid="dev-project-copy-git"
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-[var(--action-control-hover)] hover:text-ink"
+              onClick={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                void copyGitUrl()
+              }}
+            >
+              <CopyIcon size={13} />
+            </button>
+          </div>
           {project.valid ? null : (
             <p
               className="flex items-start gap-1.5 text-sm text-danger-text"
