@@ -75,14 +75,10 @@ services:
       - "10999:10999/udp"
       - "10998:10998/udp"
     volumes:
-      - dstjit-server:/server
       - dstjit-saves:/home/steam/.klei
-      - dstjit-steam:/home/steam/.steam
 
 volumes:
-  dstjit-server:
   dstjit-saves:
-  dstjit-steam:
 ```
 
 ```sh
@@ -104,9 +100,9 @@ docker compose logs -f dstjit
 
 | 卷 | 容器路径 | 用途 |
 |---|---|---|
-| `dstjit-server` | `/server` | 首次自动从镜像填充 DST + dstjit 安装文件 |
 | `dstjit-saves` | `/home/steam/.klei` | 存档 |
-| `dstjit-steam` | `/home/steam/.steam` | Steam 缓存/凭据 |
+
+`/server` 与 Steam 缓存（`/home/steam/.steam`）留在容器可写层，不映射卷；重建容器时从镜像重新生成（存档由 `dstjit-saves` 保留）。
 
 环境变量（`docker-compose.yml` / `docker-entrypoint.sh`）：
 
@@ -133,7 +129,7 @@ DSTJIT_SERVE_LAN=0 DSTJIT_SERVE_BIND=127.0.0.1:9000 docker compose up -d
 
 显式参数优先：`docker compose run --rm dstjit doctor --dir /server`、`docker compose run --rm dstjit status --dir /server` 等非 `serve` 子命令，或带额外参数的 `serve ...`，会原样透传，不再读取 `DSTJIT_SERVE_*`。默认 `CMD ["serve"]`；参数为空或只有单个 `serve` 时，entrypoint 固定 `--dir /server` 并按 `DSTJIT_SERVE_*` 组装参数（显式带额外 `serve` 参数时请自带 `--dir /server`）。
 
-升级：拉取新镜像后重启容器（`docker compose pull && docker compose up -d`）；数据保留在命名卷中，`docker compose down` 不删卷，`docker compose down -v` 会删卷。
+升级：拉取新镜像后重启容器（`docker compose pull && docker compose up -d`）；存档保留在 `dstjit-saves` 命名卷中，`docker compose down` 不删卷，`docker compose down -v` 会删存档卷。
 
 ### B. 本机安装（CLI）
 

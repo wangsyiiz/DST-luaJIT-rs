@@ -152,7 +152,7 @@ USER steam
 WORKDIR /server
 
 EXPOSE 8087/tcp 10999/udp 10998/udp
-VOLUME ["/home/steam/.klei", "/home/steam/.steam"]
+VOLUME ["/home/steam/.klei"]
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["serve"]
