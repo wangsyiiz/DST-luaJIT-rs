@@ -127,7 +127,7 @@ docker-compose.yml
 docs/16-docker.md
 ```
 
-构建上下文是仓库根目录（web-builder 需要 `web/`，builder 需要 `crates/` 与 `Cargo.lock`）：
+构建上下文是仓库根目录（web-builder 需要 `web/`，builder 需要 `crates/`、`Cargo.lock` 与 web-builder 的 dist）：
 
 ```sh
 sh docker/build.sh
@@ -138,13 +138,14 @@ sh docker/build.sh
 镜像要点：
 
 - all-in-one 运行时：SteamCMD、DST 专服（app 343050，`/server`）、`dstjit` CLI、JIT 产物与
-  签名/参考/线索输入、Web 前端 dist 都随镜像携带。
-- `web-builder`：`node:22-bookworm-slim`，`npm ci && npm run build` → `/src/web/dist`。
+  签名/参考/线索输入、Web 控制台前端（构建期嵌入 `dstjit` 二进制）都随镜像携带。
+- `web-builder`：`node:22-bookworm-slim`，`npm ci && npm run build` → `/src/web/dist`，交给 builder 嵌入。
 - `builder`：`rust:1-bookworm`，执行 `tools/fetch-vendor.sh`、
   `LUA_TARBALL=/src/vendor/downloads/lua-5.1.5.tar.gz bash tools/shortbody/build-ref-gcc9.sh`
   （固定 Ubuntu 20.04 GCC 9.4 debs；参考库必须与 DST 二进制的 GCC 9.4 代码生成匹配，否则
-  运行期 sign 失败会降级 puc/JIT 不生效）、`tools/build-luajit.sh --with-patches p1a,p4,p6a`，再
-  `cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim`。
+  运行期 sign 失败会降级 puc/JIT 不生效）、`tools/build-luajit.sh --with-patches p1a,p4,p6a`；
+  `COPY --from=web-builder /src/web/dist/ ./web/dist/` 后执行
+  `cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim`，由 `build.rs` 把 dist 嵌入 `dstjit`。
 - runner：`debian:bookworm-slim` + `lib32gcc-s1 lib32stdc++6 libc6-i386 libstdc++6
   libcurl3-gnutls ca-certificates curl tar xz-utils`；steamcmd 装到 `/opt/steamcmd` 并生成
   包装脚本 `/usr/local/bin/steamcmd`（`exec /opt/steamcmd/steamcmd.sh "$@"`）；以 `steam` 用户安装专服并执行
@@ -155,7 +156,8 @@ sh docker/build.sh
   `DSTJIT_SKIP_SIGN=1` 仍直接使用安装期带入的完整签名。
 - `ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]`，默认 `CMD ["serve"]`；entrypoint 按
   `DSTJIT_SERVE_*` 环境变量（LAN/Git/MCP 默认开启；`DSTJIT_SERVE_GIT=0` 加 `--no-git` 关闭 `/git/*`）
-  组装 `dstjit serve --dir /server --lan --mcp --static-dir /usr/local/share/dstjit/web --saves-root /home/steam/.klei/DoNotStarveTogether`。
+  组装 `dstjit serve --dir /server --lan --mcp --saves-root /home/steam/.klei/DoNotStarveTogether`；
+  `DSTJIT_SERVE_STATIC_DIR` 默认空（仅非空时追加 `--static-dir` 覆盖内嵌前端）。
   非 `serve` 子命令与显式 `serve` 参数原样透传，显式参数优先。
 - 非 root 用户 `steam`（uid/gid 1000），`HOME=/home/steam`。
 - 端口：`8087/tcp`、`10999/udp`、`10998/udp`。

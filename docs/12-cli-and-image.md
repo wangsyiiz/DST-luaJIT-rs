@@ -323,7 +323,8 @@ steamcmd 原始输出全文进日志（`steamcmd:` 前缀）。日志不轮转�
 
 ```
 多阶段：web-builder 用 node:22-bookworm-slim 执行 npm ci && npm run build，产物 /src/web/dist；
-        builder 用 rust:1-bookworm 执行 fetch-vendor、shortbody/build-ref-gcc9（固定 Ubuntu 20.04
+        builder 用 rust:1-bookworm 先把 /src/web/dist 复制到 workspace 的 web/dist 供 build.rs 嵌入，
+        再执行 fetch-vendor、shortbody/build-ref-gcc9（固定 Ubuntu 20.04
         GCC 9.4 debs，LUA_TARBALL 来自 fetch-vendor）、build-luajit(p1a,p4,p6a)
         与 cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim；
         参考库必须与 DST 二进制的 GCC 9.4 代码生成匹配，否则运行期 sign 失败会降级 puc/JIT 不生效。
@@ -332,7 +333,7 @@ steamcmd 原始输出全文进日志（`steamcmd:` 前缀）。日志不轮转�
 steamcmd：安装到 /opt/steamcmd，包装脚本 /usr/local/bin/steamcmd（exec /opt/steamcmd/steamcmd.sh "$@"）；下载包校验 SHA256。
 DST 专服：构建期以 steam 用户执行 app_update 343050 validate 到 /server。
 dstjit：/usr/local/bin/dstjit；JIT 产物、签名与参考/线索输入在 /usr/local/lib/dstjit/release/。
-前端：/usr/local/share/dstjit/web。
+前端：构建期由 web-builder 产出 web/dist 后由 build.rs 嵌入 dstjit 二进制，运行层不单独部署静态目录。
 install：构建期以 steam 用户执行 dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm jit
          （LuaJIT VM）；不执行 dstjit sign（镜像默认 DSTJIT_SKIP_SIGN=1，直接使用安装期完整签名）。
 签名库：artifacts/signatures_server.json 现含 107 symbols、engine hotfix（engine.register_debug_getsize）
@@ -343,7 +344,7 @@ install：构建期以 steam 用户执行 dstjit install --dir /server --from /u
       entrypoint 默认 exec dstjit serve --dir /server，参数由 DSTJIT_SERVE_* 环境变量决定：
       DSTJIT_SERVE_LAN（默认 1 → --lan）、DSTJIT_SERVE_GIT（默认 1；0 → --no-git 关闭 /git/*）、
       DSTJIT_SERVE_MCP（默认 1 → --mcp）、DSTJIT_SERVE_BIND / DSTJIT_SERVE_ADVERTISE_IP（可选）、
-      DSTJIT_SERVE_STATIC_DIR（默认 /usr/local/share/dstjit/web）、
+      DSTJIT_SERVE_STATIC_DIR（可选，默认空；非空时追加 --static-dir 覆盖内嵌前端）、
       DSTJIT_SERVE_SAVES_ROOT（默认 /home/steam/.klei/DoNotStarveTogether）。
       非 serve 子命令与显式 serve 参数原样 exec 给 dstjit（显式参数优先，不再读取 DSTJIT_SERVE_*）。
 用户：非 root 的 steam 用户，uid/gid 1000，HOME=/home/steam，USER steam

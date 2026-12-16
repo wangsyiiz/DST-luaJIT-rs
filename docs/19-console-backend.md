@@ -1,7 +1,8 @@
 # 19. `dstjit serve`：Web 控制台后端（17a）
 
 `dstjit serve` 是 Web 控制台的**后端进程**：提供 JSON API、受控实例启停、
-1s 指标采样、模组管理、日志读取，并可选托管前端 `dist`。前端在 17b，
+1s 指标采样、模组管理、日志读取，并托管前端（默认内嵌构建产物，可用
+`--static-dir` 覆盖）。前端在 17b，
 本单不做页面。
 
 无登录、无鉴权（老板要求）。默认只监听回环地址：
@@ -17,7 +18,7 @@ dstjit serve --dir /srv/dst \
 | --- | --- | --- |
 | `--dir` | 必填 | DST 专服安装根目录（与 `run`/`mod` 相同） |
 | `--bind` | `127.0.0.1:8087` | `IP:PORT`；只写 IP 时补 `:8087` |
-| `--static-dir` | 无 | 前端 `dist` 目录；`GET /` 返回其中的 `index.html` |
+| `--static-dir` | 无（使用内嵌前端） | 可选磁盘覆盖：前端 `dist` 目录；`GET /` 返回其中的 `index.html` |
 | `--history` | `600` | 指标环形缓冲点数（每秒一点） |
 | `--advertise-ip` | 自动探测 | `/api/connect` 对外公布的 IP |
 
@@ -219,11 +220,14 @@ register_plugin(Box::new(MyPlugin));
 
 ## 静态托管
 
-- `--static-dir <dist>`：`GET /` 返回 `<dist>/index.html`。
-- 未提供 `--static-dir`，或目录里没有 `index.html`：`GET /` 返回
-  **200** `text/plain` 的“前端未构建”，不会 500。
-- 其他非 `/api/` 路径按扩展名返回 `dist` 中的文件；拒绝 `..` 与绝对路径，
-  找不到返回 404。`/api/` 下的未知路径始终 404。
+- 未传 `--static-dir`：默认托管构建期嵌入 `dstjit` 二进制的 `web/dist`；
+  `GET /` 返回内嵌 `index.html`（200 `text/html`）。
+- `--static-dir <dist>`：仍可覆盖为磁盘目录；`GET /` 返回 `<dist>/index.html`，
+  目录里没有 `index.html` 时返回 **200** `text/plain` 的“前端未构建”，不会 500。
+- 未嵌入前端（例如本地干净 checkout 未构建 `web/dist`）且未传 `--static-dir`：
+  `GET /` 返回 **200** `text/plain` 的“前端未构建”，不会 500。
+- 其他非 `/api/` 路径优先匹配内嵌/磁盘托管根中的文件，按扩展名返回；拒绝 `..`
+  与绝对路径，找不到返回 404。`/api/` 下的未知路径始终 404。
 - 缓存头：`/` 与 `index.html`（含“前端未构建”文本）一律
   `Cache-Control: no-store` + `Pragma: no-cache`；`/assets/*` 或文件名带
   内容哈希的静态文件用 `public, max-age=31536000, immutable`；其余无哈希
@@ -236,8 +240,9 @@ register_plugin(Box::new(MyPlugin));
 - 端到端用例 `crates/dstjit-cli/tests/console_api.rs` 用**假可执行文件**
   （忙循环 shell 脚本）验证：初始 stopped → start 后 running/pids →
   重复 start 409 → metrics ≥3 点且 CPU/RSS 为正 → logs → stop 后
-  last_exit；mods 三端点；plugins 空表与未知路径 404；缺 `index.html`
-  时 `/` 为 200 文本；`--bind 0.0.0.0` 启动 stderr 含 `WARN`。
+  last_exit；mods 三端点；plugins 空表与未知路径 404；静态托管（无
+  `--static-dir` 时嵌入前端返回 200 HTML，否则 200 文本“前端未构建”；
+  `--static-dir` 覆盖与缓存头）；`--bind 0.0.0.0` 启动 stderr 含 `WARN`。
 - 测试通过原始 TCP 发 HTTP/1.1 请求，不引入 HTTP 客户端依赖。
 
 ## 17b 会用到什么

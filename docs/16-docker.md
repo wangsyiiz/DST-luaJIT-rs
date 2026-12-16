@@ -7,7 +7,7 @@
 - `dstjit` CLI：release 构建，`/usr/local/bin/dstjit`
 - dstjit JIT 发布产物与签名/参考/线索输入：
   `/usr/local/lib/dstjit/release/`（构建期已执行 `dstjit install --dir /server --from /usr/local/lib/dstjit/release --vm jit`）
-- Web 控制台前端 dist：`/usr/local/share/dstjit/web`
+- Web 控制台前端：构建期由 `web-builder` 产出 `web/dist` 后嵌入 `dstjit` 二进制（镜像不再单独部署静态目录）
 
 默认入口 `docker-entrypoint.sh` 执行 `dstjit serve`（Web 控制台 / JSON API / MCP），启动参数由 `DSTJIT_SERVE_*` 环境变量决定，默认开启 LAN、Git HTTP 与 MCP；启动容器后在网页里即可启动/停止 DST 专服。同一镜像也可直接执行 `dstjit doctor`、`dstjit status`、`dstjit steam update` 等 CLI 子命令。
 
@@ -39,8 +39,8 @@ docker build -t dstjit:local \
 `docker/Dockerfile` 是三阶段构建：
 
 1. `web-builder`（`node:22-bookworm-slim`）：`npm ci`，再 `npm run build`，产物为 `/src/web/dist`。
-2. `builder`（`rust:1-bookworm`）：安装 `build-essential`、`git`、`curl`、`xz-utils`、`libmpfr6`、`libmpc3`、`libgmp10`、`libzstd1` 等工具；`tools/fetch-vendor.sh` → `LUA_TARBALL=/src/vendor/downloads/lua-5.1.5.tar.gz bash tools/shortbody/build-ref-gcc9.sh`（固定 Ubuntu 20.04 GCC 9.4 debs）→ `bash tools/build-luajit.sh --with-patches p1a,p4,p6a` → `cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim`；把 `dstjit`、`libInjector.so`、`libdstjit_host.so`、`libluajit-p1a-p4-p6a.so`、`liblua51ref-gcc9.so`、本次生成的 `ref-functions-gcc9.json`、`signatures_server.json`、`clues_server.json` 组装到 `/out/`，并在同一层清理临时目录。参考库必须用 `tools/shortbody/build-ref-gcc9.sh` 的固定 Ubuntu 20.04 GCC 9.4 debs 构建，与 DST 二进制的 GCC 9.4 代码生成匹配；否则运行期 `dstjit sign` 失败会降级 puc，导致 JIT 不生效。
-3. 运行层（`debian:bookworm-slim`）：安装 SteamCMD 32 位依赖（`lib32gcc-s1`、`lib32stdc++6`、`libc6-i386`）与 DST 64 位依赖（`libstdc++6`、`libcurl3-gnutls`、`ca-certificates`、`curl`、`tar`、`xz-utils`）；安装 SteamCMD、创建 `steam` 用户（uid/gid 1000）、以 `steam` 用户安装 DST 专服并执行 `dstjit install`。
+2. `builder`（`rust:1-bookworm`）：安装 `build-essential`、`git`、`curl`、`xz-utils`、`libmpfr6`、`libmpc3`、`libgmp10`、`libzstd1` 等工具；复制 `web-builder` 的 `/src/web/dist/` 到 workspace 的 `web/dist/`（`COPY --from=web-builder /src/web/dist/ ./web/dist/`）；`tools/fetch-vendor.sh` → `LUA_TARBALL=/src/vendor/downloads/lua-5.1.5.tar.gz bash tools/shortbody/build-ref-gcc9.sh`（固定 Ubuntu 20.04 GCC 9.4 debs）→ `bash tools/build-luajit.sh --with-patches p1a,p4,p6a` → `cargo build --release -p dstjit-cli -p dstjit-host -p dstjit-shim`（`build.rs` 把 `web/dist` 嵌入 `dstjit`）；把 `dstjit`、`libInjector.so`、`libdstjit_host.so`、`libluajit-p1a-p4-p6a.so`、`liblua51ref-gcc9.so`、本次生成的 `ref-functions-gcc9.json`、`signatures_server.json`、`clues_server.json` 组装到 `/out/`，并在同一层清理临时目录。参考库必须用 `tools/shortbody/build-ref-gcc9.sh` 的固定 Ubuntu 20.04 GCC 9.4 debs 构建，与 DST 二进制的 GCC 9.4 代码生成匹配；否则运行期 `dstjit sign` 失败会降级 puc，导致 JIT 不生效。
+3. 运行层（`debian:bookworm-slim`）：安装 SteamCMD 32 位依赖（`lib32gcc-s1`、`lib32stdc++6`、`libc6-i386`）与 DST 64 位依赖（`libstdc++6`、`libcurl3-gnutls`、`ca-certificates`、`curl`、`tar`、`xz-utils`）；安装 SteamCMD、创建 `steam` 用户（uid/gid 1000）、以 `steam` 用户安装 DST 专服并执行 `dstjit install`。前端已嵌入 `/usr/local/bin/dstjit`，运行层不再复制 web dist。
 
 构建期 SteamCMD 对瞬时 `Missing configuration` 错误最多重试 5 次（每次间隔 15 秒）；成功需同时满足退出码 0、专服可执行文件与 `appmanifest_343050.acf` 存在。
 
@@ -67,7 +67,7 @@ GitHub Actions 工作流 `.github/workflows/docker.yml` 在以下情况发布 `l
 - `ghcr.io/wangsyiiz/dst-luajit-rs:<tag>`
 - `ghcr.io/wangsyiiz/dst-luajit-rs:latest`
 
-工作流使用 `GITHUB_TOKEN` 登录 GHCR，先执行 `publish`，再执行 `smoke` job：拉取刚推送的镜像，检查 `dstjit --version`、`/server` 内的专服与 `install.json`，启动 `serve` 容器验证 `/api/health` 返回 `"ok":true`、`/` 返回 200 HTML，并执行 DST world smoke，断言 `vm: mode=jit`、host 日志出现 `hotfix: installed=1` 且日志出现 `World generated`。
+工作流使用 `GITHUB_TOKEN` 登录 GHCR，先执行 `publish`，再执行 `smoke` job：拉取刚推送的镜像，检查 `dstjit --version`、`/server` 内的专服与 `install.json`，启动 `serve` 容器验证 `/api/health` 返回 `"ok":true`、`/` 返回 200 HTML（内嵌前端），并执行 DST world smoke，断言 `vm: mode=jit`、host 日志出现 `hotfix: installed=1` 且日志出现 `World generated`。
 
 镜像可直接 `docker pull ghcr.io/wangsyiiz/dst-luajit-rs:<tag>`（或 `:latest`）。
 
@@ -97,7 +97,7 @@ Compose 的构建参数 `DSTJIT_VERSION`（默认 `0.1.0`）与 `DSTJIT_GIT_COMM
 Compose 不设置 `command:`，沿用镜像默认 `CMD ["serve"]`；`docker-entrypoint.sh` 按 `DSTJIT_SERVE_*` 环境变量组装启动参数，默认等价于：
 
 ```text
-dstjit serve --dir /server --lan --mcp --static-dir /usr/local/share/dstjit/web --saves-root /home/steam/.klei/DoNotStarveTogether
+dstjit serve --dir /server --lan --mcp --saves-root /home/steam/.klei/DoNotStarveTogether
 ```
 
 LAN、Git HTTP 与 MCP 默认开启（Git HTTP 是 CLI 默认行为，不额外加参数；设 `DSTJIT_SERVE_GIT=0` 时追加 `--no-git`）。`--lan` 监听 `0.0.0.0:8087`；`--mcp` 启用内置 MCP。
@@ -168,7 +168,7 @@ Compose 使用三个命名卷（不单独挂 `/server/mods` 与 `/server/ugc_mod
 | `DSTJIT_SERVE_GIT` | `1`（开启 `/git/*`；`0` 追加 `--no-git`） |
 | `DSTJIT_SERVE_MCP` | `1`（开启 `/mcp`；`0` 关闭） |
 | `DSTJIT_SERVE_BIND` | 空（可选；非空时 `--bind <addr>`） |
-| `DSTJIT_SERVE_STATIC_DIR` | `/usr/local/share/dstjit/web`（`--static-dir`） |
+| `DSTJIT_SERVE_STATIC_DIR` | 空（可选；非空时追加 `--static-dir <dir>` 覆盖内嵌前端） |
 | `DSTJIT_SERVE_SAVES_ROOT` | `/home/steam/.klei/DoNotStarveTogether`（`--saves-root`） |
 | `DSTJIT_SERVE_ADVERTISE_IP` | 空（可选；非空时 `--advertise-ip <ip>`） |
 
