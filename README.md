@@ -2,6 +2,8 @@
 
 面向 Don't Starve Together Linux x64 专服（Steam app 343050）的 LuaJIT 加速与运维工具，内置 Web 控制台、MCP 接口与模组开发环境。
 
+QQ 群：1140588976
+
 ## JIT 性能
 
 - 默认 LuaJIT，可切换原生 PUC：`dstjit run --vm jit|puc`、`dstjit install --vm jit|puc`，或在 Web 控制台启停面板/设置页切换。
@@ -50,6 +52,44 @@
 前置：Docker + Compose v2，`linux/amd64`。
 
 镜像：`ghcr.io/wangsyiiz/dst-luajit-rs:latest` / `:<tag>`，由 `.github/workflows/docker.yml` 在推送 tag `v*` 或手动 `workflow_dispatch` 时构建推送（`linux/amd64`）。GHCR 镜像可直接拉取，也可从本地源码构建：`docker compose up -d --build`。镜像包含 SteamCMD、DST 343050、dstjit CLI、JIT 产物与已嵌入前端的二进制，构建期已执行 `dstjit install --vm jit`。
+
+仓库根目录的 `docker-compose.yml`：
+
+```yaml
+services:
+  dstjit:
+    image: ghcr.io/wangsyiiz/dst-luajit-rs:latest
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        DSTJIT_VERSION: ${DSTJIT_VERSION:-0.2.0}
+        DSTJIT_GIT_COMMIT: ${DSTJIT_GIT_COMMIT:-unknown}
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    environment:
+      DSTJIT_SERVE_LAN: ${DSTJIT_SERVE_LAN:-1}
+      DSTJIT_SERVE_GIT: ${DSTJIT_SERVE_GIT:-1}
+      DSTJIT_SERVE_MCP: ${DSTJIT_SERVE_MCP:-1}
+      DSTJIT_SERVE_BIND: ${DSTJIT_SERVE_BIND:-}
+      DSTJIT_SERVE_STATIC_DIR: ${DSTJIT_SERVE_STATIC_DIR:-}
+      DSTJIT_SERVE_SAVES_ROOT: ${DSTJIT_SERVE_SAVES_ROOT:-/home/steam/.klei/DoNotStarveTogether}
+      DSTJIT_SERVE_ADVERTISE_IP: ${DSTJIT_SERVE_ADVERTISE_IP:-}
+    ports:
+      - "8087:8087/tcp"
+      - "10999:10999/udp"
+      - "10998:10998/udp"
+    volumes:
+      - dstjit-server:/server
+      - dstjit-saves:/home/steam/.klei
+      - dstjit-steam:/home/steam/.steam
+
+volumes:
+  dstjit-server:
+  dstjit-saves:
+  dstjit-steam:
+```
 
 ```sh
 docker compose pull
