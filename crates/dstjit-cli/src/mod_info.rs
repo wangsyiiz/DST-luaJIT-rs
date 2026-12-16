@@ -245,11 +245,11 @@ impl PucLua {
             for name in [
                 "io", "os", "package", "debug", "require", "dofile", "loadfile", "print",
             ] {
-                let cname = CString::new(name).unwrap();
+                let cname = CString::new(name).map_err(|_| format!("禁用库名含 NUL: {name}"))?;
                 (guard.api.lua_pushnil)(guard.state);
                 (guard.api.lua_setfield)(guard.state, LUA_GLOBALSINDEX, cname.as_ptr());
             }
-            let key = CString::new("locale").unwrap();
+            let key = CString::new("locale").map_err(|_| "locale 键名含 NUL".to_string())?;
             (guard.api.lua_pushstring)(guard.state, locale.as_ptr());
             (guard.api.lua_setfield)(guard.state, LUA_GLOBALSINDEX, key.as_ptr());
 
@@ -343,7 +343,7 @@ unsafe fn read_string_opt(
     state: LuaState,
     name: &str,
 ) -> Result<Option<String>, String> {
-    let field = CString::new(name).unwrap();
+    let field = CString::new(name).map_err(|_| format!("字段名含 NUL: {name}"))?;
     unsafe {
         (api.lua_settop)(state, 0);
         (api.lua_getfield)(state, LUA_GLOBALSINDEX, field.as_ptr());
@@ -362,7 +362,7 @@ unsafe fn read_string_opt(
 }
 
 unsafe fn read_options(api: &PucApi, state: LuaState) -> Result<Value, String> {
-    let field = CString::new("configuration_options").unwrap();
+    let field = CString::new("configuration_options").map_err(|_| "字段名含 NUL".to_string())?;
     unsafe {
         (api.lua_settop)(state, 0);
         (api.lua_getfield)(state, LUA_GLOBALSINDEX, field.as_ptr());
@@ -393,7 +393,7 @@ unsafe fn read_number_or_string(
     state: LuaState,
     name: &str,
 ) -> Result<Option<Value>, String> {
-    let field = CString::new(name).unwrap();
+    let field = CString::new(name).map_err(|_| format!("字段名含 NUL: {name}"))?;
     unsafe {
         (api.lua_settop)(state, 0);
         (api.lua_getfield)(state, LUA_GLOBALSINDEX, field.as_ptr());
@@ -413,7 +413,7 @@ unsafe fn read_number_or_string(
 }
 
 unsafe fn read_bool(api: &PucApi, state: LuaState, name: &str) -> Result<Option<Value>, String> {
-    let field = CString::new(name).unwrap();
+    let field = CString::new(name).map_err(|_| format!("字段名含 NUL: {name}"))?;
     unsafe {
         (api.lua_settop)(state, 0);
         (api.lua_getfield)(state, LUA_GLOBALSINDEX, field.as_ptr());

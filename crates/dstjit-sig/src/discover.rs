@@ -289,8 +289,9 @@ pub(crate) fn build_ctx<'a>(path: &Path, bytes: &'a [u8], elf: &Elf<'a>) -> Resu
                 .find(|s| s.progbits && s.addr <= r.r_offset && r.r_offset < s.addr + s.size)
                 .map(|s| s.off + r.r_offset - s.addr)
             && let Some(b) = bytes.get(off as usize..off as usize + 8)
+            && let Ok(b) = <[u8; 8]>::try_from(b)
         {
-            relocs.insert(r.r_offset, u64::from_le_bytes(b.try_into().unwrap()));
+            relocs.insert(r.r_offset, u64::from_le_bytes(b));
         }
     }
 
@@ -468,7 +469,12 @@ fn resolve_landmarks(ctx: &Ctx) -> Result<(BTreeMap<&'static str, Found>, String
                     )));
                 }
                 1 => {
-                    let (&entry, _xrefs) = entries.iter().next().unwrap();
+                    let Some((&entry, _xrefs)) = entries.iter().next() else {
+                        return Err(Error::sig(format!(
+                            "{symbol}: unresolved（地标 {:?} 无 xref 命中）",
+                            spec.needle
+                        )));
+                    };
                     named.insert(
                         symbol,
                         Found {
@@ -571,9 +577,9 @@ fn find_openlibs(ctx: &Ctx, table: u64, table_len: usize) -> Result<(u64, usize)
             hits += 1;
         }
     }
-    match entries.len() {
-        1 => Ok((*entries.iter().next().unwrap(), hits)),
-        n => Err(Error::sig(format!(
+    match (entries.iter().next(), entries.len()) {
+        (Some(&entry), 1) => Ok((entry, hits)),
+        (_, n) => Err(Error::sig(format!(
             "luaL_openlibs: 期望唯一函数，实际 {n} 个（table {table:#x}, refs={hits}）"
         ))),
     }

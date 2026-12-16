@@ -196,7 +196,9 @@ pub fn run(opts: StatusOptions) -> Result<(), CliError> {
             "first": first,
             "evidence": report.evidence,
         });
-        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+        let text = serde_json::to_string_pretty(&value)
+            .map_err(|e| CliError::install(format!("序列化 status JSON 失败: {e}")))?;
+        println!("{text}");
         return Ok(());
     }
 

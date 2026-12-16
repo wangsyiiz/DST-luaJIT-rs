@@ -276,14 +276,16 @@ fn install_release(
         ));
     }
     for (label, src, dest) in copy_plan {
+        let artifact = dest
+            .file_name()
+            .ok_or_else(|| CliError::install(format!("产物路径没有文件名: {}", dest.display())))?
+            .to_string_lossy()
+            .into_owned();
         let (hash, action) = copy_artifact(src, &dest)?;
         if action == "copied" {
             changed = true;
         }
-        artifacts.insert(
-            dest.file_name().unwrap().to_string_lossy().into_owned(),
-            hash.clone(),
-        );
+        artifacts.insert(artifact, hash.clone());
         if !quiet {
             println!(
                 "artifact={label} src={} dst={} sha256={hash} status={action}",
@@ -391,9 +393,11 @@ fn install_release(
         "signature_build_id": signature_build,
         "artifacts": artifacts,
     });
+    let marker_text = serde_json::to_string_pretty(&marker)
+        .map_err(|e| CliError::install(format!("序列化 install.json 失败: {e}")))?;
     write_atomic(
         &paths.lib.join("install.json"),
-        serde_json::to_string_pretty(&marker).unwrap().as_bytes(),
+        marker_text.as_bytes(),
         0o644,
     )?;
     if !quiet {
@@ -646,13 +650,13 @@ fn ensure_config(
     let text = match source {
         Some(src) => fs::read(src)
             .map_err(|e| CliError::install(format!("读取配置模板 {} 失败: {e}", src.display())))?,
-        None => builtin_config(vm, paths).into_bytes(),
+        None => builtin_config(vm, paths)?.into_bytes(),
     };
     write_atomic(dest, &text, 0o644)?;
     Ok("copied")
 }
 
-fn builtin_config(vm: &str, paths: &ServerPaths) -> String {
+fn builtin_config(vm: &str, paths: &ServerPaths) -> Result<String, CliError> {
     let game = if vm == "puc" { "game" } else { "jit" };
     let signatures = paths.lib.join("signatures_server.json");
     let value = json!({
@@ -669,7 +673,9 @@ fn builtin_config(vm: &str, paths: &ServerPaths) -> String {
         "signatures": signatures.display().to_string(),
         "sentinel_dir": paths.lib.display().to_string(),
     });
-    format!("{}\n", serde_json::to_string_pretty(&value).unwrap())
+    let text = serde_json::to_string_pretty(&value)
+        .map_err(|e| CliError::install(format!("序列化内置配置失败: {e}")))?;
+    Ok(format!("{text}\n"))
 }
 
 fn patch_config_vm(path: &Path, vm: &str) -> Result<(), CliError> {
@@ -688,7 +694,9 @@ fn patch_config_vm(path: &Path, vm: &str) -> Result<(), CliError> {
     obj.insert("lua_vm_type".into(), json!(game));
     obj.insert("DisableJITWhenServer".into(), json!(false));
     obj.insert("disable_jit_when_server".into(), json!(false));
-    let text = format!("{}\n", serde_json::to_string_pretty(&value).unwrap());
+    let text = serde_json::to_string_pretty(&value)
+        .map_err(|e| CliError::install(format!("序列化配置失败 {}: {e}", path.display())))?;
+    let text = format!("{text}\n");
     write_atomic(path, text.as_bytes(), 0o644)
 }
 

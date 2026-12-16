@@ -553,7 +553,7 @@ pub fn run_search(opts: SearchOptions) -> Result<(), CliError> {
         .api_key
         .or_else(|| std::env::var("STEAM_API_KEY").ok())
         .filter(|key| !key.trim().is_empty());
-    if opts.local_only || api_key.is_none() {
+    let Some(key) = api_key.filter(|_| !opts.local_only) else {
         let reason = if opts.local_only {
             "local only"
         } else {
@@ -568,8 +568,7 @@ pub fn run_search(opts: SearchOptions) -> Result<(), CliError> {
             println!("只能搜本地（未提供 STEAM_API_KEY）");
         }
         return Ok(());
-    }
-    let key = api_key.unwrap();
+    };
     let output = Command::new("curl")
         .arg("-fsS")
         .arg("--get")
@@ -918,10 +917,13 @@ fn install_content(source: &Path, dest: &Path, modid: &str) -> Result<(), CliErr
     let parent = dest
         .parent()
         .ok_or_else(|| CliError::install(format!("目标路径没有父目录: {}", dest.display())))?;
+    let dest_name = dest
+        .file_name()
+        .ok_or_else(|| CliError::install(format!("目标路径没有文件名: {}", dest.display())))?;
     fs::create_dir_all(parent)?;
     let staging = parent.join(format!(
         ".staging-{}-{}",
-        dest.file_name().unwrap().to_string_lossy(),
+        dest_name.to_string_lossy(),
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&staging);
@@ -947,7 +949,7 @@ fn install_content(source: &Path, dest: &Path, modid: &str) -> Result<(), CliErr
     if dest.exists() {
         let old = parent.join(format!(
             ".old-{}-{}",
-            dest.file_name().unwrap().to_string_lossy(),
+            dest_name.to_string_lossy(),
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&old);
@@ -1185,10 +1187,13 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     let parent = path
         .parent()
         .ok_or_else(|| CliError::install(format!("路径没有父目录: {}", path.display())))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| CliError::install(format!("路径没有文件名: {}", path.display())))?;
     fs::create_dir_all(parent)?;
     let tmp = parent.join(format!(
         ".{}.tmp.{}",
-        path.file_name().unwrap().to_string_lossy(),
+        name.to_string_lossy(),
         std::process::id()
     ));
     {

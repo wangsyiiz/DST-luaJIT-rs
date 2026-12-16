@@ -192,7 +192,10 @@ impl VmHandle {
     }
 
     pub fn take_last_error(&self) -> String {
-        let mut guard = self.host.lock().unwrap();
+        let mut guard = match self.host.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         guard
             .as_mut()
             .map(PucDumpHost::take_last_error)
@@ -203,7 +206,11 @@ impl VmHandle {
     /// left as the static tombstone, so old protos hit P1a's cleared-source
     /// path and new chunks fail safely.
     pub fn clear_puc_dump(&self) {
-        let host = self.host.lock().unwrap().take();
+        let host = match self.host.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+        .take();
         if let Some(host) = host {
             unsafe { host.clear() };
         }
@@ -218,11 +225,19 @@ impl VmHandle {
 pub fn install_with_vm(vm: &VmHandle) -> Result<(), Error> {
     // Drop an older host before registering the new one, otherwise its Drop
     // would unregister the new callback.
-    let old = vm.host.lock().unwrap().take();
+    let old = match vm.host.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+    .take();
     drop(old);
     let host =
         unsafe { PucDumpHost::install_with_symbols(vm.l, vm.vm_set, vm.vm_clear, &vm.puc_path) }?;
-    *vm.host.lock().unwrap() = Some(host);
+    let mut slot = match vm.host.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *slot = Some(host);
     Ok(())
 }
 
@@ -248,7 +263,13 @@ fn default_puc_path() -> PathBuf {
 }
 
 fn cstr(s: &str) -> CString {
-    CString::new(s.as_bytes()).unwrap_or_else(|_| CString::new("<nul>").unwrap())
+    match CString::new(s.as_bytes()) {
+        Ok(value) => value,
+        Err(_) => match CString::new("<nul>") {
+            Ok(value) => value,
+            Err(_) => CString::default(),
+        },
+    }
 }
 
 impl PucDumpHost {
@@ -553,43 +574,70 @@ fn resolve_local_dump(path: &Path, newstate: LuaNewState) -> Result<LuaUDump, Pu
     }
 }
 
+fn read_le<const N: usize>(data: &[u8], off: usize) -> Result<[u8; N], PucDumpError> {
+    let end = off
+        .checked_add(N)
+        .ok_or_else(|| PucDumpError("ELF offset overflow".into()))?;
+    let slice = data
+        .get(off..end)
+        .ok_or_else(|| PucDumpError("ELF data truncated".into()))?;
+    slice
+        .try_into()
+        .map_err(|_| PucDumpError("ELF data truncated".into()))
+}
+
+fn elf_u16(data: &[u8], off: usize) -> Result<u16, PucDumpError> {
+    Ok(u16::from_le_bytes(read_le::<2>(data, off)?))
+}
+
+fn elf_u32(data: &[u8], off: usize) -> Result<u32, PucDumpError> {
+    Ok(u32::from_le_bytes(read_le::<4>(data, off)?))
+}
+
+fn elf_u64(data: &[u8], off: usize) -> Result<u64, PucDumpError> {
+    Ok(u64::from_le_bytes(read_le::<8>(data, off)?))
+}
+
 fn elf_symbol_value(path: &Path, want: &str) -> Result<u64, PucDumpError> {
     let data =
         std::fs::read(path).map_err(|e| PucDumpError(format!("read {}: {e}", path.display())))?;
     if data.len() < 64 || &data[..4] != b"\x7fELF" || data[4] != 2 || data[5] != 1 {
         return Err(PucDumpError("not a little-endian ELF64 file".into()));
     }
-    let rd16 = |o: usize| u16::from_le_bytes(data[o..o + 2].try_into().unwrap());
-    let rd32 = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
-    let rd64 = |o: usize| u64::from_le_bytes(data[o..o + 8].try_into().unwrap());
-    let shoff = rd64(0x28) as usize;
-    let shentsize = rd16(0x3a) as usize;
-    let shnum = rd16(0x3c) as usize;
-    if shentsize < 64 || shoff + shentsize.saturating_mul(shnum) > data.len() {
+    let shoff = elf_u64(&data, 0x28)? as usize;
+    let shentsize = elf_u16(&data, 0x3a)? as usize;
+    let shnum = elf_u16(&data, 0x3c)? as usize;
+    if shentsize < 64 || shoff.saturating_add(shentsize.saturating_mul(shnum)) > data.len() {
         return Err(PucDumpError("bad ELF section table".into()));
     }
     for i in 0..shnum {
         let o = shoff + i * shentsize;
-        let sh_type = rd32(o + 4);
+        let sh_type = elf_u32(&data, o + 4)?;
         if sh_type != 2 {
             continue; // SHT_SYMTAB
         }
-        let sh_offset = rd64(o + 24) as usize;
-        let sh_size = rd64(o + 32) as usize;
-        let sh_link = rd32(o + 40) as usize;
+        let sh_offset = elf_u64(&data, o + 24)? as usize;
+        let sh_size = elf_u64(&data, o + 32)? as usize;
+        let sh_link = elf_u32(&data, o + 40)? as usize;
         if sh_link >= shnum {
             continue;
         }
         let so = shoff + sh_link * shentsize;
-        let str_off = rd64(so + 24) as usize;
-        let str_size = rd64(so + 32) as usize;
-        if str_off + str_size > data.len() || sh_offset + sh_size > data.len() {
+        let str_off = elf_u64(&data, so + 24)? as usize;
+        let str_size = elf_u64(&data, so + 32)? as usize;
+        if str_off
+            .checked_add(str_size)
+            .is_none_or(|end| end > data.len())
+            || sh_offset
+                .checked_add(sh_size)
+                .is_none_or(|end| end > data.len())
+        {
             continue;
         }
         let n = sh_size / 24;
         for j in 0..n {
             let s = sh_offset + j * 24;
-            let name_off = rd32(s) as usize;
+            let name_off = elf_u32(&data, s)? as usize;
             if name_off >= str_size {
                 continue;
             }
@@ -600,7 +648,7 @@ fn elf_symbol_value(path: &Path, want: &str) -> Result<u64, PucDumpError> {
                 .map(|p| begin + p)
                 .unwrap_or(str_off + str_size);
             if &data[begin..end] == want.as_bytes() {
-                return Ok(rd64(s + 8));
+                return Ok(elf_u64(&data, s + 8)?);
             }
         }
     }
