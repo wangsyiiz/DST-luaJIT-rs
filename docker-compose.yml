@@ -1,12 +1,6 @@
 services:
   dstjit:
     image: ghcr.io/wangsyiiz/dst-luajit-rs:latest
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-      args:
-        DSTJIT_VERSION: ${DSTJIT_VERSION:-0.2.0}
-        DSTJIT_GIT_COMMIT: ${DSTJIT_GIT_COMMIT:-unknown}
     restart: unless-stopped
     init: true
     stop_grace_period: 30s

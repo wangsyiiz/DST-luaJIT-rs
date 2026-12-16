@@ -74,15 +74,12 @@ GitHub Actions 工作流 `.github/workflows/docker.yml` 在以下情况发布 `l
 ## 运行（docker compose）
 
 仓库根目录的 `docker-compose.yml` 定义单服务 `dstjit`，默认使用
-`ghcr.io/wangsyiiz/dst-luajit-rs:latest`，同时带本地构建定义：
+`ghcr.io/wangsyiiz/dst-luajit-rs:latest`：
 
 ```sh
 # 拉取 GHCR 镜像并启动
 docker compose pull
 docker compose up -d
-
-# 或从当前工作区构建并启动
-docker compose up -d --build
 
 # 查看状态/日志
 docker compose ps
@@ -91,8 +88,6 @@ docker compose logs -f dstjit
 # 停止
 docker compose down
 ```
-
-Compose 的构建参数 `DSTJIT_VERSION`（默认 `0.2.0`）与 `DSTJIT_GIT_COMMIT`（默认 `unknown`）可通过同名环境变量覆盖。
 
 Compose 不设置 `command:`，沿用镜像默认 `CMD ["serve"]`；`docker-entrypoint.sh` 按 `DSTJIT_SERVE_*` 环境变量组装启动参数，默认等价于：
 

@@ -51,7 +51,7 @@ QQ 群：1140588976
 
 前置：Docker + Compose v2，`linux/amd64`。
 
-镜像：`ghcr.io/wangsyiiz/dst-luajit-rs:latest` / `:<tag>`，由 `.github/workflows/docker.yml` 在推送 tag `v*` 或手动 `workflow_dispatch` 时构建推送（`linux/amd64`）。GHCR 镜像可直接拉取，也可从本地源码构建：`docker compose up -d --build`。镜像包含 SteamCMD、DST 343050、dstjit CLI、JIT 产物与已嵌入前端的二进制，构建期已执行 `dstjit install --vm jit`。
+镜像：`ghcr.io/wangsyiiz/dst-luajit-rs:latest` / `:<tag>`，由 `.github/workflows/docker.yml` 在推送 tag `v*` 或手动 `workflow_dispatch` 时构建推送（`linux/amd64`）。GHCR 镜像可直接拉取。镜像包含 SteamCMD、DST 343050、dstjit CLI、JIT 产物与已嵌入前端的二进制，构建期已执行 `dstjit install --vm jit`。
 
 仓库根目录的 `docker-compose.yml`：
 
@@ -59,12 +59,6 @@ QQ 群：1140588976
 services:
   dstjit:
     image: ghcr.io/wangsyiiz/dst-luajit-rs:latest
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-      args:
-        DSTJIT_VERSION: ${DSTJIT_VERSION:-0.2.0}
-        DSTJIT_GIT_COMMIT: ${DSTJIT_GIT_COMMIT:-unknown}
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
@@ -96,12 +90,6 @@ docker compose pull
 docker compose up -d
 docker compose ps
 docker compose logs -f dstjit
-```
-
-或本地构建启动：
-
-```sh
-docker compose up -d --build
 ```
 
 访问：
@@ -145,7 +133,7 @@ DSTJIT_SERVE_LAN=0 DSTJIT_SERVE_BIND=127.0.0.1:9000 docker compose up -d
 
 显式参数优先：`docker compose run --rm dstjit doctor --dir /server`、`docker compose run --rm dstjit status --dir /server` 等非 `serve` 子命令，或带额外参数的 `serve ...`，会原样透传，不再读取 `DSTJIT_SERVE_*`。默认 `CMD ["serve"]`；参数为空或只有单个 `serve` 时，entrypoint 固定 `--dir /server` 并按 `DSTJIT_SERVE_*` 组装参数（显式带额外 `serve` 参数时请自带 `--dir /server`）。
 
-升级：拉取/重建新镜像后重启容器（`docker compose pull && docker compose up -d`）；数据保留在命名卷中，`docker compose down` 不删卷，`docker compose down -v` 会删卷。
+升级：拉取新镜像后重启容器（`docker compose pull && docker compose up -d`）；数据保留在命名卷中，`docker compose down` 不删卷，`docker compose down -v` 会删卷。
 
 ### B. 本机安装（CLI）
 
