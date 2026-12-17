@@ -1991,6 +1991,9 @@ fn build_structured_value(
             let mut value = stage.to_json();
             if !running {
                 value["status"] = json!(Status::Stopped.as_str());
+                if let Some(steps) = value["steps"].as_array_mut() {
+                    override_unfinished_steps(steps);
+                }
             }
             value
         })
@@ -2010,6 +2013,22 @@ fn build_structured_value(
         "generated_at": unix_now_secs(),
         "stages": stages,
     })
+}
+
+/// 实例未运行时，递归把仍在 running/pending 的 step（含 children）改为 stopped；
+/// ok/warn/error/skipped/disabled 等历史结果保持不变。
+fn override_unfinished_steps(steps: &mut [Value]) {
+    for step in steps {
+        if matches!(
+            step["status"].as_str(),
+            Some("running") | Some("pending")
+        ) {
+            step["status"] = json!(Status::Stopped.as_str());
+        }
+        if let Some(children) = step["children"].as_array_mut() {
+            override_unfinished_steps(children);
+        }
+    }
 }
 
 fn parse_more(entry: &mut FileState, path: &Path, size: u64, budget: u64, reset: &mut bool) -> bool {
@@ -2252,6 +2271,47 @@ mod tests {
             .unwrap()
             .iter()
             .find(|item| item["id"] == id)
+    }
+
+    fn find_step_any<'a>(value: &'a Value, id: &str) -> Option<&'a Value> {
+        fn walk<'a>(steps: &'a [Value], id: &str) -> Option<&'a Value> {
+            for step in steps {
+                if step["id"] == id {
+                    return Some(step);
+                }
+                if let Some(children) = step["children"].as_array()
+                    && let Some(found) = walk(children, id)
+                {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        for stage in value["stages"].as_array()? {
+            if let Some(found) = walk(stage["steps"].as_array()?, id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn collect_step_statuses(value: &Value) -> Vec<(String, String)> {
+        fn walk(steps: &[Value], out: &mut Vec<(String, String)>) {
+            for step in steps {
+                out.push((
+                    step["id"].as_str().unwrap_or_default().to_string(),
+                    step["status"].as_str().unwrap_or_default().to_string(),
+                ));
+                if let Some(children) = step["children"].as_array() {
+                    walk(children, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for stage in value["stages"].as_array().unwrap() {
+            walk(stage["steps"].as_array().unwrap(), &mut out);
+        }
+        out
     }
 
     const FULL_LOG: &str = "\
@@ -2696,21 +2756,118 @@ LUA ERROR stack traceback:
             stages.iter().all(|item| item["status"] == "stopped"),
             "{stopped}"
         );
-        // 只覆盖 stage 状态；steps / summary / file 内容保持原解析结果。
+        // stage 与 running/pending step 覆盖为 stopped；summary / file 内容保持原解析结果。
         assert_eq!(
             stage(&stopped, "mods_index")["summary"],
             stage(&running, "mods_index")["summary"]
         );
-        assert_eq!(
-            stage(&stopped, "mods_index")["steps"],
-            stage(&running, "mods_index")["steps"]
-        );
+        let stopped_steps = stage(&stopped, "mods_index")["steps"].as_array().unwrap();
+        let running_steps = stage(&running, "mods_index")["steps"].as_array().unwrap();
+        assert_eq!(stopped_steps.len(), running_steps.len());
+        assert_eq!(stopped_steps[0]["id"], running_steps[0]["id"]);
+        assert_eq!(stopped_steps[0]["status"], "stopped");
+        assert_eq!(running_steps[0]["status"], "running");
         assert_eq!(stopped["file"], running["file"]);
 
         // 运行中切回解析状态（同一缓存 offset 不重放）。
         let resumed = parse_with_running(&cache, &path, true);
         assert_eq!(stage(&resumed, "boot")["status"], "ok");
         assert_eq!(stage(&resumed, "mods_index")["status"], "running");
+    }
+
+    #[test]
+    fn stopped_status_override_recurses_into_steps_and_children() {
+        let temp = TempDir::new("running-steps");
+        let path = temp.log();
+        fs::write(
+            &path,
+            "shard=Master vm=jit cluster=Cluster_Test\n\
+             [00:00:00]: Starting Up\n\
+             [00:00:01]: Mod: workshop-111 (Mod One) Loading modworldgenmain.lua\n\
+             [00:00:01]: Mod: workshop-111 (Mod One)   Mod had no modworldgenmain.lua. Skipping.\n\
+             [00:00:01]: Mod: workshop-111 (Mod One) Loading modmain.lua\n\
+             [00:00:02]: error calling Update in mod workshop-111 (Mod One): boom\n\
+             [00:00:03]: Mod: workshop-222 (Mod Two) Loading modmain.lua\n\
+             [00:00:04]: Loading world: session/X\n\
+             [00:00:05]: Mod: workshop-333 (Mod Three) Loading modmain.lua\n",
+        )
+        .unwrap();
+        let cache = LogStructCache::new();
+
+        let running = parse_with_running(&cache, &path, true);
+        assert_eq!(find_step_any(&running, "mod:111").unwrap()["status"], "error");
+        assert_eq!(
+            find_step_any(&running, "mod:111:modworldgenmain").unwrap()["status"],
+            "skipped"
+        );
+        assert_eq!(
+            find_step_any(&running, "mod:111:modmain").unwrap()["status"],
+            "ok"
+        );
+        assert_eq!(find_step_any(&running, "mod:222").unwrap()["status"], "ok");
+        assert_eq!(find_step_any(&running, "mod:333").unwrap()["status"], "running");
+        assert_eq!(
+            find_step_any(&running, "mod:333:modmain").unwrap()["status"],
+            "running"
+        );
+        assert_eq!(find_step_any(&running, "world").unwrap()["status"], "running");
+        assert!(collect_step_statuses(&running)
+            .iter()
+            .any(|(_, status)| status == "running"));
+        assert!(collect_step_statuses(&running)
+            .iter()
+            .any(|(_, status)| status == "ok"));
+        assert!(collect_step_statuses(&running)
+            .iter()
+            .any(|(_, status)| status == "error"));
+
+        let stopped = parse_with_running(&cache, &path, false);
+        assert!(stopped["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["status"] == "stopped"));
+        let statuses = collect_step_statuses(&stopped);
+        assert!(
+            statuses
+                .iter()
+                .all(|(_, status)| status != "running" && status != "pending"),
+            "{statuses:?}"
+        );
+        // 历史 ok / error / skipped 保留，running/pending 的子节点改为 stopped。
+        assert_eq!(find_step_any(&stopped, "mod:111").unwrap()["status"], "error");
+        assert_eq!(
+            find_step_any(&stopped, "mod:111:modworldgenmain").unwrap()["status"],
+            "skipped"
+        );
+        assert_eq!(
+            find_step_any(&stopped, "mod:111:modmain").unwrap()["status"],
+            "ok"
+        );
+        assert_eq!(find_step_any(&stopped, "mod:222").unwrap()["status"], "ok");
+        assert_eq!(
+            find_step_any(&stopped, "mod:222:modmain").unwrap()["status"],
+            "ok"
+        );
+        assert_eq!(find_step_any(&stopped, "mod:333").unwrap()["status"], "stopped");
+        assert_eq!(
+            find_step_any(&stopped, "mod:333:modmain").unwrap()["status"],
+            "stopped"
+        );
+        assert_eq!(find_step_any(&stopped, "world").unwrap()["status"], "stopped");
+        // errors 内容不变。
+        assert_eq!(
+            find_step_any(&stopped, "mod:111").unwrap()["errors"],
+            find_step_any(&running, "mod:111").unwrap()["errors"]
+        );
+
+        // 运行中切回原解析状态。
+        let resumed = parse_with_running(&cache, &path, true);
+        assert_eq!(find_step_any(&resumed, "mod:333").unwrap()["status"], "running");
+        assert_eq!(
+            find_step_any(&resumed, "mod:333:modmain").unwrap()["status"],
+            "running"
+        );
     }
 
     #[test]

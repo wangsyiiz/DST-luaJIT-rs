@@ -4602,6 +4602,24 @@ fn dev_dirs_api_creates_empty_dirs_and_maps_errors() {
 
 #[test]
 fn logs_structured_and_range_contract() {
+    fn assert_no_active_steps(value: &Value) {
+        fn walk(steps: &[Value]) {
+            for step in steps {
+                let status = step["status"].as_str().unwrap_or_default();
+                assert!(
+                    status != "running" && status != "pending",
+                    "unexpected active step: {step}"
+                );
+                if let Some(children) = step["children"].as_array() {
+                    walk(children);
+                }
+            }
+        }
+        for stage in value["stages"].as_array().unwrap() {
+            walk(stage["steps"].as_array().unwrap());
+        }
+    }
+
     let fixture = Fixture::new_bare("logstruct");
     fixture.add_cluster(
         "Cluster_Logs",
@@ -4655,6 +4673,7 @@ LUA ERROR stack traceback:
         stages.iter().all(|item| item["status"] == "stopped"),
         "{value}"
     );
+    assert_no_active_steps(&value);
     let mods_load = stages.iter().find(|s| s["id"] == "mods_load").unwrap();
     let mod_step = mods_load["steps"]
         .as_array()
