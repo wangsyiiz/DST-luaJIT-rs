@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { useLogsQuery, useStateQuery } from '../../app/queries'
+import { useLogsQuery, useStructuredLogsQuery, useStateQuery } from '../../app/queries'
 import { RefreshIcon, TerminalIcon } from '../../components/icons'
+import { Badge } from '../../components/ui/Badge'
 import { IconButton } from '../../components/ui/Button'
 import { Card, CardHeader } from '../../components/ui/Card'
 import { Toggle } from '../../components/ui/Field'
@@ -12,9 +13,12 @@ import { describeError } from '../../lib/api/client'
 import { cn } from '../../lib/format'
 import { CommandBar } from './CommandBar'
 import { formatLogLine, type ParsedLogLine } from './logFormat'
+import { StructuredLogs } from './StructuredLogs'
 import { useVirtualLogRows } from './useVirtualLog'
 import { useShardSelection } from '../control/shard-selection-context'
 import { useEffects } from '../../app/effects'
+
+type LogView = 'structured' | 'raw'
 
 const LEVEL_TONE: Record<string, string> = {
   ERROR: 'border-danger/30 bg-danger/10 text-danger-text',
@@ -28,8 +32,16 @@ const LEVEL_TONE: Record<string, string> = {
 
 /** 一次刷新最多补间多少条新行；整屏重放（例如日志被截断）时直接跳过。 */
 const MAX_ANIMATED_APPEND = 30
+/** 判定“贴底”的像素容差：只有原本在底部时才自动跟随新日志。 */
+const AUTO_FOLLOW_BOTTOM_EPSILON = 4
 /** 稳定的空数组：放在模块层，避免未取到数据时每次 render 都生成新引用。 */
 const EMPTY_LINES: string[] = []
+
+function isAtBottom(element: HTMLDivElement): boolean {
+  return (
+    element.scrollHeight - element.scrollTop - element.clientHeight <= AUTO_FOLLOW_BOTTOM_EPSILON
+  )
+}
 
 /** 上一份日志尾部与本次日志头部的重叠长度，只有其余尾部才是本次新增行。 */
 function appendStart(previous: string[], next: string[]): number {
@@ -78,19 +90,23 @@ export function LogsPanel({
   const shard = shards.some((item) => item.name === selectedViewShard)
     ? selectedViewShard
     : (shards[0]?.name ?? null)
-  const logs = useLogsQuery(shard, 200)
+  const [view, setView] = useState<LogView>('structured')
+  const logs = useLogsQuery(shard, 200, view === 'raw')
+  const structured = useStructuredLogsQuery(shard, view === 'structured')
   const effects = useEffects()
   const [follow, setFollow] = useState(true)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const logsRefreshRef = useRef(false)
   const [logsRefreshing, setLogsRefreshing] = useState(false)
+  const atBottomRef = useRef(true)
 
   async function requestLogsRefresh() {
     if (logsRefreshRef.current || shard === null) return
     logsRefreshRef.current = true
     setLogsRefreshing(true)
     try {
-      await logs.refetch()
+      if (view === 'structured') await structured.refetch()
+      else await logs.refetch()
     } catch {
       // 查询错误由 ToastOnChange 呈现。
     } finally {
@@ -100,12 +116,31 @@ export function LogsPanel({
   }
 
   useEffect(() => {
-    if (!follow) return
     const element = bodyRef.current
-    if (element) element.scrollTop = element.scrollHeight
-  }, [logs.data?.lines, follow, shard])
+    if (!element) return
+    const onScroll = () => {
+      atBottomRef.current = isAtBottom(element)
+    }
+    element.addEventListener('scroll', onScroll, { passive: true })
+    return () => element.removeEventListener('scroll', onScroll)
+  }, [])
+
+  useEffect(() => {
+    const element = bodyRef.current
+    if (!element) return
+    if (!follow) {
+      // 关闭跟随时不滚动，但记录当前是否贴底，供重新打开时判定。
+      atBottomRef.current = isAtBottom(element)
+      return
+    }
+    if (!atBottomRef.current) return
+    element.scrollTop = element.scrollHeight
+    atBottomRef.current = true
+  }, [view, logs.data?.lines, structured.data, follow, shard])
 
   const activeShard = shards.find((item) => item.name === shard) ?? null
+  const activeError = view === 'structured' ? structured.error : logs.error
+  const activePath = view === 'structured' ? structured.data?.path : logs.data?.path
   const tabItems = shards.map((item) => {
     const running = item.channel_ready || Boolean(state.data?.pids[item.name])
     return {
@@ -145,8 +180,8 @@ export function LogsPanel({
       className={cn('flex h-full min-h-0 min-w-0 flex-col overflow-hidden', className)}
     >
       <ToastOnChange
-        message={logs.error ? describeError(logs.error) : null}
-        onceKey={`logs:${shard ?? 'none'}`}
+        message={activeError ? describeError(activeError) : null}
+        onceKey={`logs:${view}:${shard ?? 'none'}`}
       />
       <CardHeader
         title={
@@ -159,14 +194,33 @@ export function LogsPanel({
           </span>
         }
         subtitle={
-          logs.data?.path ? (
-            <span className="font-mono text-xs">{logs.data.path}</span>
-          ) : (
+          activePath ? (
+            <span className="font-mono text-xs">{activePath}</span>
+          ) : view === 'raw' ? (
             '最近 200 行 · 2s 刷新'
-          )
+          ) : undefined
         }
         aside={
           <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <SegmentedTabs
+              ariaLabel="日志视图"
+              items={[
+                {
+                  value: 'structured',
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      序列化日志
+                      <span title="实验" aria-label="实验">
+                        <Badge tone="warn">实验</Badge>
+                      </span>
+                    </span>
+                  ),
+                },
+                { value: 'raw', label: '原生日志' },
+              ]}
+              value={view}
+              onChange={(next) => setView(next as LogView)}
+            />
             {tabItems.length > 0 ? (
               <SegmentedTabs
                 ariaLabel="日志 shard"
@@ -216,6 +270,29 @@ export function LogsPanel({
                 : '在启停控制台勾选至少一个 shard（master 必选）。'
             }
           />
+        ) : view === 'structured' ? (
+          structured.error ? (
+            null
+          ) : structured.isPending ? (
+            <SkeletonRows rows={8} />
+          ) : !structured.data ||
+            !structured.data.stages.some(
+              (stage) => stage.summary.lines > 0 || stage.steps.length > 0,
+            ) ? (
+            <div className="grid h-full place-items-center px-6 text-center">
+              <div>
+                <TerminalIcon size={30} className="mx-auto text-faint" />
+                <p className="mt-2 text-sm text-muted">日志文件还没有内容</p>
+                <p className="mt-1 text-xs text-faint">
+                  {activeShard?.log_exists
+                    ? '文件存在但为空；实例开始输出后会出现在这里。'
+                    : '日志文件尚未生成。'}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <StructuredLogs stages={structured.data.stages} />
+          )
         ) : logs.error ? (
           null
         ) : logs.isPending ? (

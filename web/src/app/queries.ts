@@ -66,12 +66,24 @@ export function useActiveSaveQuery() {
   })
 }
 
-export function useLogsQuery(shard: string | null, lines = 200) {
+export function useLogsQuery(shard: string | null, lines = 200, enabled = true) {
   return useQuery({
     queryKey: ['logs', shard, lines],
     queryFn: ({ signal }) => api.logs(shard ?? '', lines, signal),
-    enabled: shard !== null,
-    refetchInterval: 2000,
+    enabled: shard !== null && enabled,
+    refetchInterval: enabled ? 2000 : false,
+  })
+}
+
+export function useStructuredLogsQuery(shard: string | null, enabled = true) {
+  return useQuery({
+    queryKey: ['logs', 'structured', shard],
+    queryFn: ({ signal }) => api.logsStructured(shard ?? '', signal),
+    enabled: shard !== null && enabled,
+    refetchInterval: (query) => {
+      if (!enabled) return false
+      return query.state.data?.file.has_more ? 300 : 2000
+    },
   })
 }
 

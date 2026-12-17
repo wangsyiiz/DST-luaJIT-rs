@@ -4599,3 +4599,242 @@ fn dev_dirs_api_creates_empty_dirs_and_maps_errors() {
     );
     assert_eq!(status, 404, "{body}");
 }
+
+#[test]
+fn logs_structured_and_range_contract() {
+    fn assert_no_active_steps(value: &Value) {
+        fn walk(steps: &[Value]) {
+            for step in steps {
+                let status = step["status"].as_str().unwrap_or_default();
+                assert!(
+                    status != "running" && status != "pending",
+                    "unexpected active step: {step}"
+                );
+                if let Some(children) = step["children"].as_array() {
+                    walk(children);
+                }
+            }
+        }
+        for stage in value["stages"].as_array().unwrap() {
+            walk(stage["steps"].as_array().unwrap());
+        }
+    }
+
+    let fixture = Fixture::new_bare("logstruct");
+    fixture.add_cluster(
+        "Cluster_Logs",
+        "[GAMEPLAY]\nmax_players = 6\n",
+        &[("Master", true, "[SHARD]\nis_master = true\n")],
+    );
+    let serve = Serve::spawn(&fixture.server(), &fixture.saves_root(), &[]);
+    let (status, body) = serve.http("POST", "/api/saves/Cluster_Logs/apply", Some("{}"));
+    assert_eq!(status, 200, "{body}");
+    let lib = fixture.server().join("bin64/lib64/dstjit");
+    fs::create_dir_all(&lib).unwrap();
+    let log_path = lib.join("DSTJIT_Cluster_Logs_Master.log");
+    let log = "\
+shard=Master vm=jit cluster=Cluster_Logs
+1797443601.547 INFO boot: shim loaded
+[00:00:00]: Starting Up
+[00:00:01]: Registering Mods:
+[00:00:01]: Mod: workshop-111 (Mod One) Loading modmain.lua
+[00:00:02]: error calling Update in mod workshop-111 (Mod One): bad argument #1 to 'unpack' at 0x1111
+LUA ERROR stack traceback:
+    scripts/modmain.lua:12 in (main) (Lua) <1-20>
+[00:00:03]: Disabling workshop-111 (Mod One) because it had an error.
+[00:00:04]: weird unknown api-test line
+[00:00:05]: Loading world: session/API/1
+[00:00:06]: World generated on build 1 with save version: 5.27, using seed: 7
+[00:00:07]: Shutting down
+";
+    fs::write(&log_path, log).unwrap();
+
+    let (status, body) = serve.http("GET", "/api/logs/structured?shard=Master", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["cluster"], "Cluster_Logs");
+    assert_eq!(value["shard"], "Master");
+    assert!(value["path"]
+        .as_str()
+        .is_some_and(|path| path.ends_with("DSTJIT_Cluster_Logs_Master.log")));
+    assert_eq!(value["file"]["parsed_lines"], 13, "{value}");
+    assert_eq!(value["file"]["has_more"], false);
+    assert_eq!(value["file"]["reset"], false);
+    assert!(value["generated_at"].as_u64().unwrap() > 0);
+
+    let stages = value["stages"].as_array().unwrap();
+    let ids: Vec<&str> = stages.iter().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(
+        ids,
+        ["boot", "mods_index", "mods_load", "world_load", "worldgen", "runtime"]
+    );
+    // 服务未运行时，6 个阶段状态一律覆盖为 stopped（内容/错误聚合保持解析结果）。
+    assert!(
+        stages.iter().all(|item| item["status"] == "stopped"),
+        "{value}"
+    );
+    assert_no_active_steps(&value);
+    let mods_load = stages.iter().find(|s| s["id"] == "mods_load").unwrap();
+    let mod_step = mods_load["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "mod:111")
+        .expect("mod step");
+    assert_eq!(mod_step["status"], "disabled");
+    let errors = mod_step["errors"].as_array().unwrap();
+    let unpack = errors
+        .iter()
+        .find(|e| e["message"].as_str().unwrap().contains("bad argument"))
+        .expect("unpack error");
+    assert_eq!(unpack["count"], 1);
+    let disabling = errors
+        .iter()
+        .find(|e| e["message"].as_str().unwrap().contains("Disabling workshop-111"))
+        .expect("disabling error");
+    assert_eq!(disabling["count"], 1);
+
+    let other = mods_load["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "other")
+        .expect("other step");
+    assert_eq!(other["count"], 1);
+    assert_eq!(other["line_range"], json!([10, 10]));
+
+    let runtime = stages.iter().find(|s| s["id"] == "runtime").unwrap();
+    assert_eq!(runtime["status"], "stopped");
+
+    // 重复请求不会重放；追加后只解析新增字节并聚合。
+    let (status, body) = serve.http("GET", "/api/logs/structured?shard=Master", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["file"]["reset"], false);
+
+    let appended = "\
+[00:00:08]: error calling Update in mod workshop-111 (Mod One): bad argument #1 to 'unpack' at 0x2222
+LUA ERROR stack traceback:
+    scripts/modmain.lua:12 in (main) (Lua) <1-20>
+[00:00:09]: Disabling workshop-111 (Mod One) because it had an error.
+";
+    {
+        let mut file = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+        file.write_all(appended.as_bytes()).unwrap();
+    }
+    let (status, body) = serve.http("GET", "/api/logs/structured?shard=Master", None);
+    assert_eq!(status, 200, "{body}");
+    let value = json_body(&body);
+    assert_eq!(value["file"]["parsed_lines"], 17, "{value}");
+    assert_eq!(value["file"]["reset"], false);
+    let mods_load = value["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "mods_load")
+        .unwrap();
+    let mod_step = mods_load["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "mod:111")
+        .unwrap();
+    let errors = mod_step["errors"].as_array().unwrap();
+    let unpack = errors
+        .iter()
+        .find(|e| e["message"].as_str().unwrap().contains("bad argument"))
+        .unwrap();
+    assert_eq!(unpack["count"], 2);
+    let disabling = errors
+        .iter()
+        .find(|e| e["message"].as_str().unwrap().contains("Disabling workshop-111"))
+        .unwrap();
+    assert_eq!(disabling["count"], 2);
+
+    // /api/logs 尾行保持原语义（seek 改写后）。
+    let (status, body) = serve.http("GET", "/api/logs?shard=Master&lines=2", None);
+    assert_eq!(status, 200, "{body}");
+    let logs = json_body(&body);
+    assert_eq!(logs["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        logs["lines"][0],
+        "    scripts/modmain.lua:12 in (main) (Lua) <1-20>"
+    );
+    assert!(logs["lines"][1]
+        .as_str()
+        .unwrap()
+        .contains("Disabling workshop-111"));
+
+    // /api/logs/range：1-based 行号片段与参数校验。
+    let (status, body) =
+        serve.http("GET", "/api/logs/range?shard=Master&start=4&count=2", None);
+    assert_eq!(status, 200, "{body}");
+    let range = json_body(&body);
+    assert_eq!(range["start"], 4);
+    assert_eq!(range["lines"][0], "[00:00:01]: Registering Mods:");
+    assert!(range["lines"][1]
+        .as_str()
+        .unwrap()
+        .contains("Mod: workshop-111"));
+
+    let (status, body) =
+        serve.http("GET", "/api/logs/range?shard=Master&start=999&count=5", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json_body(&body)["lines"], json!([]));
+
+    for path in [
+        "/api/logs/range?shard=Master",
+        "/api/logs/range?shard=Master&start=0&count=2",
+        "/api/logs/range?shard=Master&start=abc&count=2",
+        "/api/logs/range?shard=Master&start=1&count=abc",
+        "/api/logs/range?start=1&count=2",
+        "/api/logs/structured",
+    ] {
+        let (status, body) = serve.http("GET", path, None);
+        assert_eq!(status, 400, "{path}: {body}");
+        assert!(json_body(&body)["error"].is_string(), "{body}");
+    }
+
+    let (status, body) =
+        serve.http("GET", "/api/logs/range?shard=Master&start=1&count=5000", None);
+    assert_eq!(status, 200, "{body}");
+    assert!(json_body(&body)["lines"].as_array().unwrap().len() <= 1000);
+
+    // 实例运行中按解析状态输出；停服后再次覆盖为 stopped。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http("GET", "/api/logs/structured?shard=Master", None);
+    assert_eq!(status, 200, "{body}");
+    let running = json_body(&body);
+    let stages = running["stages"].as_array().unwrap();
+    let boot = stages.iter().find(|item| item["id"] == "boot").unwrap();
+    assert_eq!(boot["status"], "running", "{running}");
+    assert!(
+        stages
+            .iter()
+            .filter(|item| item["id"] != "boot")
+            .all(|item| item["status"] == "pending"),
+        "{running}"
+    );
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http("GET", "/api/logs/structured?shard=Master", None);
+    assert_eq!(status, 200, "{body}");
+    let stopped = json_body(&body);
+    assert!(
+        stopped["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["status"] == "stopped"),
+        "{stopped}"
+    );
+}

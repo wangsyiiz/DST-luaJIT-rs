@@ -57,6 +57,7 @@ import type {
   StartResponse,
   StopRequest,
   StopResponse,
+  StructuredLogsResponse,
   GiveResponse,
   KickResponse,
   SaveModWriteRequest,
@@ -95,6 +96,13 @@ export const api = {
   logs(shard: string, lines = 200, signal?: AbortSignal) {
     return request<LogsResponse>('GET', '/api/logs', {
       query: { shard, lines },
+      signal,
+    })
+  },
+
+  logsStructured(shard: string, signal?: AbortSignal) {
+    return request<StructuredLogsResponse>('GET', '/api/logs/structured', {
+      query: { shard },
       signal,
     })
   },

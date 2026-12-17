@@ -113,6 +113,86 @@ export type LogsResponse = {
   lines: string[]
 }
 
+export type StructuredLogStatus =
+  | 'pending'
+  | 'running'
+  | 'ok'
+  | 'warn'
+  | 'error'
+  | 'skipped'
+  | 'disabled'
+  | 'stopped'
+
+export type StructuredLogKind =
+  | 'phase'
+  | 'mod'
+  | 'modworldgenmain'
+  | 'modmain'
+  | 'modimport'
+  | 'hook'
+  | 'world'
+  | 'error'
+  | 'other'
+
+export type StructuredLogTarget = {
+  workshop: string | null
+  name: string | null
+  path: string | null
+  hook: string | null
+}
+
+export type StructuredLogError = {
+  message: string
+  count: number
+  first_ts: string | null
+  last_ts: string | null
+  first_line: number
+  last_line: number
+  sample_lines: string[]
+}
+
+export type StructuredLogStep = {
+  id: string
+  parent_id: string | null
+  kind: StructuredLogKind
+  title: string
+  target: StructuredLogTarget
+  status: StructuredLogStatus
+  started_at: string | null
+  ended_at: string | null
+  line_range: [number, number]
+  count: number
+  children: StructuredLogStep[]
+  errors: StructuredLogError[]
+}
+
+export type StructuredLogStage = {
+  id: 'boot' | 'mods_index' | 'mods_load' | 'world_load' | 'worldgen' | 'runtime'
+  title: string
+  status: StructuredLogStatus
+  started_at: string | null
+  ended_at: string | null
+  line_range: [number, number]
+  summary: { steps: number; ok: number; warn: number; error: number; lines: number }
+  steps: StructuredLogStep[]
+}
+
+export type StructuredLogsResponse = {
+  cluster?: string | null
+  shard: string
+  path: string
+  file: {
+    size: number
+    mtime: number
+    parsed_offset: number
+    parsed_lines: number
+    has_more: boolean
+    reset: boolean
+  }
+  generated_at: number
+  stages: StructuredLogStage[]
+}
+
 export type ConsoleShard = {
   name: string
   is_master: boolean

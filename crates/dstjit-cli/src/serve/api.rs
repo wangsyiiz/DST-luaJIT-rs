@@ -14,8 +14,8 @@ use crate::serve::process::{self, StartRequest};
 use crate::serve::state::{AppState, Router as StateRouter, Sample};
 use crate::serve::{
     config_api, connect, console, dev, git_config, git_http, install, items, mcp, mod_icons,
-    mod_options, modqueue, mods, mod_updates, players, plugins, save_config, saves, scheduler,
-    static_files, system, tokens, upload,
+    log_struct, mod_options, modqueue, mods, mod_updates, players, plugins, save_config, saves,
+    scheduler, static_files, system, tokens, upload,
 };
 
 pub fn router(mcp_enabled: bool, git_enabled: bool) -> StateRouter {
@@ -30,6 +30,8 @@ pub fn router(mcp_enabled: bool, git_enabled: bool) -> StateRouter {
         .route("/api/server/start", post(start))
         .route("/api/server/stop", post(stop))
         .route("/api/logs", get(logs))
+        .route("/api/logs/structured", get(logs_structured))
+        .route("/api/logs/range", get(logs_range))
         .route("/api/console/shards", get(console_shards))
         .route("/api/console/cmd", post(console_cmd))
         .route("/api/mods", get(list_mods))
@@ -260,6 +262,43 @@ async fn logs(
         .unwrap_or(200)
         .clamp(1, 10_000);
     Ok(Json(console::logs_value(&state, shard, count)?))
+}
+
+async fn logs_structured(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let shard = query
+        .get("shard")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ApiError::bad_request("缺少 shard 参数"))?;
+    Ok(Json(log_struct::structured_value(&state, shard)?))
+}
+
+async fn logs_range(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let shard = query
+        .get("shard")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ApiError::bad_request("缺少 shard 参数"))?;
+    let start = query
+        .get("start")
+        .ok_or_else(|| ApiError::bad_request("缺少 start 参数"))?
+        .parse::<usize>()
+        .map_err(|_| ApiError::bad_request("start 参数无效"))?;
+    if start == 0 {
+        return Err(ApiError::bad_request("start 必须 >= 1"));
+    }
+    let count = match query.get("count") {
+        Some(raw) => raw
+            .parse::<usize>()
+            .map_err(|_| ApiError::bad_request("count 参数无效"))?,
+        None => 200,
+    }
+    .clamp(1, 1000);
+    Ok(Json(log_struct::range_value(&state, shard, start, count)?))
 }
 
 async fn console_shards(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {

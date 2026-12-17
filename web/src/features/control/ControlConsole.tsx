@@ -106,7 +106,6 @@ export function ControlConsole({
   })
   const connectInfo = connect.isSuccess ? (connect.data ?? null) : null
   const [vmSelection, setVmSelection] = useState<Vm | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
   const [confirmStop, setConfirmStop] = useState(false)
   const [saveDialogOpen, setSaveDialogOpen] = useState(false)
   const [saveSearch, setSaveSearch] = useState('')
@@ -193,11 +192,10 @@ export function ControlConsole({
   const start = useMutation({
     mutationFn: (vars: StartVars) => api.start({ vm: vars.vm, shards: vars.shards }),
     onSuccess: async (result) => {
-      setActionError(null)
       toast.success(`已启动 ${result.cluster}（vm=${result.vm}）`)
       await refreshAll()
     },
-    onError: (error) => setActionError(describeError(error)),
+    onError: (error) => toast.error(describeError(error)),
   })
 
   type VmSaveVars = { next: Vm; previous: Vm }
@@ -238,13 +236,12 @@ export function ControlConsole({
         timeout_s: 10,
       }),
     onSuccess: async () => {
-      setActionError(null)
       setConfirmStop(false)
       toast.success('已请求停止实例')
       await refreshAll()
     },
     onError: (error) => {
-      setActionError(describeError(error))
+      toast.error(describeError(error))
       setConfirmStop(false)
     },
   })
@@ -253,11 +250,10 @@ export function ControlConsole({
     mutationFn: (shard: string) =>
       api.stop({ shards: [shard], graceful: true, timeout_s: 10 }),
     onSuccess: async (_result, shard) => {
-      setActionError(null)
       toast.success(`已请求停止 ${shard}`)
       await refreshAll()
     },
-    onError: (error) => setActionError(describeError(error)),
+    onError: (error) => toast.error(describeError(error)),
   })
   const busy = start.isPending || stop.isPending || stopShard.isPending
 
@@ -378,7 +374,6 @@ export function ControlConsole({
       />
 
       <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3 pt-3 pb-0">
-        <ToastOnChange message={actionError} />
         {applyNotice ? (
           <div
             className={

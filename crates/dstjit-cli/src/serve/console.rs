@@ -2,6 +2,7 @@
 
 use std::ffi::CString;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -168,12 +169,114 @@ fn access_writable(path: &Path) -> bool {
 }
 
 pub(crate) fn tail_lines(path: &Path, count: usize) -> Vec<String> {
-    let Ok(text) = fs::read_to_string(path) else {
+    if count == 0 {
+        return Vec::new();
+    }
+    let Ok(mut file) = fs::File::open(path) else {
         return Vec::new();
     };
-    let mut lines: Vec<String> = text.lines().map(ToString::to_string).collect();
+    let Ok(len) = file.metadata().map(|meta| meta.len()) else {
+        return Vec::new();
+    };
+    if len == 0 {
+        return Vec::new();
+    }
+    const CHUNK: u64 = 64 * 1024;
+    let mut pos = len;
+    let mut buf: Vec<u8> = Vec::new();
+    while pos > 0 {
+        let read_len = CHUNK.min(pos);
+        pos -= read_len;
+        let mut chunk = vec![0u8; read_len as usize];
+        if file.seek(SeekFrom::Start(pos)).is_err() || file.read_exact(&mut chunk).is_err() {
+            return Vec::new();
+        }
+        chunk.extend_from_slice(&buf);
+        buf = chunk;
+        let ends_with_newline = buf.last() == Some(&b'\n');
+        let line_count =
+            buf.iter().filter(|&&b| b == b'\n').count() + usize::from(!ends_with_newline);
+        if line_count > count {
+            break;
+        }
+    }
+    let mut parts: Vec<&[u8]> = buf.split(|&b| b == b'\n').collect();
+    if buf.ends_with(b"\n") {
+        parts.pop();
+    }
+    let mut lines: Vec<String> = parts
+        .into_iter()
+        .map(|part| {
+            let part = part.strip_suffix(b"\r").unwrap_or(part);
+            String::from_utf8_lossy(part).into_owned()
+        })
+        .collect();
     if lines.len() > count {
         lines.drain(..lines.len() - count);
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_file(label: &str, content: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "dstjit-tail-{label}-{}-{stamp}.log",
+            std::process::id()
+        ));
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[test]
+    fn tail_lines_returns_last_n_lines() {
+        let path = temp_file("basic", "a\nb\nc\nd\n");
+        assert_eq!(tail_lines(&path, 2), vec!["c", "d"]);
+        assert_eq!(tail_lines(&path, 4), vec!["a", "b", "c", "d"]);
+        assert_eq!(tail_lines(&path, 99), vec!["a", "b", "c", "d"]);
+        assert!(tail_lines(&path, 0).is_empty());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tail_lines_handles_crlf_unterminated_missing_and_large_files() {
+        let crlf = temp_file("crlf", "a\r\nb\r\nc\r\n");
+        assert_eq!(tail_lines(&crlf, 2), vec!["b", "c"]);
+        let _ = fs::remove_file(&crlf);
+
+        let unterminated = temp_file("unterminated", "a\nb\nc");
+        assert_eq!(tail_lines(&unterminated, 2), vec!["b", "c"]);
+        let _ = fs::remove_file(&unterminated);
+
+        let missing = std::env::temp_dir().join("dstjit-tail-does-not-exist.log");
+        assert!(tail_lines(&missing, 10).is_empty());
+
+        // 超过单个读取块（64KB），确保从文件尾向前 seek 的结果正确。
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let large = std::env::temp_dir().join(format!(
+            "dstjit-tail-large-{}-{stamp}.log",
+            std::process::id()
+        ));
+        let mut file = fs::File::create(&large).unwrap();
+        for index in 0..3000 {
+            writeln!(file, "line-{index:04}-{}", "x".repeat(40)).unwrap();
+        }
+        drop(file);
+        let tail = tail_lines(&large, 3);
+        assert_eq!(tail.len(), 3);
+        assert!(tail[0].starts_with("line-2997-"));
+        assert!(tail[2].starts_with("line-2999-"));
+        let _ = fs::remove_file(&large);
+    }
 }
