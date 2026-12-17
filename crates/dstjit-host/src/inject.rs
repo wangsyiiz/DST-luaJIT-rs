@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use dstjit_common::GameLuaType;
 use dstjit_compat::io_hijack::{RedirectOutcome, redirect_scripts_zip};
-use dstjit_compat::io_redirect::{LuaRedirectApi, RelocationTable};
+use dstjit_compat::io_redirect::{LuaModGuardApi, LuaRedirectApi, RelocationTable};
 
 use crate::config::{self, Config};
 use crate::crash::{Sentinel, SentinelState};
@@ -306,8 +306,8 @@ pub fn inject_once() -> bool {
     // 4c. 可选：host 侧每帧耗时打点（DSTJIT_TICK_PROBE=1，默认关闭）。
     crate::tick_probe::install_if_enabled(&exe.path, config, jit_live, check.ok);
 
-    // 7. 可选层：require / kleiloadlua 文件名重定向钩子（失败只 WARN）。
-    maybe_install_io_hooks(&exe.path, config, check.ok);
+    // 7. 可选层：require / kleiloadlua 文件名重定向钩子 + 加密模组 PROTO_NOJIT（失败只 WARN）。
+    maybe_install_io_hooks(&exe.path, config, check.ok, jit_live);
 
     // 无论自检成败，启动钩子（chdir）都已经装上，所以照常写 armed；
     // 正常退出由 atexit 清掉（步骤 7），异常退出则下一轮只跳一次。
@@ -453,9 +453,17 @@ fn redirect_log_line(
     }
 }
 
-/// S3：配置了 `relocations` 时，钩 `require`/`kleiloadlua` 的 C 函数体入口。
-fn maybe_install_io_hooks(exe: &std::path::Path, config: &Config, verify_ok: bool) {
-    if config.relocations.is_empty() {
+/// S3：配置了 `relocations` 时，钩 `require`/`kleiloadlua` 的 C 函数体入口；
+/// JIT 模式下还会在 `kleiloadlua` 返回后给加密模组 chunk 关 JIT。
+fn maybe_install_io_hooks(exe: &std::path::Path, config: &Config, verify_ok: bool, jit_live: bool) {
+    let need_relocations = !config.relocations.is_empty();
+    let guard_api = if jit_live {
+        resolve_mod_guard_api()
+    } else {
+        None
+    };
+    let need_mod_guard = guard_api.is_some();
+    if !need_relocations && !need_mod_guard {
         return;
     }
     if !verify_ok {
@@ -496,16 +504,20 @@ fn maybe_install_io_hooks(exe: &std::path::Path, config: &Config, verify_ok: boo
         );
         return;
     };
-    let require_target = match dstjit_sig::locate_hotfix_entry(exe, &db, dstjit_sig::REQUIRE_CFUNC)
-        .ok()
-        .and_then(|rva| base.checked_add(rva))
-        .and_then(|addr| usize::try_from(addr).ok())
-    {
-        Some(target) => target,
-        None => {
-            logging::append_line("WARN", "io: require hook skipped: locate failed");
-            return;
+    let require_target = if need_relocations {
+        match dstjit_sig::locate_hotfix_entry(exe, &db, dstjit_sig::REQUIRE_CFUNC)
+            .ok()
+            .and_then(|rva| base.checked_add(rva))
+            .and_then(|addr| usize::try_from(addr).ok())
+        {
+            Some(target) => Some(target),
+            None => {
+                logging::append_line("WARN", "io: require hook skipped: locate failed");
+                None
+            }
         }
+    } else {
+        None
     };
     let kleiloadlua_target =
         match dstjit_sig::locate_hotfix_entry(exe, &db, dstjit_sig::KLEILOADLUA_CFUNC) {
@@ -528,15 +540,19 @@ fn maybe_install_io_hooks(exe: &std::path::Path, config: &Config, verify_ok: boo
             .map(|(from, to)| (from.clone(), to.clone())),
     );
     let ctx: &'static IoHookContext = Box::leak(Box::new(IoHookContext::new(api, table)));
+    if let Some(guard_api) = guard_api {
+        ctx.enable_mod_guard(guard_api);
+        logging::append_line("INFO", "modguard: encrypted-mod PROTO_NOJIT enabled");
+    }
     let report = io_hooks::install(
         ctx,
         InstallTargets {
-            require: Some(require_target),
+            require: require_target,
             kleiloadlua: kleiloadlua_target,
         },
     );
 
-    if let Some(result) = report.require {
+    if let (Some(require_target), Some(result)) = (require_target, report.require) {
         match result {
             Ok(_) => logging::append_line(
                 "INFO",
@@ -589,6 +605,27 @@ fn resolve_redirect_api(base: u64, db: &dstjit_sig::SignatureDb) -> Option<LuaRe
                 db,
                 "lua_replace",
             )?)
+        },
+    })
+}
+
+/// 解析加密模组 `PROTO_NOJIT` 所需的 `lua_type` / `luaJIT_setmode`。
+///
+/// 两者都直接取 LuaJIT 导出地址（`dstjit_vm::resolve_api`）；`luaJIT_setmode`
+/// 不是 `lua_` 前缀的引擎符号，由 VM 在加载库时额外收进符号表。
+fn resolve_mod_guard_api() -> Option<LuaModGuardApi> {
+    let lua_type = dstjit_vm::resolve_api("lua_type")?;
+    let lua_jit_setmode = dstjit_vm::resolve_api("luaJIT_setmode")?;
+    Some(LuaModGuardApi {
+        lua_type: unsafe {
+            std::mem::transmute::<usize, unsafe extern "C" fn(*mut c_void, c_int) -> c_int>(
+                lua_type,
+            )
+        },
+        lua_jit_setmode: unsafe {
+            std::mem::transmute::<usize, unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int>(
+                lua_jit_setmode,
+            )
         },
     })
 }

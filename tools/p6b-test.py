@@ -18,6 +18,8 @@ Cases:
   8  main chunk keeps the global 'arg', never an implicit local
   9  proto metadata: numparams stays the fixed parameter count (P1a bridge)
  10  JIT: hot vararg calls and loops keep the same results
+ 11  Lua 5.1 debug surface parity for builtin library functions
+     (debug.getinfo/string.dump/tostring/short_src/tailcall/getlocal)
 """
 import ctypes
 import os
@@ -351,6 +353,63 @@ def main():
     check("10b JIT loop inside vararg function",
           r_jit2.get("status") == 0 and r_jit2.get("value") == "250000,2",
           "patch=%r" % (r_jit2.get("value", r_jit2.get("error")),))
+
+    # 11) Lua 5.1 debug-surface parity: LuaJIT implements some library
+    # functions (string.len etc.) as Lua protos with firstline == ~0.
+    # PUC 5.1 presents them as C functions; DaxSg/Hercules obfuscated mods
+    # check this (and string.dump on them) and otherwise take a trap path.
+    cmp_case(our, puc, "11a getinfo builtin lib fn looks like C",
+             "local i=debug.getinfo(string.len,'S'); "
+             "return table.concat({i.what,i.source,i.short_src,"
+             "tostring(i.linedefined),tostring(i.lastlinedefined)},',')",
+             "C,=[C],[C],-1,-1")
+    r_stock = stock.eval("return debug.getinfo(string.len,'S').what")
+    check("11b stock LuaJIT control: builtin lib fn is Lua",
+          r_stock.get("status") == 0 and r_stock.get("value") != "C",
+          "stock what=%r" % (r_stock.get("value"),))
+    cmp_case(our, puc, "11c string.dump rejects builtin lib fn",
+             "local ok,e=pcall(string.dump,string.len); "
+             "return tostring(ok)..','..tostring(e)",
+             "false,unable to dump given function")
+    r_stock = stock.eval(
+        "local ok,e=pcall(string.dump,string.len); "
+        "return tostring(ok)..','..type(e)")
+    check("11d stock LuaJIT control: string.dump succeeds on builtin",
+          r_stock.get("status") == 0 and r_stock.get("value") == "true,string",
+          "stock=%r" % (r_stock.get("value"),))
+    cmp_case(our, puc, "11e getinfo 'u' has only nups (Lua 5.1)",
+             "local i=debug.getinfo(print,'u'); local ks={} "
+             "for k in pairs(i) do ks[#ks+1]=k end table.sort(ks) "
+             "return table.concat(ks,',')",
+             "nups")
+    cmp_case(our, puc, "11f tostring(function) uses pointer form",
+             "local s=tostring(print); "
+             "return (s:match('^function: 0x%x+$') and 'fnptr') or s",
+             "fnptr")
+    cmp_case(our, puc, "11g short_src PUC truncation",
+             "local f=assert(loadstring("
+             "'return debug.getinfo(1,\"S\").short_src',"
+             "'../mods/workshop-1991746508/modworldgenmain.lua')); "
+             "return f()",
+             '[string "../mods/workshop-1991746508/modworldgenmain..."]')
+    cmp_case(our, puc, "11h main chunk linedefined/lastlinedefined=0",
+             "local i=debug.getinfo(1,'S'); "
+             "return table.concat({i.what,tostring(i.linedefined),"
+             "tostring(i.lastlinedefined)},',')",
+             "main,0,0")
+    cmp_case(our, puc, "11i tailcall frame has no name",
+             "local function J() local i=debug.getinfo(1,'n'); "
+             "return tostring(i.name)..','..tostring(i.namewhat) end; "
+             "local function caller() return J() end; return caller()",
+             "nil,")
+    cmp_case(our, puc, "11j getlocal C-frame extra slot in call hook",
+             "local seen='none'; local function hook() "
+             "local n,v=debug.getlocal(2,2); "
+             "if n then seen=tostring(n)..','..type(v) end; "
+             "debug.sethook() end; debug.sethook(hook,'c'); "
+             "local f=loadstring('return 1'); debug.sethook(); "
+             "return tostring(seen)",
+             "(*temporary),table")
 
     failed = [n for n, ok, _ in results if not ok]
     print("SUMMARY passed=%d failed=%d" % (len(results) - len(failed),

@@ -23,7 +23,7 @@ pub use seams::{
 pub use state::VmKind;
 pub use state_create::{
     CloseStateForCurrentVm, CreateStateForCurrentVm, ExecErrorSlotStatus, LuaAlloc, LuaState,
-    VmConfig, VmInitOutcome, close_state, create_state_for_current_vm, current_kind,
-    fallback_reason, force_game, gettop, init, publish_execution_error_storage, read_version,
-    resolve_api, set_native_lua_close, vm_fingerprint,
+    OpenLibsForCurrentVm, VmConfig, VmInitOutcome, close_state, create_state_for_current_vm,
+    current_kind, fallback_reason, force_game, gettop, init, publish_execution_error_storage,
+    read_version, resolve_api, set_native_lua_close, vm_fingerprint,
 };

@@ -66,7 +66,8 @@ if [ -n "$PATCHES" ]; then
       p3)  PATCHFILES+=("$ROOT/patches/p3-reject-lj-bytecode.patch") ;;
       p4)  PATCHFILES+=("$ROOT/patches/p4-raise-upvalue-limit.patch") ;;
       p6a) PATCHFILES+=("$ROOT/patches/p6a-load-eof-retry.patch"
-                        "$ROOT/patches/p6a-lua51-compat-vararg.patch") ;;
+                        "$ROOT/patches/p6a-lua51-compat-vararg.patch"
+                        "$ROOT/patches/p6a-lua51-debug-compat.patch") ;;
       *)   echo "unsupported patch: $pn" >&2; exit 2 ;;
     esac
   done

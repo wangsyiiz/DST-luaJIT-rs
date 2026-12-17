@@ -38,6 +38,7 @@ const LUA_GLOBALSINDEX: c_int = -10002;
 const REQUIRED_SYMBOLS: &[&str] = &[
     "lua_newstate",
     "luaL_newstate",
+    "luaL_loadbuffer",
     "luaL_openlibs",
     "lua_close",
     "lua_gettop",
@@ -46,6 +47,126 @@ const REQUIRED_SYMBOLS: &[&str] = &[
     "lua_tolstring",
     "lua_pcall",
 ];
+
+/// 在打开标准库后把 LuaJIT 专属表面从共享全局/包表里拿掉，让 DST 与 mod
+/// 看到的运行时和 PUC Lua 5.1 一致（参考 DontStarveLuaJIT2 `luajit_surface.lua`）。
+/// 只保留 `bit`（DST 引擎会用到）。`jit` 表通过 LuaJIT C API 直接控制，不需要
+/// 在 Lua 里保留引用。
+const COMPAT_SURFACE_LUA: &str = r#"
+local G = _G
+local pkg = package
+local function clear_map(map, names)
+  if type(map) ~= "table" then return end
+  for i = 1, #names do rawset(map, names[i], nil) end
+end
+local names = {
+  "jit", "jit.opt", "jit.util", "jit.profile",
+  "ffi", "table.new", "table.clear", "table.clone",
+  "string.buffer", "memprof",
+}
+if type(pkg) == "table" then
+  -- DST's PUC Lua is built with an empty LUA_CPATH_DEFAULT; LuaJIT ships a
+  -- default "./?.so;..." cpath which is both a fingerprint and a way to
+  -- reload C modules. Match PUC.
+  rawset(pkg, "cpath", "")
+  clear_map(pkg.loaded, names)
+  clear_map(pkg.preload, names)
+  if type(debug) == "table" and type(debug.getregistry) == "function" then
+    local ok, reg = pcall(debug.getregistry)
+    if ok and type(reg) == "table" then
+      clear_map(rawget(reg, "_LOADED"), names)
+      clear_map(rawget(reg, "_PRELOAD"), names)
+    end
+  end
+  local real_loadlib = rawget(pkg, "loadlib")
+  if type(real_loadlib) == "function" then
+    rawset(pkg, "loadlib", function(path, init)
+      if type(init) == "string" and (
+        init == "luaopen_ffi" or init == "luaopen_bit" or init == "luaopen_jit"
+        or init == "luaopen_memprof" or init == "luaopen_string_buffer"
+        or init == "luaopen_string" or init == "luaopen_table" or init == "luaopen_debug"
+        or init:sub(1, 12) == "luaopen_jit_"
+      ) then
+        return nil, "module 'LuaJIT extension' not found"
+      end
+      return real_loadlib(path, init)
+    end)
+  end
+end
+if type(G.debug) == "table" then
+  rawset(G.debug, "upvalueid", nil)
+  rawset(G.debug, "upvaluejoin", nil)
+end
+if type(G.table) == "table" then
+  rawset(G.table, "new", nil)
+  rawset(G.table, "clear", nil)
+  rawset(G.table, "clone", nil)
+end
+if type(G.string) == "table" then
+  rawset(G.string, "buffer", nil)
+end
+rawset(G, "jit", nil)
+return true
+"#;
+
+type LuaLLoadBuffer =
+    unsafe extern "C" fn(LuaState, *const c_char, usize, *const c_char) -> c_int;
+type LuaPcallFn = unsafe extern "C" fn(LuaState, c_int, c_int, c_int) -> c_int;
+
+/// 构造态 scrub 需要的最小 API 子集（Copy，可在释放 runtime 锁后调用）。
+#[derive(Clone, Copy)]
+struct SurfaceApi {
+    loadbuffer: LuaLLoadBuffer,
+    pcall: LuaPcallFn,
+    gettop: unsafe extern "C" fn(LuaState) -> c_int,
+    settop: unsafe extern "C" fn(LuaState, c_int),
+    tolstring: unsafe extern "C" fn(LuaState, c_int, *mut usize) -> *const c_char,
+}
+
+fn fn_at<T: Copy>(symbols: &HashMap<String, usize>, name: &str) -> Option<T> {
+    let addr = *symbols.get(name)?;
+    if addr == 0 {
+        return None;
+    }
+    Some(unsafe { std::mem::transmute_copy::<usize, T>(&addr) })
+}
+
+unsafe fn scrub_surface(state: LuaState, api: &SurfaceApi) -> Result<(), String> {
+    let top = unsafe { (api.gettop)(state) };
+    let chunk = COMPAT_SURFACE_LUA.as_bytes();
+    let name = c"=dstjit.lua51compat";
+    let status = unsafe {
+        (api.loadbuffer)(
+            state,
+            chunk.as_ptr().cast::<c_char>(),
+            chunk.len(),
+            name.as_ptr(),
+        )
+    };
+    if status != 0 {
+        let err = unsafe { take_error(state, api) };
+        unsafe { (api.settop)(state, top) };
+        return Err(format!("compile failed: {err}"));
+    }
+    let status = unsafe { (api.pcall)(state, 0, 0, 0) };
+    if status != 0 {
+        let err = unsafe { take_error(state, api) };
+        unsafe { (api.settop)(state, top) };
+        return Err(format!("exec failed: {err}"));
+    }
+    unsafe { (api.settop)(state, top) };
+    Ok(())
+}
+
+unsafe fn take_error(state: LuaState, api: &SurfaceApi) -> String {
+    let mut len = 0usize;
+    let ptr = unsafe { (api.tolstring)(state, -1, &mut len) };
+    if ptr.is_null() {
+        return "<non-string error>".into();
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+    String::from_utf8_lossy(bytes).into_owned()
+}
 
 /// 启动时的 VM 选择输入。
 #[derive(Debug, Clone)]
@@ -135,6 +256,16 @@ impl JitApi {
                 symbols.insert(name.clone(), ptr);
             }
         }
+        // 非 `lua_` 前缀、但宿主需要直调的 LuaJIT 导出：
+        // - luaJIT_setmode：给加密模组 chunk 设 PROTO_NOJIT；
+        // - lua_type：确认返回值是函数（可由 api_names 带入，这里兜底）。
+        for extra in ["luaJIT_setmode", "lua_type"] {
+            if !symbols.contains_key(extra)
+                && let Some(ptr) = symbol_addr(&library, extra)
+            {
+                symbols.insert(extra.to_string(), ptr);
+            }
+        }
 
         let addr = |name: &str| -> Result<usize, String> {
             symbols
@@ -188,7 +319,28 @@ impl JitApi {
             return Err("luaL_newstate returned NULL".into());
         }
         unsafe { (self.luaL_openlibs)(state) };
+        if let Err(e) = self.scrub_surface(state) {
+            unsafe { (self.lua_close)(state) };
+            return Err(format!("lua51 compat surface: {e}"));
+        }
         Ok(state)
+    }
+
+    fn surface_api(&self) -> Option<SurfaceApi> {
+        Some(SurfaceApi {
+            loadbuffer: fn_at(&self.symbols, "luaL_loadbuffer")?,
+            pcall: fn_at(&self.symbols, "lua_pcall")?,
+            gettop: self.lua_gettop,
+            settop: self.lua_settop,
+            tolstring: self.lua_tolstring,
+        })
+    }
+
+    fn scrub_surface(&self, state: LuaState) -> Result<(), String> {
+        let api = self
+            .surface_api()
+            .ok_or_else(|| "luaL_loadbuffer/lua_pcall symbols missing".to_string())?;
+        unsafe { scrub_surface(state, &api) }
     }
 
     fn fingerprint(&self) -> usize {
@@ -544,6 +696,43 @@ pub unsafe extern "C" fn CreateStateForCurrentVm(
     unsafe { create_state_for_current_vm(alloc, ud) }
 }
 
+/// 引擎侧 `luaL_openlibs` 的替换入口（JIT 模式）：先走 LuaJIT 的
+/// `luaL_openlibs`，再把 LuaJIT 专属表面从共享全局/包表里拿掉。
+///
+/// 引擎可能在 `lua_newstate` 之后自己再调一次 `luaL_openlibs`，这一步会
+/// 重新注册 `jit`；只做 state 创建时的 scrub 会被它撤销，所以这里必须再
+/// scrub 一次（幂等）。
+///
+/// # Safety
+/// `state` 必须是本进程里一个仍存活的 `lua_State*`。
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn OpenLibsForCurrentVm(state: LuaState) {
+    if state.is_null() {
+        return;
+    }
+    let (openlibs, surface) = {
+        let rt = lock_runtime();
+        match rt.jit.as_ref() {
+            Some(api) => (Some(api.luaL_openlibs), api.surface_api()),
+            None => (None, None),
+        }
+    };
+    let Some(openlibs) = openlibs else {
+        log::error!("vm: luaL_openlibs hook called without JIT api; ignored");
+        return;
+    };
+    unsafe { openlibs(state) };
+    match surface {
+        Some(api) => {
+            if let Err(e) = unsafe { scrub_surface(state, &api) } {
+                log::error!("vm: lua51 compat surface after openlibs failed: {e}");
+            }
+        }
+        None => log::error!("vm: lua51 compat surface API missing after openlibs"),
+    }
+}
+
 /// 装上 P1b 桥后，`lua_close` 统一走这里：先清 P1a 源码/私有 PUC state，
 /// 再调对应的真正 `lua_close`。
 ///
@@ -851,6 +1040,124 @@ mod tests {
         eprintln!("JIT logs: {captured:?}");
         assert!(captured.iter().any(|line| line.contains("mode=jit")));
         unsafe { close_state(state) };
+    }
+
+    #[test]
+    fn compat_surface_hides_luajit_extensions() {
+        let _guard = test_lock();
+        init_log_capture();
+        let Some((lib, _db)) = artifacts() else {
+            eprintln!("skip: artifacts/libluajit-p1a.so missing");
+            return;
+        };
+        let outcome = init(VmConfig {
+            lua_vm_type: VmKind::Jit,
+            disable_jit_when_server: false,
+            libluajit_path: lib,
+            api_names: Vec::new(),
+        });
+        assert_eq!(outcome.kind, VmKind::Jit, "{outcome:?}");
+        let state = unsafe { create_state_for_current_vm(None, std::ptr::null_mut()) };
+        assert!(!state.is_null());
+
+        let probe = r#"
+local G = _G
+local res = {}
+local okjit = pcall(require, "jit")
+res[#res+1] = tostring(rawget(G, "jit"))
+res[#res+1] = tostring(okjit)
+res[#res+1] = tostring(pcall(require, "jit.opt"))
+res[#res+1] = tostring(pcall(require, "ffi"))
+res[#res+1] = tostring(rawget(G.debug, "upvalueid"))
+res[#res+1] = tostring(rawget(G.debug, "upvaluejoin"))
+res[#res+1] = tostring(rawget(G.table, "new"))
+res[#res+1] = tostring(rawget(G.string, "buffer"))
+res[#res+1] = tostring(rawget(G, "bit") ~= nil)
+return table.concat(res, "|")
+"#;
+        let read = |state: LuaState| unsafe { eval_state_string(state, probe) }.expect("probe");
+        let first = read(state);
+        assert_eq!(
+            first, "nil|false|false|false|nil|nil|nil|nil|true",
+            "initial jit surface must be scrubbed: {first}"
+        );
+
+        // Simulate the engine calling luaL_openlibs after state creation.
+        unsafe { OpenLibsForCurrentVm(state) };
+        let second = read(state);
+        assert_eq!(
+            second, first,
+            "luaL_openlibs hook must not restore LuaJIT-only surface"
+        );
+
+        unsafe { close_state(state) };
+    }
+
+    /// Test helper: compile/run a chunk on `state` and return the top string.
+    unsafe fn eval_state_string(state: LuaState, code: &str) -> Result<String, String> {
+        let loadbuffer: LuaLLoadBuffer = unsafe {
+            std::mem::transmute(
+                resolve_api("luaL_loadbuffer").ok_or_else(|| "luaL_loadbuffer missing".to_string())?,
+            )
+        };
+        let pcall: LuaPcallFn = unsafe {
+            std::mem::transmute(resolve_api("lua_pcall").ok_or_else(|| "lua_pcall missing".to_string())?)
+        };
+        let gettop: unsafe extern "C" fn(LuaState) -> c_int = unsafe {
+            std::mem::transmute(resolve_api("lua_gettop").ok_or_else(|| "lua_gettop missing".to_string())?)
+        };
+        let settop: unsafe extern "C" fn(LuaState, c_int) = unsafe {
+            std::mem::transmute(resolve_api("lua_settop").ok_or_else(|| "lua_settop missing".to_string())?)
+        };
+        let tolstring: unsafe extern "C" fn(LuaState, c_int, *mut usize) -> *const c_char = unsafe {
+            std::mem::transmute(
+                resolve_api("lua_tolstring").ok_or_else(|| "lua_tolstring missing".to_string())?,
+            )
+        };
+        let top = unsafe { gettop(state) };
+        let status = unsafe {
+            loadbuffer(
+                state,
+                code.as_ptr().cast::<c_char>(),
+                code.len(),
+                c"=compat-test".as_ptr(),
+            )
+        };
+        if status != 0 {
+            let mut len = 0usize;
+            let ptr = unsafe { tolstring(state, -1, &mut len) };
+            let msg = if ptr.is_null() {
+                "<error>".into()
+            } else {
+                String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) })
+                    .into_owned()
+            };
+            unsafe { settop(state, top) };
+            return Err(msg);
+        }
+        let status = unsafe { pcall(state, 0, 1, 0) };
+        if status != 0 {
+            let mut len = 0usize;
+            let ptr = unsafe { tolstring(state, -1, &mut len) };
+            let msg = if ptr.is_null() {
+                "<error>".into()
+            } else {
+                String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) })
+                    .into_owned()
+            };
+            unsafe { settop(state, top) };
+            return Err(msg);
+        }
+        let mut len = 0usize;
+        let ptr = unsafe { tolstring(state, -1, &mut len) };
+        let out = if ptr.is_null() {
+            String::new()
+        } else {
+            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) })
+                .into_owned()
+        };
+        unsafe { settop(state, top) };
+        Ok(out)
     }
 
     #[test]

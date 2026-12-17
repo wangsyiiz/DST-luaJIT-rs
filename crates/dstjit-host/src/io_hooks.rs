@@ -4,12 +4,45 @@
 //! `replace` 改写 → 经 trampoline 调原生。装钩失败只返回 `Err`，由调用方
 //! WARN，绝不并入 `ReplaceApis` 的全量回滚。
 
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use dstjit_compat::io_redirect::{LuaRedirectApi, RelocationTable, redirect_first_arg};
+use dstjit_compat::io_redirect::{
+    LUA_TFUNCTION, LUAJIT_MODE_OFF_ALLFUNC, LuaModGuardApi, LuaRedirectApi, RelocationTable,
+    effective_first_arg_name, redirect_first_arg,
+};
+use dstjit_compat::modguard::EncryptedMods;
+
+/// 加密模组判定 + 加载后 PROTO_NOJIT。
+struct ModGuard {
+    api: LuaModGuardApi,
+    mods: EncryptedMods,
+    logged: Mutex<HashSet<String>>,
+}
+
+impl ModGuard {
+    fn should_nojit(&self, filename: &str) -> bool {
+        if !self.mods.is_encrypted_filename(filename) {
+            return false;
+        }
+        if std::env::var_os("DSTJIT_LOG_PATH").is_some()
+            && let Some((name, _)) = dstjit_compat::modguard::mod_parts(filename)
+        {
+            let mut logged = self.logged.lock().unwrap_or_else(|e| e.into_inner());
+            if logged.insert(name.clone()) {
+                crate::logging::append_line(
+                    "INFO",
+                    &format!("modguard: encrypted mod={name} -> PROTO_NOJIT"),
+                );
+            }
+        }
+        true
+    }
+}
 
 /// 两条钩子共享的上下文（API 指针 + 重定向表 + 各自的 trampoline）。
 pub struct IoHookContext {
@@ -17,6 +50,7 @@ pub struct IoHookContext {
     relocations: RwLock<Arc<RelocationTable>>,
     require_trampoline: AtomicUsize,
     kleiloadlua_trampoline: AtomicUsize,
+    mod_guard: OnceLock<ModGuard>,
 }
 
 impl IoHookContext {
@@ -26,7 +60,34 @@ impl IoHookContext {
             relocations: RwLock::new(Arc::new(relocations)),
             require_trampoline: AtomicUsize::new(0),
             kleiloadlua_trampoline: AtomicUsize::new(0),
+            mod_guard: OnceLock::new(),
         }
+    }
+
+    /// 启用加密模组 `PROTO_NOJIT` 策略（启动时一次）。
+    pub fn enable_mod_guard(&self, api: LuaModGuardApi) -> bool {
+        self.set_mod_guard(ModGuard {
+            api,
+            mods: EncryptedMods::new(),
+            logged: Mutex::new(HashSet::new()),
+        })
+    }
+
+    /// 测试用：模组路径以 `base` 为基准解析（生产用 cwd）。
+    pub fn enable_mod_guard_with_base(
+        &self,
+        api: LuaModGuardApi,
+        base: std::path::PathBuf,
+    ) -> bool {
+        self.set_mod_guard(ModGuard {
+            api,
+            mods: EncryptedMods::with_base(base),
+            logged: Mutex::new(HashSet::new()),
+        })
+    }
+
+    fn set_mod_guard(&self, guard: ModGuard) -> bool {
+        self.mod_guard.set(guard).is_ok()
     }
 
     /// 运行期替换重定向表（启动时一次；测试里用于切换场景）。
@@ -46,6 +107,10 @@ impl IoHookContext {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    fn mod_guard(&self) -> Option<&ModGuard> {
+        self.mod_guard.get()
     }
 }
 
@@ -118,7 +183,8 @@ pub unsafe extern "C" fn require_replacement(l: *mut core::ffi::c_void) -> i32 {
     unsafe { redirect(l, true) }
 }
 
-/// `kleiloadlua` 的 C 函数体替换（同一策略）。
+/// `kleiloadlua` 的 C 函数体替换：先按重定向表改写第 1 参，调原函数；
+/// 若返回的是加密模组的 chunk，再对该函数关 JIT（`PROTO_NOJIT`）。
 ///
 /// # Safety
 /// 由 5 字节钩子调用，`l` 是当前 `lua_State*`。
@@ -147,5 +213,24 @@ unsafe fn redirect(l: *mut core::ffi::c_void, is_require: bool) -> i32 {
         }
     }
     let table = ctx.table();
-    unsafe { redirect_first_arg(l, &ctx.api, &table, addr) }
+    if is_require {
+        return unsafe { redirect_first_arg(l, &ctx.api, &table, addr) };
+    }
+
+    let filename = unsafe { effective_first_arg_name(l, &ctx.api, &table) };
+    let f: unsafe extern "C" fn(*mut core::ffi::c_void) -> i32 =
+        unsafe { std::mem::transmute(addr) };
+    let nres = unsafe { f(l) };
+    if nres >= 1
+        && let (Some(guard), Some(filename)) = (ctx.mod_guard(), filename.as_deref())
+        && guard.should_nojit(filename)
+    {
+        let idx = -nres;
+        if unsafe { (guard.api.lua_type)(l, idx) } == LUA_TFUNCTION {
+            unsafe {
+                (guard.api.lua_jit_setmode)(l, idx, LUAJIT_MODE_OFF_ALLFUNC);
+            }
+        }
+    }
+    nres
 }

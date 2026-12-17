@@ -9,6 +9,12 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 /// 不透明 `lua_State*`。
 pub type LuaState = c_void;
 
+/// `LUA_TFUNCTION`（Lua 5.1 / LuaJIT 一致）。
+pub const LUA_TFUNCTION: c_int = 6;
+/// `LUAJIT_MODE_OFF | LUAJIT_MODE_ALLFUNC`：对函数及其子原型关闭 JIT
+///（对应 `jit.off(fn, true)`，PROTO_NOJIT）。
+pub const LUAJIT_MODE_OFF_ALLFUNC: c_int = 0x0000 | 3;
+
 /// 替换体需要的三个 Lua C API（运行期从签名库地址解析）。
 #[derive(Clone, Copy)]
 pub struct LuaRedirectApi {
@@ -18,6 +24,15 @@ pub struct LuaRedirectApi {
     pub pushstring: unsafe extern "C" fn(*mut LuaState, *const c_char) -> *const c_char,
     /// `int lua_replace(lua_State *L, int idx)`
     pub replace: unsafe extern "C" fn(*mut LuaState, c_int) -> c_int,
+}
+
+/// 加密模组 `PROTO_NOJIT` 需要的额外 Lua/LuaJIT API。
+#[derive(Clone, Copy)]
+pub struct LuaModGuardApi {
+    /// `int lua_type(lua_State *L, int idx)`
+    pub lua_type: unsafe extern "C" fn(*mut LuaState, c_int) -> c_int,
+    /// `int luaJIT_setmode(lua_State *L, int idx, int mode)`
+    pub lua_jit_setmode: unsafe extern "C" fn(*mut LuaState, c_int, c_int) -> c_int,
 }
 
 /// `<原文件名> → <新文件名>`，**一层替换，不递归**。
@@ -52,6 +67,44 @@ impl RelocationTable {
     pub fn rewrite(&self, name: &str) -> Option<&str> {
         self.map.get(name).map(String::as_str)
     }
+}
+
+/// 读取第 1 个实参名（若命中重定向表则先就地改写并返回改写后的名字）。
+///
+/// 与 [`redirect_first_arg`] 使用同一套一层改写规则；区别是调用方还需要
+/// 知道生效后的文件名（`kleiloadlua` 的加密模组判定）。表为空时只读不改。
+///
+/// # Safety
+/// `l` 必须是当前有效的 `lua_State*`；`api` 的指针必须属于同一 Lua 实现。
+pub unsafe fn effective_first_arg_name(
+    l: *mut LuaState,
+    api: &LuaRedirectApi,
+    table: &RelocationTable,
+) -> Option<String> {
+    if l.is_null() {
+        return None;
+    }
+    // SAFETY: 由调用方保证 l 有效。
+    let name_ptr = unsafe { (api.tolstring)(l, 1, std::ptr::null_mut()) };
+    if name_ptr.is_null() {
+        return None;
+    }
+    // SAFETY: lua_tolstring 返回 NUL 结尾字符串，只要 l 有效。
+    let original = unsafe { CStr::from_ptr(name_ptr) }
+        .to_string_lossy()
+        .into_owned();
+    if !table.is_empty()
+        && let Some(new_name) = table.rewrite(&original)
+        && let Ok(new_c) = CString::new(new_name)
+    {
+        // SAFETY: pushstring 复制字符串；replace 用栈顶替换第 1 参并弹栈。
+        unsafe {
+            (api.pushstring)(l, new_c.as_ptr());
+            (api.replace)(l, 1);
+        }
+        return Some(new_name.to_string());
+    }
+    Some(original)
 }
 
 /// 若第 1 参是字符串且命中重定向表，则 `lua_pushstring` + `lua_replace(L,1)`

@@ -8,5 +8,6 @@
 pub mod authz;
 pub mod io_hijack;
 pub mod io_redirect;
+pub mod modguard;
 pub mod puc51_dump;
 pub mod reader;

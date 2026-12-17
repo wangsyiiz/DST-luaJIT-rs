@@ -340,6 +340,8 @@ impl LuaApiTable for VmTable {
                 Some(dstjit_vm::CreateStateForCurrentVm as *const () as usize)
             }
             "lua_close" => Some(dstjit_vm::CloseStateForCurrentVm as *const () as usize),
+            // 引擎在 lua_newstate 之后会再调一次 luaL_openlibs，可能把 jit 重新注册回来。
+            "luaL_openlibs" => Some(dstjit_vm::OpenLibsForCurrentVm as *const () as usize),
             _ => dstjit_vm::resolve_api(name),
         }
     }
