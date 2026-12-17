@@ -193,14 +193,6 @@ export type StructuredLogsResponse = {
   stages: StructuredLogStage[]
 }
 
-export type LogsRangeResponse = {
-  cluster?: string | null
-  shard?: string
-  path?: string
-  start: number
-  lines: string[]
-}
-
 export type ConsoleShard = {
   name: string
   is_master: boolean

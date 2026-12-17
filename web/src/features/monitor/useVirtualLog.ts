@@ -322,11 +322,12 @@ export function useVirtualLogRows({
     const element = scrollRef.current
     if (!element) return
     if (prevKeysRef.current !== keys) {
-      if (follow) pinBottomRef.current = { force: true, scrollTop: scrollTopRef.current }
+      if (follow && stickRef.current)
+        pinBottomRef.current = { force: true, scrollTop: scrollTopRef.current }
       else pendingAnchorRef.current = makeAnchor(layoutRef.current, scrollTopRef.current)
       prevKeysRef.current = keys
     }
-    if (follow && !prevFollowRef.current) {
+    if (follow && !prevFollowRef.current && stickRef.current) {
       pinBottomRef.current = { force: true, scrollTop: element.scrollTop }
     }
     prevFollowRef.current = follow
@@ -354,7 +355,7 @@ export function useVirtualLogRows({
         adjusted = true
       }
     }
-    if (adjusted) {
+    if (adjusted || !follow) {
       stickRef.current =
         element.scrollHeight - element.scrollTop - element.clientHeight <= BOTTOM_EPSILON
     }

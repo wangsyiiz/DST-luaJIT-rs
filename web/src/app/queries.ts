@@ -87,20 +87,6 @@ export function useStructuredLogsQuery(shard: string | null, enabled = true) {
   })
 }
 
-export function useLogRangeQuery(
-  shard: string | null,
-  start: number,
-  count: number,
-  enabled = true,
-) {
-  return useQuery({
-    queryKey: ['logs', 'range', shard, start, count],
-    queryFn: ({ signal }) => api.logsRange(shard ?? '', start, count, signal),
-    enabled: shard !== null && enabled && start > 0,
-    staleTime: 2000,
-  })
-}
-
 export function useConsoleShardsQuery() {
   return useQuery({
     queryKey: ['console-shards'],

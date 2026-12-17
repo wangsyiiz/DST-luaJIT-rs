@@ -1,6 +1,4 @@
 import { useState } from 'react'
-import { useLogRangeQuery } from '../../app/queries'
-import { describeError } from '../../lib/api/client'
 import type {
   StructuredLogError,
   StructuredLogStage,
@@ -20,7 +18,6 @@ import { Button } from '../../components/ui/Button'
 import { Spinner } from '../../components/ui/Spinner'
 
 const CHILD_PAGE = 100
-const RAW_RANGE_LIMIT = 500
 
 const STATUS_TONE: Record<StructuredLogStatus, Tone> = {
   pending: 'neutral',
@@ -72,21 +69,19 @@ function lineRange(range: [number, number]): string | null {
 
 export function StructuredLogs({
   stages,
-  shard,
 }: {
   stages: StructuredLogStage[]
-  shard: string | null
 }) {
   return (
     <div className="py-1">
       {stages.map((stage) => (
-        <StageSection key={stage.id} stage={stage} shard={shard} />
+        <StageSection key={stage.id} stage={stage} />
       ))}
     </div>
   )
 }
 
-function StageSection({ stage, shard }: { stage: StructuredLogStage; shard: string | null }) {
+function StageSection({ stage }: { stage: StructuredLogStage }) {
   const range = lineRange(stage.line_range)
   return (
     <section data-log-stage={stage.id} className="border-b border-line/60 last:border-b-0">
@@ -103,7 +98,6 @@ function StageSection({ stage, shard }: { stage: StructuredLogStage; shard: stri
             <StepRow
               key={step.id}
               step={step}
-              shard={shard}
               path={`${index + 1}`}
               depth={0}
             />
@@ -116,18 +110,15 @@ function StageSection({ stage, shard }: { stage: StructuredLogStage; shard: stri
 
 function StepRow({
   step,
-  shard,
   path,
   depth,
 }: {
   step: StructuredLogStep
-  shard: string | null
   path: string
   depth: number
 }) {
   const [open, setOpen] = useState(false)
   const [childLimit, setChildLimit] = useState(CHILD_PAGE)
-  const [showRaw, setShowRaw] = useState(false)
   const hasChildren = step.children.length > 0
   const hasErrors = step.errors.length > 0
   const expandable = hasChildren || hasErrors
@@ -173,7 +164,6 @@ function StepRow({
             <ErrorSummary
               key={`${error.message}:${index}`}
               error={error}
-              shard={shard}
               open={open}
             />
           ))}
@@ -188,7 +178,6 @@ function StepRow({
                 <StepRow
                   key={child.id}
                   step={child}
-                  shard={shard}
                   path={`${path}.${index + 1}`}
                   depth={depth + 1}
                 />
@@ -204,20 +193,6 @@ function StepRow({
               ) : null}
             </div>
           ) : null}
-          {step.line_range[0] > 0 ? (
-            <div>
-              <Button size="sm" variant="ghost" onClick={() => setShowRaw((value) => !value)}>
-                原始日志
-              </Button>
-              {showRaw ? (
-                <RawLogRange
-                  shard={shard}
-                  start={step.line_range[0]}
-                  end={step.line_range[1]}
-                />
-              ) : null}
-            </div>
-          ) : null}
         </div>
       ) : null}
     </div>
@@ -226,14 +201,11 @@ function StepRow({
 
 function ErrorSummary({
   error,
-  shard,
   open,
 }: {
   error: StructuredLogError
-  shard: string | null
   open: boolean
 }) {
-  const [showRaw, setShowRaw] = useState(false)
   const timeText =
     error.first_ts || error.last_ts
       ? `${error.first_ts ?? '—'}${
@@ -261,43 +233,9 @@ function ErrorSummary({
               {error.sample_lines.join('\n')}
             </pre>
           ) : null}
-          <div className="flex flex-wrap items-center gap-2 text-faint">
-            {range ? <span>{range}</span> : null}
-            {error.first_line > 0 ? (
-              <Button size="sm" variant="ghost" onClick={() => setShowRaw((value) => !value)}>
-                原始日志
-              </Button>
-            ) : null}
-          </div>
-          {showRaw ? (
-            <RawLogRange shard={shard} start={error.first_line} end={error.last_line} />
-          ) : null}
+          {range ? <div className="text-faint">{range}</div> : null}
         </div>
       ) : null}
     </div>
-  )
-}
-
-function RawLogRange({ shard, start, end }: { shard: string | null; start: number; end: number }) {
-  const from = Math.max(1, start)
-  const count = Math.min(RAW_RANGE_LIMIT, Math.max(1, end - from + 1))
-  const query = useLogRangeQuery(shard, from, count)
-
-  if (query.isPending) {
-    return (
-      <div className="flex items-center gap-1.5 py-1 text-faint">
-        <Spinner size={12} />
-      </div>
-    )
-  }
-  if (query.error) {
-    return <div className="py-1 text-danger-text">{describeError(query.error)}</div>
-  }
-  const lines = query.data?.lines ?? []
-  if (lines.length === 0) return null
-  return (
-    <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-faint">
-      {lines.map((line, index) => `${from + index}: ${line}`).join('\n')}
-    </pre>
   )
 }

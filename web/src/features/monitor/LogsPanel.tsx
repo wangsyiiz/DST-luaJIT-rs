@@ -32,8 +32,16 @@ const LEVEL_TONE: Record<string, string> = {
 
 /** 一次刷新最多补间多少条新行；整屏重放（例如日志被截断）时直接跳过。 */
 const MAX_ANIMATED_APPEND = 30
+/** 判定“贴底”的像素容差：只有原本在底部时才自动跟随新日志。 */
+const AUTO_FOLLOW_BOTTOM_EPSILON = 4
 /** 稳定的空数组：放在模块层，避免未取到数据时每次 render 都生成新引用。 */
 const EMPTY_LINES: string[] = []
+
+function isAtBottom(element: HTMLDivElement): boolean {
+  return (
+    element.scrollHeight - element.scrollTop - element.clientHeight <= AUTO_FOLLOW_BOTTOM_EPSILON
+  )
+}
 
 /** 上一份日志尾部与本次日志头部的重叠长度，只有其余尾部才是本次新增行。 */
 function appendStart(previous: string[], next: string[]): number {
@@ -90,6 +98,7 @@ export function LogsPanel({
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const logsRefreshRef = useRef(false)
   const [logsRefreshing, setLogsRefreshing] = useState(false)
+  const atBottomRef = useRef(true)
 
   async function requestLogsRefresh() {
     if (logsRefreshRef.current || shard === null) return
@@ -107,9 +116,26 @@ export function LogsPanel({
   }
 
   useEffect(() => {
-    if (!follow) return
     const element = bodyRef.current
-    if (element) element.scrollTop = element.scrollHeight
+    if (!element) return
+    const onScroll = () => {
+      atBottomRef.current = isAtBottom(element)
+    }
+    element.addEventListener('scroll', onScroll, { passive: true })
+    return () => element.removeEventListener('scroll', onScroll)
+  }, [])
+
+  useEffect(() => {
+    const element = bodyRef.current
+    if (!element) return
+    if (!follow) {
+      // 关闭跟随时不滚动，但记录当前是否贴底，供重新打开时判定。
+      atBottomRef.current = isAtBottom(element)
+      return
+    }
+    if (!atBottomRef.current) return
+    element.scrollTop = element.scrollHeight
+    atBottomRef.current = true
   }, [view, logs.data?.lines, structured.data, follow, shard])
 
   const activeShard = shards.find((item) => item.name === shard) ?? null
@@ -176,22 +202,25 @@ export function LogsPanel({
         }
         aside={
           <div className="flex flex-wrap items-center justify-end gap-1.5">
-            <div className="flex items-center gap-1.5">
-              <SegmentedTabs
-                ariaLabel="日志视图"
-                items={[
-                  { value: 'structured', label: '序列化日志' },
-                  { value: 'raw', label: '原生日志' },
-                ]}
-                value={view}
-                onChange={(next) => setView(next as LogView)}
-              />
-              {view === 'structured' ? (
-                <span title="实验" aria-label="实验">
-                  <Badge tone="warn">实验</Badge>
-                </span>
-              ) : null}
-            </div>
+            <SegmentedTabs
+              ariaLabel="日志视图"
+              items={[
+                {
+                  value: 'structured',
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      序列化日志
+                      <span title="实验" aria-label="实验">
+                        <Badge tone="warn">实验</Badge>
+                      </span>
+                    </span>
+                  ),
+                },
+                { value: 'raw', label: '原生日志' },
+              ]}
+              value={view}
+              onChange={(next) => setView(next as LogView)}
+            />
             {tabItems.length > 0 ? (
               <SegmentedTabs
                 ariaLabel="日志 shard"
@@ -262,7 +291,7 @@ export function LogsPanel({
               </div>
             </div>
           ) : (
-            <StructuredLogs stages={structured.data.stages} shard={shard} />
+            <StructuredLogs stages={structured.data.stages} />
           )
         ) : logs.error ? (
           null
