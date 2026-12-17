@@ -18,6 +18,7 @@ mod git_http;
 mod ini;
 mod install;
 mod items;
+mod log_struct;
 mod mcp;
 mod metrics;
 mod mod_icons;

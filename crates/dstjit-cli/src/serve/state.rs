@@ -48,6 +48,8 @@ pub struct ConsoleState {
     pub doctor_cache: DoctorCache,
     /// `/api/install` 结果短 TTL 缓存。
     pub install_cache: InstallCache,
+    /// 结构化日志解析缓存（按日志路径增量保存 offset 与解析状态）。
+    pub log_struct: crate::serve::log_struct::LogStructCache,
     /// serve 进程启动时刻。
     pub started: Instant,
     /// start/stop 串行化：同一时刻只允许一个受控实例。
@@ -276,6 +278,7 @@ impl ConsoleState {
             tick: TickStore::new(tick_probe, tick_history),
             doctor_cache: DoctorCache::new(Duration::from_secs(doctor_cache_s)),
             install_cache: InstallCache::new(),
+            log_struct: crate::serve::log_struct::LogStructCache::new(),
             started: Instant::now(),
             lifecycle: Mutex::new(()),
             instance: Mutex::new(None),
