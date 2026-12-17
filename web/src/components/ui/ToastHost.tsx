@@ -29,7 +29,7 @@ export function ToastHost() {
   return (
     <div className="pointer-events-none fixed right-3 bottom-3 z-50 flex w-[min(380px,calc(100vw-1.5rem))] flex-col gap-2">
       {items.map((item) => (
-        <div key={item.id} className="pointer-events-auto">
+        <div key={item.id} className="pointer-events-auto min-w-0">
           <SwipeToast
             inline
             title={item.message}
