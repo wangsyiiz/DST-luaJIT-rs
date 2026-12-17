@@ -1925,6 +1925,7 @@ fn structured_for_path(
     cluster: &str,
     shard: &str,
     budget: u64,
+    running: bool,
 ) -> Value {
     let mut guard = cache.inner.lock().unwrap_or_else(|e| e.into_inner());
     let meta = fs::metadata(path).ok();
@@ -1937,7 +1938,9 @@ fn structured_for_path(
             reset = true;
         }
         let run = RunState::new();
-        return build_structured_value(cluster, shard, path, 0, 0, 0, 0, false, reset, &run);
+        return build_structured_value(
+            cluster, shard, path, 0, 0, 0, 0, false, reset, &run, running,
+        );
     };
     let inode = meta.ino();
     let size = meta.len();
@@ -1963,6 +1966,7 @@ fn structured_for_path(
         has_more,
         reset,
         &entry.run,
+        running,
     )
 }
 
@@ -1978,7 +1982,19 @@ fn build_structured_value(
     has_more: bool,
     reset: bool,
     run: &RunState,
+    running: bool,
 ) -> Value {
+    let stages: Vec<Value> = run
+        .stages
+        .iter()
+        .map(|stage| {
+            let mut value = stage.to_json();
+            if !running {
+                value["status"] = json!(Status::Stopped.as_str());
+            }
+            value
+        })
+        .collect();
     json!({
         "cluster": cluster,
         "shard": shard,
@@ -1992,7 +2008,7 @@ fn build_structured_value(
             "reset": reset,
         },
         "generated_at": unix_now_secs(),
-        "stages": run.stages.iter().map(Stage::to_json).collect::<Vec<_>>(),
+        "stages": stages,
     })
 }
 
@@ -2070,12 +2086,14 @@ fn parse_more(entry: &mut FileState, path: &Path, size: u64, budget: u64, reset:
 pub fn structured_value(state: &AppState, shard: &str) -> Result<Value, ApiError> {
     let cluster = console_cluster(state)?;
     let path = state.log_path(&cluster.name, shard);
+    let running = state.running();
     Ok(structured_for_path(
         &state.log_struct,
         &path,
         &cluster.name,
         shard,
         MAX_BYTES_PER_REQUEST,
+        running,
     ))
 }
 
@@ -2192,17 +2210,22 @@ mod tests {
     }
 
     fn parse(cache: &LogStructCache, path: &Path) -> Value {
+        parse_with_running(cache, path, true)
+    }
+
+    fn parse_with_running(cache: &LogStructCache, path: &Path, running: bool) -> Value {
         structured_for_path(
             cache,
             path,
             "Cluster_Test",
             "Master",
             MAX_BYTES_PER_REQUEST,
+            running,
         )
     }
 
     fn parse_budget(cache: &LogStructCache, path: &Path, budget: u64) -> Value {
-        structured_for_path(cache, path, "Cluster_Test", "Master", budget)
+        structured_for_path(cache, path, "Cluster_Test", "Master", budget, true)
     }
 
     fn append(path: &Path, text: &str) {
@@ -2648,6 +2671,49 @@ LUA ERROR stack traceback:
     }
 
     #[test]
+    fn stopped_status_override_only_when_not_running() {
+        let temp = TempDir::new("running");
+        let path = temp.log();
+        fs::write(
+            &path,
+            "shard=Master vm=jit cluster=Cluster_Test\n\
+             [00:00:00]: Starting Up\n\
+             [00:00:01]: Running main.lua\n",
+        )
+        .unwrap();
+        let cache = LogStructCache::new();
+
+        let running = parse_with_running(&cache, &path, true);
+        assert_eq!(stage(&running, "boot")["status"], "ok");
+        assert_eq!(stage(&running, "mods_index")["status"], "running");
+        assert_eq!(stage(&running, "mods_load")["status"], "pending");
+        assert_eq!(stage(&running, "runtime")["status"], "pending");
+
+        let stopped = parse_with_running(&cache, &path, false);
+        let stages = stopped["stages"].as_array().unwrap();
+        assert_eq!(stages.len(), 6);
+        assert!(
+            stages.iter().all(|item| item["status"] == "stopped"),
+            "{stopped}"
+        );
+        // 只覆盖 stage 状态；steps / summary / file 内容保持原解析结果。
+        assert_eq!(
+            stage(&stopped, "mods_index")["summary"],
+            stage(&running, "mods_index")["summary"]
+        );
+        assert_eq!(
+            stage(&stopped, "mods_index")["steps"],
+            stage(&running, "mods_index")["steps"]
+        );
+        assert_eq!(stopped["file"], running["file"]);
+
+        // 运行中切回解析状态（同一缓存 offset 不重放）。
+        let resumed = parse_with_running(&cache, &path, true);
+        assert_eq!(stage(&resumed, "boot")["status"], "ok");
+        assert_eq!(stage(&resumed, "mods_index")["status"], "running");
+    }
+
+    #[test]
     #[ignore = "需要 DSTJIT_LOG_SAMPLE 指向真实大日志样本"]
     fn parses_real_sample_in_bounded_requests() {
         let Some(sample) = std::env::var_os("DSTJIT_LOG_SAMPLE").map(PathBuf::from) else {
@@ -2660,6 +2726,7 @@ LUA ERROR stack traceback:
             "Cluster_Sample",
             "Master",
             MAX_BYTES_PER_REQUEST,
+            true,
         );
         let mut rounds = 0;
         while value["file"]["has_more"] == true && rounds < 1000 {
@@ -2669,6 +2736,7 @@ LUA ERROR stack traceback:
                 "Cluster_Sample",
                 "Master",
                 MAX_BYTES_PER_REQUEST,
+                true,
             );
             rounds += 1;
         }

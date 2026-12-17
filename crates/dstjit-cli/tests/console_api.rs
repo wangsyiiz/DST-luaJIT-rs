@@ -4650,8 +4650,12 @@ LUA ERROR stack traceback:
         ids,
         ["boot", "mods_index", "mods_load", "world_load", "worldgen", "runtime"]
     );
+    // 服务未运行时，6 个阶段状态一律覆盖为 stopped（内容/错误聚合保持解析结果）。
+    assert!(
+        stages.iter().all(|item| item["status"] == "stopped"),
+        "{value}"
+    );
     let mods_load = stages.iter().find(|s| s["id"] == "mods_load").unwrap();
-    assert_eq!(mods_load["status"], "error");
     let mod_step = mods_load["steps"]
         .as_array()
         .unwrap()
@@ -4775,4 +4779,43 @@ LUA ERROR stack traceback:
         serve.http("GET", "/api/logs/range?shard=Master&start=1&count=5000", None);
     assert_eq!(status, 200, "{body}");
     assert!(json_body(&body)["lines"].as_array().unwrap().len() <= 1000);
+
+    // 实例运行中按解析状态输出；停服后再次覆盖为 stopped。
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/start",
+        Some(r#"{"vm":"jit","shards":["Master"],"skip_sign":true}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http("GET", "/api/logs/structured?shard=Master", None);
+    assert_eq!(status, 200, "{body}");
+    let running = json_body(&body);
+    let stages = running["stages"].as_array().unwrap();
+    let boot = stages.iter().find(|item| item["id"] == "boot").unwrap();
+    assert_eq!(boot["status"], "running", "{running}");
+    assert!(
+        stages
+            .iter()
+            .filter(|item| item["id"] != "boot")
+            .all(|item| item["status"] == "pending"),
+        "{running}"
+    );
+
+    let (status, body) = serve.http(
+        "POST",
+        "/api/server/stop",
+        Some(r#"{"graceful":true,"timeout_s":2}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = serve.http("GET", "/api/logs/structured?shard=Master", None);
+    assert_eq!(status, 200, "{body}");
+    let stopped = json_body(&body);
+    assert!(
+        stopped["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["status"] == "stopped"),
+        "{stopped}"
+    );
 }
