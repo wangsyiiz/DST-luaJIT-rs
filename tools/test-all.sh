@@ -11,7 +11,7 @@
 #   4. cargo build --workspace
 #   5. cargo test --workspace
 #   6. python3 tools/authz-test.py
-#   7. python3 tools/{p1a,p3,p4,p6a}-test.py (+ p1a/p4 on the combined build)
+#   7. python3 tools/{p1a,p3,p4,p6a,p6b}-test.py (+ p1a/p4 on the combined build)
 #   8. python3 tools/luajit-smoke.py
 #   9. python3 tools/check-tick-probe.py (fake serve + fake shard log -> /api/tick)
 #  10. python3 tools/gen-item-catalog.py (rebuild check, count > 1000)
@@ -144,6 +144,7 @@ python_patch_tests() {
   LUAJIT_TEST_LIB="$ARTIFACTS/libluajit-p1a-p4-p6a.so" \
     python3 "$TOOLS/p4-test.py" || return
   python3 "$TOOLS/p6a-test.py" || return
+  python3 "$TOOLS/p6b-test.py" || return
 }
 
 item_catalog_rebuild() {
@@ -207,7 +208,7 @@ if [ -z "$FAILED_STEP" ]; then
   run_step "python3 tools/authz-test.py" python3 "$TOOLS/authz-test.py" || true
 fi
 if [ -z "$FAILED_STEP" ]; then
-  run_step "python3 tools/{p1a,p3,p4,p6a}-test.py" python_patch_tests || true
+  run_step "python3 tools/{p1a,p3,p4,p6a,p6b}-test.py" python_patch_tests || true
 fi
 if [ -z "$FAILED_STEP" ]; then
   run_step "python3 tools/luajit-smoke.py" python3 "$TOOLS/luajit-smoke.py" || true

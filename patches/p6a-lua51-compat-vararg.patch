@@ -1,0 +1,159 @@
+--- a/src/lj_parse.c
++++ b/src/lj_parse.c
+@@ -158,6 +158,10 @@
+   uint8_t numparams;		/* Number of parameters. */
+   uint8_t framesize;		/* Fixed frame size. */
+   uint8_t nuv;			/* Number of upvalues */
++  uint8_t hasarg;		/* P6a: implicit Lua 5.1 compat 'arg' local. */
++  uint8_t dots_used;		/* P6a: body uses '...' (clears arg). */
++  BCReg arg_nk;			/* P6a: key constant "n" for arg.n. */
++  BCReg arg_tsk;		/* P6a: TSETM start index constant. */
+   VarIndex varmap[LJ_MAX_LOCVAR];  /* Map from register to variable idx. */
+   VarIndex uvmap[LJ_MAX_UPVAL];	/* Map from upvalue to variable idx. */
+   VarIndex uvtmp[LJ_MAX_UPVAL];	/* Temporary upvalue map. */
+@@ -1771,6 +1775,10 @@
+   fs->bl = NULL;
+   fs->flags = 0;
+   fs->framesize = 1;  /* Minimum frame size. */
++  fs->hasarg = 0;
++  fs->dots_used = 0;
++  fs->arg_nk = 0;
++  fs->arg_tsk = 0;
+   fs->kt = lj_tab_new(L, 0, 0);
+   /* Anchor table of constants in stack to avoid being collected. */
+   settabV(L, L->top, fs->kt);
+@@ -1961,6 +1969,8 @@
+ {
+   FuncState *fs = ls->fs;
+   BCReg nparams = 0;
++  BCReg nfixed;
++  int vararg = 0;
+   lex_check(ls, before);
+   if (needself)
+     var_new_lit(ls, nparams++, "self");
+@@ -1971,17 +1981,79 @@
+       } else if (ls->tok == TK_dots) {
+ 	lj_lex_next(ls);
+ 	fs->flags |= PROTO_VARARG;
++	/* P6a: Lua 5.1 LUA_COMPAT_VARARG declares an implicit local 'arg'
++	** after the fixed parameters. It is not part of numparams.
++	*/
++	nfixed = nparams;
++	var_new_lit(ls, nparams++, "arg");
++	fs->hasarg = 1;
++	vararg = 1;
+ 	break;
+       } else {
+ 	err_syntax(ls, LJ_ERR_XPARAM);
+       }
+     } while (lex_opt(ls, ','));
+   }
++  if (!vararg)
++    nfixed = nparams;
+   var_add(ls, nparams);
+   lj_assertFS(fs->nactvar == nparams, "bad regalloc");
+   bcreg_reserve(fs, nparams);
+   lex_check(ls, after);
+-  return nparams;
++  return nfixed;
++}
++
++/* P6a: Emit placeholders for the implicit Lua 5.1 compat 'arg' prologue. */
++#define ARG_PROLOGUE_SLOTS	5
++
++static BCPos arg_prologue_begin(LexState *ls, FuncState *fs)
++{
++  BCPos pc;
++  ExpDesc en;
++  int i;
++  if (!fs->hasarg)
++    return NO_JMP;
++  pc = fs->pc;
++  /* Add "n" and the biased TSETM start index before body constants, so
++  ** the 8-bit TSETS string constant operand stays in range.
++  */
++  expr_init(&en, VKSTR, 0);
++  en.u.sval = lj_parse_keepstr(ls, "n", 1);
++  fs->arg_nk = const_str(fs, &en);
++  expr_init(&en, VKNUM, 0);
++  en.u.nval.u32.lo = 1;
++  en.u.nval.u32.hi = 0x43300000;  /* Biased integer to avoid denormals. */
++  fs->arg_tsk = const_num(fs, &en);
++  /* Reserve one temp register above the arg slot without changing freereg. */
++  bcreg_bump(fs, 1);
++  lj_assertFS(fs->freereg == fs->nactvar &&
++	      fs->nactvar == (BCReg)fs->numparams + 1,
++	      "bad compat arg regalloc");
++  for (i = 0; i < ARG_PROLOGUE_SLOTS; i++)
++    bcemit_AD(fs, BC_KPRI, 0, VKNIL);  /* Patched in arg_prologue_fixup. */
++  return pc;
++}
++
++static void arg_prologue_fixup(FuncState *fs, BCPos prologue)
++{
++  BCReg arg, tmp;
++  if (!fs->hasarg)
++    return;
++  lj_assertFS(prologue != NO_JMP, "missing compat arg prologue");
++  arg = fs->numparams;
++  tmp = (BCReg)(arg + 1);
++  if (fs->dots_used) {
++    /* PUC clears VARARG_NEEDSARG when the body uses '...': arg stays nil. */
++    fs->bcbase[prologue+0].ins = BCINS_AD(BC_KPRI, arg, VKNIL);
++    fs->bcbase[prologue+1].ins = BCINS_AJ(BC_JMP, 0, ARG_PROLOGUE_SLOTS-2);
++    /* Remaining prologue slots are unreachable. */
++  } else {
++    fs->bcbase[prologue+0].ins = BCINS_AD(BC_TNEW, arg, 3);
++    fs->bcbase[prologue+1].ins = BCINS_ABC(BC_VARG, tmp, 0, arg);
++    fs->bcbase[prologue+2].ins = BCINS_AD(BC_TSETM, tmp, fs->arg_tsk);
++    fs->bcbase[prologue+3].ins = BCINS_AD(BC_LEN, tmp, arg);
++    fs->bcbase[prologue+4].ins = BCINS_ABC(BC_TSETS, tmp, arg, fs->arg_nk);
++  }
+ }
+ 
+ /* Forward declarations. */
+@@ -2028,10 +2100,13 @@
+   ptrdiff_t oldbase = ls->fs->bcbase - ls->bcstack;
+   FuncState fs;
+   FuncScope bl;
++  BCPos prologue;
+   fs_init(ls, &fs);
+   fscope_begin(&fs, &bl, 0);
+   proto_begin(&fs, line, parse_params(ls, needself, '(', ')'));
++  prologue = arg_prologue_begin(ls, &fs);
+   parse_chunk(ls);
++  arg_prologue_fixup(&fs, prologue);
+   if (ls->tok != TK_end) lex_match(ls, TK_end, TK_function, line);
+   proto_finish(ls, e, oldbase);
+   lj_lex_next(ls);
+@@ -2045,6 +2120,7 @@
+   FuncState fs;
+   FuncScope bl;
+   BCReg nparams = 0;
++  BCPos prologue;
+   fs_init(ls, &fs);
+   fscope_begin(&fs, &bl, 0);
+   if (name != NULL) {
+@@ -2057,12 +2133,14 @@
+   }
+   lex_check(ls, TK_arrow);
+   proto_begin(&fs, line, nparams);
++  prologue = arg_prologue_begin(ls, &fs);
+   if (lex_opt(ls, TK_do)) {
+     parse_chunk(ls);
+     if (!lex_opt(ls, TK_end)) lex_match(ls, TK_end, TK_do, line);
+   } else {
+     parse_return(ls, (eflags | EXPR_F_RET1));
+   }
++  arg_prologue_fixup(&fs, prologue);
+   proto_finish(ls, e, oldbase);
+ }
+ 
+@@ -2247,6 +2325,7 @@
+     FuncState *fs = ls->fs;
+     BCReg base;
+     checkcond(ls, fs->flags & PROTO_VARARG, LJ_ERR_XDOTS);
++    fs->dots_used = 1;  /* P6a: PUC clears VARARG_NEEDSARG. */
+     bcreg_reserve(fs, 1);
+     base = fs->freereg-1;
+     expr_init(v, VCALL, bcemit_ABC(fs, BC_VARG, base, 2, fs->numparams));
